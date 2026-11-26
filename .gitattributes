@@ -9,11 +9,11 @@
 # on every clone. An end-of-line rewrite on checkout would make every hash fail to verify.
 eval/compound/** -text
 
-# Supplementary material of the IMWUT submission: published byte for byte as uploaded with the article. Four
+# Supplementary material of the IMWUT submission: published as uploaded with the article, apart from the README corrections its 00_README.md lists. Four
 # of its files are the comparison assistant's code with the Windows line endings with which it ran, and their
 # SHA-256 is recorded in every answer it gave; an end-of-line rewrite would break that check.
 OntoSage_IMWUT_supplementary/** -text
 
 # Code and data of the PhD thesis's own figures and tables: the study's graph is checked against its recorded
-# SHA-256, so its bytes (Windows line endings) must be identical on every clone.
+# SHA-256, so its bytes, line endings included, must be identical on every clone.
 OntoSage_PhD_thesis_analysis/** -text

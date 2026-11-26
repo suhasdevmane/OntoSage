@@ -9,7 +9,7 @@ Contributors were recruited through Amazon Mechanical Turk. Each has an anonymou
 | File | What it holds |
 |---|---|
 | `questions_all.csv` | Every question submitted: contributor, chosen role profiles, question number, stage (1–4), text. |
-| `questions_unique.csv` | The de-duplicated corpus, with the automated classifier's labels (domain, query type, intent, temporal, spatial, complexity). These labels are a language model's, not a person's. |
+| `questions_unique.csv` | The de-duplicated corpus, with the automated classifier's labels (domain, query type, intent, temporal, spatial, complexity). These labels come from a deterministic classifier built from keyword lists and regular expressions (`06_Analysis_scripts/pre_development_survey/scripts/B_corpus_classification.py`, §3.5), not from a language model or a person. A language model (`gpt-4o`) labelled only the 300 questions drawn to check them. |
 | `topic_rankings.csv` | Stage 5 rankings of twenty topics, by contributor. |
 | `question_rankings.csv` | Stage 5 rankings of the four example questions in each topic, by contributor. |
 | `stage5_answers.csv` | Stage 5 free-text answers on scenarios, interaction, trust, success and pain points. |
