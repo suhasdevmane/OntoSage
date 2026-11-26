@@ -24,7 +24,7 @@ Participants are identified only by study codes, P01–P30, as in the article. T
 | Folder | What it holds |
 |---|---|
 | `data/` | `participants.csv` (questionnaire items and scores, counts of activity); `decisions.csv` (each task decision with its key, confidence, reliance, helpfulness and written reason); `turns.jsonl` and `turns.csv` (every question asked, the answer as shown, and what the pipeline recorded); `own_questions.csv`; `turn_checks.csv` (which checks acted on each turn); `task_keys.csv`. |
-| `labels/` | The answer labels, live and offline; the codes for written reasons and closing answers; and the codes for participants' own questions. Each comes with a second file holding both coders' labels side by side, and an agreement summary. The labels follow `03_Answer_label_rubric`; the codes, `04_Codebooks`. |
+| `labels/` | The answer labels, live and offline; the codes for written reasons and closing answers; and the codes for participants' own questions. Each comes with a second file holding both coders' labels side by side, and an agreement summary, except the labels of the repeated offline runs (`offline_answer_labels_stability.csv`, `offline_answer_labels_canonical.csv`), which the first author reviewed alone, with no second coder (§7). The labels follow `03_Answer_label_rubric`; the codes, `04_Codebooks`. |
 | `offline_runs/` | The offline runs of §5.3: the question sets (`inputs/`) and every answer of OntoSage+, Assistant B and A-minus, including the repeated runs (`runs/`). |
 
 ## What was removed or changed before release
