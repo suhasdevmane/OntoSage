@@ -47,3 +47,7 @@ These files were prepared for double-blind review. Where a file named the buildi
 The survey contributors' IDs were also recoded from P01–P96, as in the authors' working files, to C001–C096 in the same order, so that they cannot be confused with the study participants' codes.
 
 Apart from these replacements and the omissions each folder's README lists, no file was changed: no number, label, code or answer. Each folder's README names the files it changed.
+
+## Corrected after submission
+
+- 26 November 2026: `08_Data/README.md` and `06_Analysis_scripts/README.md` described the survey corpus's labels as a language model's. A deterministic classifier built from keyword lists and regular expressions made them (§3.5); a language model labelled only the 300 questions drawn to check them. Both READMEs now say so. No data file, number, label or code changed.
