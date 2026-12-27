@@ -47,6 +47,7 @@ from . import (
     drawn,
     in_full,
     instruments,
+    judgement,
 )
 from . import loop as agent_loop
 from . import out_of_hours, question_notes, reasons, second_attempt, why_so
@@ -286,13 +287,18 @@ _HOW_SURE_RE = re.compile(
 _HOW_LONG_RE = re.compile(
     r"^\W*(?:(?:and|but|so|ok(?:ay)?)\W+)?(?:for\s+)?how\s+long(?:\s+(?:for|was|were|did|has|have)\b"
     r"(?:\s+(?:that|this|it|they|those|each|last|been|go|stay|remain|on|above|below|over|under|so|"
-    r"like\s+that|for)){0,5})?\W*$",
+    r"like\s+that|for)){0,5})?\W*$"
+    r"|^\W*(?:(?:and|but|so)\W+)?(?:for\s+)?how\s+many\s+(?:hours|minutes)\s+(?:was|were|did|has|"
+    r"have)\s+(?:it|that|they|those|each(?:\s+of\s+them)?|the\s+(?:worst|highest|lowest|hottest|"
+    r"warmest|coldest|first|top)(?:\s+(?:one|room|place))?)\s+(?:been\s+|go\s+|stay\s+)?"
+    r"(?:above|below|over|under|past|so|like\s+that)(?:\s+(?:it|that|the\s+(?:limit|range)))?\W*$",
     re.IGNORECASE,
 )
 _HOW_LONG_CONTEXT = (
     "The person asks for how long, of the places your last answer named. The lookup that named "
     "them has been repeated below: give the hours it states for each of them "
-    "(about_hours_above). An average over the building does not answer this."
+    "(about_hours_above). An average over the building does not answer this. Where no place "
+    "was past the limit, say that none was, and which came nearest and how near."
 )
 _SINCE_WHEN_RE = re.compile(
     r"^\W*(?:(?:and|but|so)\W+)?(?:since\s+when\b[^.?!]{0,30}|when\s+did\s+(?:it|that|this)\s+(?:start|"
@@ -1946,7 +1952,8 @@ def lookups_known(
         ]
     # "Is the weekend lower than a working day?" was read as whether something is working.
     of_two_periods = (
-        _this_week_beside_the_usual(question, earlier)
+        _rooms_past_the_range(question)
+        or _this_week_beside_the_usual(question, earlier)
         or _which_floor_drove_it(question, earlier)
         or _with_less_use(question, earlier)
     )
@@ -3046,6 +3053,41 @@ def _which_floor_drove_it(
         return []
     quantity, sides = _two_periods_before(earlier)
     return [("compare", {"quantity": quantity, "of": "floors", "sides": sides})] if sides else []
+
+
+#: "Which rooms were too hot last week?" No limit is named, so the model tried 24 °C first, was
+#: told that nobody gave it, and took two minutes (BUG-2456).
+_ROOMS_TOO_RE = re.compile(
+    r"^\W*(?:(?:and|so)\s+)?(?:(?:which|what|how\s+many)(?:\s+of\s+(?:the|our))?|(?:were|was|did|have|"
+    r"are)\s+(?:there\s+)?any(?:\s+of\s+(?:the|our))?)\s+(?:rooms?|places?|spaces?|areas?)\b"
+    r"(?P<where>[^.?!]{0,40}?)\b(?:too|uncomfortably|excessively|unacceptably)\s+"
+    r"(?P<how>hot|warm|cold|cool|chilly|humid|damp|muggy|dry|stuffy|stale|airless)\b"
+    r"(?P<rest>[^.?!]{0,40})\W*$",
+    re.IGNORECASE,
+)
+_TOO_MUCH_OF = {
+    **{w: ("temperature", "above") for w in ("hot", "warm")},
+    **{w: ("temperature", "below") for w in ("cold", "cool", "chilly")},
+    **{w: ("humidity", "above") for w in ("humid", "damp", "muggy")},
+    "dry": ("humidity", "below"),
+    **{w: ("CO2", "above") for w in ("stuffy", "stale", "airless")},
+}
+
+
+def _rooms_past_the_range(question: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """The rooms and hours past the recommended range, for a period said to be "too" something."""
+    from orchestrator.services.requested_interval import building_local_now
+
+    asked = _ROOMS_TOO_RE.search(question or "")
+    when = why_so.period_of(question, building_local_now()) if asked else {}
+    if not when or re.search(r"\d\s*(?:\u00b0|deg|ppm|%)", question):
+        return []
+    quantity, side = _TOO_MUCH_OF[asked.group("how").lower()]
+    floor = re.search(r"\b(?:floor|level)\s+(-?\d+)\b", question, re.IGNORECASE)
+    place = f"floor {floor.group(1)}" if floor else "the building"
+    return [
+        ("read_period", {"place": place, "quantity": quantity, side: judgement.ADVISED, **when})
+    ]
 
 
 def _with_less_use(

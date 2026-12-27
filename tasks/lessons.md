@@ -4343,3 +4343,13 @@ floors' meters. "Use the best source that has data" was decided anew for each pe
 
 **The practice:** where a figure can come from more than one source, choose the source for the whole
 comparison and not for each period, and say which one it is.
+
+## #228 — An answer about the rooms must come from the rooms (2026-12-27)
+
+"Which rooms on floor 5 were too stuffy last week?" was answered "none of the rooms". The lookup was
+right and every figure in the answer was right: the floor's own sensor had never passed the limit.
+53 of the floor's rooms had. No check of figures can find this, because nothing in the answer was
+unsupported; what was wrong was the thing that had been read.
+
+**The practice:** before a "none" is accepted, compare the kind of thing the question asks about with
+the kind of thing that was read. Count one of the "none" answers by hand in the store.

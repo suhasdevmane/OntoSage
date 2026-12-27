@@ -102,6 +102,8 @@ _ANOTHER_THING = (
 
 #: Lookups that only locate something. Finding a room is not finding its temperature.
 _LOCATING = frozenset({"find_places"})
+#: Lookups that go through text. A reading or a register row says better what a turn was about.
+_SEARCHES_TEXT = frozenset({"search_everything", "search_documents", "find_facility_or_topic"})
 
 _LOOK_IT_UP = (
     "Nothing has been looked up for this question yet. Look up again every figure and name the "
@@ -351,7 +353,13 @@ def focus(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if s.get("status") in ABOUT_THE_BUILDING
     ]
     data = [s for s in said if s["tool"] not in _LOCATING]
-    return (data or said)[-2:]
+    kept = (data or said)[-2:]
+    read = [s for s in data if s["tool"] not in _SEARCHES_TEXT]
+    if read and not any(s in kept for s in read):
+        # "How many hours was the worst one over?" was looked for in the documents: two searches
+        # had followed the reading it goes on from (BUG-2456).
+        kept = [read[-1], kept[-1]]
+    return kept
 
 
 #: In a turn's focus: the person was asked which place they mean, and the question still waits.

@@ -262,3 +262,119 @@ def test_one_metered_floor_is_not_the_whole_building(ask):
     assert got["status"] == "ok", got
     assert "nothing measures it on 1 other" in got["only_metered_on"], got
     assert "Only Floor 1 has a sensor" in got["_goes_with"]["text"]
+
+
+# --- "too hot", with no figure given ------------------------------------------------------------
+def _warm(at, series, unit):
+    return (
+        f'q:{series} a brick:Zone_Air_Temperature_Sensor ; rdfs:label "{series}" ; '
+        f"brick:isPointOf q:{at} ; brick:hasUnit <http://qudt.org/vocab/unit/{unit}> ; "
+        f"ref:hasExternalReference q:r{series} .\n"
+        f'q:r{series} ref:hasTimeseriesId "{series}" ; ref:storedAt q:readings .\n'
+    )
+
+
+@pytest.mark.parametrize(
+    "unit, readings, limit", [("DEG_C", (22.0, 27.5), 26.0), ("DEG_F", (71.0, 81.0), 78.8)]
+)
+def test_the_recommended_end_is_the_limit_in_the_unit_read_here(ask, unit, readings, limit):
+    MEANS.update(dict(zip(("T101", "T102"), readings)))
+    tools = ask(_warm("R101", "T101", unit) + _warm("R102", "T102", unit), "Which were too hot?")
+    given = {"place": "the building", "quantity": "temperature", "above": "recommended", **DAY}
+    got = asyncio.run(tools.call("read_period", given))
+    assert got["status"] == "ok"
+    assert got["limit"]["above"] == limit
+    assert got["limit"]["rooms_whose_average_is_above"] == 1
+    assert "102" in got["limit"]["they_are"][0]
+
+
+def test_a_quantity_with_no_range_is_read_without_a_limit(ask, monkeypatch):
+    from orchestrator.services.agent import judgement
+
+    monkeypatch.setattr(judgement, "recommended", lambda *_a: None)
+    given = {"place": "the building", "quantity": "CO2", "above": "recommended", **DAY}
+    got = asyncio.run(ask(IN_ROOMS).call("read_period", given))
+    assert got["status"] == "ok" and "limit" not in got
+
+
+@pytest.mark.parametrize(
+    "question, wanted",
+    [
+        ("Which rooms were too hot last week?", ("the building", "temperature", "above")),
+        ("Were any rooms too cold yesterday?", ("the building", "temperature", "below")),
+        ("Which rooms on floor 3 were too stuffy last week?", ("floor 3", "CO2", "above")),
+        ("How many rooms were too dry last month?", ("the building", "humidity", "below")),
+        ("Which rooms are too hot?", None),
+        ("Which rooms were hotter than 25 degrees last week?", None),
+        ("Which rooms were too hot last week, above 24 °C?", None),
+        ("Was it too hot in Room 101 last week?", None),
+        ("Which rooms were too noisy last week?", None),
+    ],
+)
+def test_rooms_that_were_too_something_are_read_against_the_range(question, wanted):
+    from orchestrator.services.agent import first_attempt
+
+    got = first_attempt._rooms_past_the_range(question)
+    if wanted is None:
+        assert got == []
+        return
+    ((tool, given),) = got
+    assert tool == "read_period" and given[wanted[2]] == "recommended"
+    assert (given["place"], given["quantity"]) == wanted[:2]
+    assert given["start"] < given["end"]
+
+
+def test_two_searches_after_a_reading_do_not_take_its_place():
+    from orchestrator.services.agent import loop
+
+    def step(tool, **given):
+        return {"tool": tool, "arguments": given, "status": "ok", "result": {}}
+
+    reading = step("read_period", place="the building", quantity="temperature")
+    texts = [step("find_facility_or_topic", text="hot"), step("search_documents", query="hot")]
+    assert [s["tool"] for s in loop.focus([reading, *texts])] == ["read_period", "search_documents"]
+    assert [s["tool"] for s in loop.focus(texts)] == ["find_facility_or_topic", "search_documents"]
+    two = [step("query_records", register="permits"), reading]
+    assert [s["tool"] for s in loop.focus(two)] == ["query_records", "read_period"]
+
+
+@pytest.mark.parametrize(
+    "question, said",
+    [
+        ("How many hours was the worst one over?", True),
+        ("And how many hours were they above it?", True),
+        ("How many hours was it like that?", True),
+        ("How many hours is the building open?", False),
+        ("How many hours did the lift run last week?", False),
+    ],
+)
+def test_how_many_hours_over_is_how_long(question, said):
+    from orchestrator.services.agent import first_attempt
+
+    earlier = [{"tool": "read_period", "arguments": {"quantity": "CO2", "above": "recommended"}}]
+    assert first_attempt._asks_how_long(question, earlier) is said
+
+
+@pytest.mark.parametrize(
+    "question, over",
+    [
+        ("Which rooms on floor 2 were too stuffy last week?", 2),
+        ("Were any rooms on floor 2 too stuffy last week?", 2),
+        ("Was floor 2 too stuffy last week?", None),
+    ],
+)
+def test_rooms_that_are_asked_about_are_read_and_not_the_floors_own_sensor(ask, question, over):
+    tools = ask(IN_ROOMS + _sensor("F2", "AF2"), question)
+    given = {"place": "floor 2", "quantity": "CO2", "above": "recommended", **DAY}
+    got = asyncio.run(tools.call("read_period", given))
+    assert got["status"] == "ok"
+    if over is None:
+        assert got["average"] == 900.0
+    else:
+        assert got["limit"]["rooms_whose_average_is_above"] == over
+
+
+def test_a_floor_is_read_itself_where_no_room_measures_it(ask):
+    tools = ask(_sensor("F2", "AF2"), "Which rooms on floor 2 were too stuffy last week?")
+    got = asyncio.run(tools.call("read_period", {"place": "floor 2", "quantity": "CO2", **DAY}))
+    assert got["status"] == "ok" and got["average"] == 900.0

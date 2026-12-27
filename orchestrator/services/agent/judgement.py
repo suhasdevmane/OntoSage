@@ -123,6 +123,10 @@ def _band(quantity: str) -> Optional[Tuple[float, float, str, str]]:
     return held
 
 
+#: Given as a limit, this end of the recommended range, whatever unit the building reads in.
+ADVISED = "recommended"
+
+
 def has_a_range(quantity: str) -> bool:
     """Whether a recommended range is held for a quantity."""
     return quantity == "noise" or _band(quantity) is not None

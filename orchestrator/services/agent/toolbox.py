@@ -169,6 +169,12 @@ _HOW_MANY_READ = "number of readings"
 #: For "which room swings the most?": the highest less the lowest reading of each room.
 _SWING = "swing"
 #: "The average humidity on each floor": answered for the two floors that were read one by one.
+#: "Which rooms on floor 5 were too stuffy?" The floor's own sensor cannot say (BUG-2457).
+_ASKS_OF_ROOMS_RE = re.compile(
+    r"\b(?:which|what|any|how\s+many)\s+(?:(?:of\s+)?(?:the|our|these|those)\s+)?(?:other\s+)?"
+    r"(?:rooms?|spaces?)\b(?!\s+(?:temperature|humidity|co2|noise|air)\b)",
+    re.IGNORECASE,
+)
 _EACH_FLOOR_RE = re.compile(
     r"\b(?:each|every|all\s+(?:the\s+|our\s+)?)\s*(?:of\s+the\s+)?floors?\b|"
     r"\b(?:by|per)\s+floor\b|\bfloor\s+by\s+floor\b",
@@ -2801,9 +2807,10 @@ class Toolbox:
         limits = (window, statistic, above, below)
         chosen = book.choose(match, specs)
         rooms = self._rooms_of(book, match)
-        if not chosen and rooms:
+        of_rooms = _ASKS_OF_ROOMS_RE.search(f"{self.question or ''}\n{self.in_full or ''}")
+        if rooms and (of_rooms or not chosen):
             read = await self._measure_rooms(book, match, rooms, name, specs, *limits)
-            if read.status != NOTHING_MATCHED:
+            if read.status == OK or (not chosen and read.status != NOTHING_MATCHED):
                 return read
         kind = match.main.kind if match.main else ""
         chosen = chosen or book.choose_attached(match, specs)
@@ -3720,6 +3727,8 @@ class Toolbox:
         window = self._window(start, end)
         if isinstance(window, dict):
             return window
+        if judgement.ADVISED in (above, below):
+            above, below = await self._as_advised(quantity, above, below)
         try:
             above = float(above) if above is not None else None
             below = float(below) if below is not None else None
@@ -3756,6 +3765,24 @@ class Toolbox:
                 result = {"status": result.pop("status"), "every_floor": every, **result}
                 result["_series"] = stores
         return result
+
+    async def _as_advised(
+        self, quantity: str, above: Any, below: Any
+    ) -> Tuple[Optional[float], Optional[float]]:
+        """The ends of the recommended range, in the unit read here, where "too warm" was said.
+
+        None where no range is held: the reading is then given without a limit.
+        """
+        book, held = await self._map(), {}
+        for spec in await self._specs(quantity):
+            units = Counter(self._unit(p, [spec]) for p, _at in book.sensors([spec]))
+            if units and not held:
+                unit = units.most_common(1)[0][0]
+                held = judgement.recommended(str(getattr(spec, "name", "")), unit, {}) or {}
+        return (
+            held.get("to") if above == judgement.ADVISED else above,
+            held.get("from") if below == judgement.ADVISED else below,
+        )
 
     async def _each_day_instead(self, place: str, quantity: str, window: Any) -> Dict[str, Any]:
         """Every day of the period asked about, when one of them is looked up by itself, or {}.
