@@ -3937,7 +3937,9 @@ ontosage:WasteReturn ontosage:layTerms "waste return", "waste returns", "waste t
     "most general waste", "least general waste", "most food waste", "least food waste", "waste by stream",
     "recycling rate", "recycling rates", "recycling percentage", "diversion rate", "waste diversion",
     "diverted from landfill", "waste diverted", "waste to landfill", "landfill", "tonnes recycled",
-    "tonnes diverted", "waste contractor return", "weighbridge" .
+    "tonnes diverted", "waste contractor return", "weighbridge", "rubbish", "how much rubbish",
+    "trash", "how much trash", "garbage", "how much refuse", "how much we throw away", "how much gets recycled",
+    "what we throw away" .
 
 ####################################################################################################
 #  Module R.10 — Fields named for what they hold  (2D-11 follow-up: two mapping defects)
@@ -3967,6 +3969,20 @@ ontosage:jobHours a owl:DatatypeProperty ;
     rdfs:domain ontosage:WorkOrder ; rdfs:range xsd:decimal ;
     rdfs:label "job hours"@en ;
     rdfs:comment "Hours of work booked to the job: the time taken on a completed order, the allowance on an open one. In HOURS -- ontosage:expectedMinutes is minutes and holds a different unit for a different class."@en .
+
+# competency.yaml lifted `valid_for_months` into ontosage:note, so a competency held a bare "36",
+# and "how long does that last?" was answered with 36 days (BUG-2155).
+ontosage:validForMonths a owl:DatatypeProperty ;
+    rdfs:domain ontosage:CompetencyRecord ; rdfs:range xsd:integer ;
+    rdfs:label "valid for months"@en ;
+    rdfs:comment "How many MONTHS a competency, a training or an induction counts for before it has to be renewed."@en .
+
+# handover.yaml lifted `document_kind` into ontosage:note, so a record of a manual that was never
+# handed over read as "contains an O&M manual note" (BUG-2159).
+ontosage:documentKind a owl:DatatypeProperty ;
+    rdfs:domain ontosage:HandoverRecord ; rdfs:range xsd:string ;
+    rdfs:label "document kind"@en ;
+    rdfs:comment "The kind of document a handover record is about: an O and M manual, an as-built drawing set, a commissioning certificate. Whether it is HELD is the record's status, never its existence."@en .
 
 ####################################################################################################
 #  Module R.11 — Records joined to the building's own spaces and floors          added 2026-10-07
@@ -4089,3 +4105,34 @@ ontosage:positionOnFloor a owl:DatatypeProperty ;
     rdfs:range xsd:string ;
     rdfs:label "position on floor"@en ;
     rdfs:comment "Where on the floor it is, in the words the survey used ('north end', 'by the east stair'), for provision recorded by position rather than by room number. Never invent a room number to fill this: a wrong room is worse than an approximate direction."@en .
+
+####################################################################################################
+#  Module T — Which store answers when several hold the same quantity           added 2026-12-25
+#  ------------------------------------------------------------------------------------------------
+#  A room can carry two sensors for one quantity whose readings sit in different stores: a measured
+#  series and one kept beside it. Nothing in the graph said which to quote, so two questions about
+#  one room could be answered from two series that disagree. The order is a fact about the building's
+#  instruments, stated once per store, and not a rule in code.
+####################################################################################################
+
+ontosage:seriesAuthorityRank a owl:DatatypeProperty ;
+    rdfs:range xsd:integer ;
+    rdfs:label "series authority rank"@en ;
+    rdfs:comment "Set on a time-series store (the object of ref:storedAt). When one place has several sensors for the same quantity, the series in the store with the LOWEST rank is quoted first and the others are named beside it; a store without a rank comes after every ranked one. A series that holds no reading in the period asked about never stops the next one from answering."@en ;
+    skos:example "1" .
+
+####################################################################################################
+#  Module U — The same link under the names other models use                    added 2026-12-26
+#  ------------------------------------------------------------------------------------------------
+#  A sensor is joined to its stored readings by ref:hasExternalReference, ref:hasTimeseriesId and
+#  ref:storedAt. Models written for Brick 1.1 to 1.2, and several of Brick's own examples today,
+#  say the same with brick:timeseries, brick:hasTimeseriesId and brick:storedAt. Every query of
+#  this system reads the first form, so such a building had sensors and not one reading. Stated
+#  here, the graph infers the first form from the second, and no query has to know.
+####################################################################################################
+
+@prefix ref: <https://brickschema.org/schema/Brick/ref#> .
+
+brick:timeseries rdfs:subPropertyOf ref:hasExternalReference .
+brick:hasTimeseriesId rdfs:subPropertyOf ref:hasTimeseriesId .
+brick:storedAt rdfs:subPropertyOf ref:storedAt .

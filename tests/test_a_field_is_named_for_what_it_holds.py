@@ -127,6 +127,16 @@ def test_every_work_order_carries_its_hours_as_hours_not_minutes():
     ), "a job of more than a day would not be a job-hours figure"
 
 
+def test_how_long_a_competency_counts_is_in_months_and_not_a_note():
+    """BUG-2155: it was lifted into ontosage:note, and a bare "36" was read as 36 days."""
+    spec = _mapping("competency")["columns"]["valid_for_months"]
+    assert spec == {"predicate": "ontosage:validForMonths", "datatype": "xsd:integer"}
+    assert re.search(r"ontosage:validForMonths a owl:DatatypeProperty ;", _schema())
+    records = _records("competency_requirements.md")
+    assert records and all(r["validForMonths"] in (12, 24, 36) for r in records.values())
+    assert not any("note" in r for r in records.values())
+
+
 # ── how the register lane now reads them ───────────────────────────────────────────────────
 
 

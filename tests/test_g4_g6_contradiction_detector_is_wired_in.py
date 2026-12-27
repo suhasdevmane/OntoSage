@@ -18,7 +18,10 @@ pytestmark = pytest.mark.unit
 
 
 def _src() -> str:
-    return inspect.getsource(WorkflowOrchestrator._response_node)
+    # The end of the step is shared with the loop's own answers, so it is a method.
+    return inspect.getsource(WorkflowOrchestrator._response_node) + inspect.getsource(
+        WorkflowOrchestrator._finish_response
+    )
 
 
 class TestItCallsTheRealDetectorNotAReimplementation:

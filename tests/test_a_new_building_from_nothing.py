@@ -1,0 +1,183 @@
+"""A stranger's building: made, filled in, checked and made active with the documented commands.
+
+The documented path failed at its first command, and the folder it copied its templates from
+exists only while a building is active, which in a fresh clone none is (BUG-2179).
+"""
+
+import shutil
+
+import pytest
+
+import scripts.new_building as new
+import scripts.use_building as use
+from tests.building_files import ROOT
+
+pytestmark = pytest.mark.unit
+
+VALUES = {
+    "ID": "millhouse",
+    "NAME": "Mill House",
+    "NAMESPACE": "http://example.com/millhouse#",
+    "TIMEZONE": "America/New_York",
+    "DATABASE": "mill",
+    "UNITS": '\n  temperature: "°F"',
+}
+COMPOSE = "services:\n  orchestrator:\n    image: x\n  data-publisher:\n    image: y\n"
+
+
+@pytest.fixture
+def clone(tmp_path, monkeypatch):
+    """A fresh clone: one building waiting, none active, no .env anywhere."""
+    shutil.copytree(
+        ROOT / "config" / "building_template", tmp_path / "config" / "building_template"
+    )
+    shutil.copy(ROOT / "config" / "new_building.env", tmp_path / "config")
+    (tmp_path / ".env.example").write_text(
+        "BUILDING_ID=bldg1\nBUILDING_TIMEZONE=Europe/London\nMYSQL_PASSWORD=change-me\n"
+        "AGENT_FIRST_ENABLED=false\n",
+        encoding="utf-8",
+    )
+    other = tmp_path / "bldg2"
+    other.mkdir()
+    (other / "building.yaml").write_text("building_id: bldg2\n", encoding="utf-8")
+    for schema in new._SCHEMAS:
+        (other / schema).write_text("# the vocabulary\n", encoding="utf-8")
+    (tmp_path / ".env2").write_text(
+        "BUILDING_ID=bldg2\nCOMPOSE_PROJECT_NAME=ontosage_bldg2\n", encoding="utf-8"
+    )
+    (tmp_path / "docker-compose.bldg2.yml").write_text(COMPOSE, encoding="utf-8")
+    monkeypatch.setattr(use, "running", lambda project: [])
+    return tmp_path
+
+
+def test_everything_a_building_needs_is_made(clone):
+    said = new.create(clone, VALUES)
+    folder = clone / "millhouse"
+    assert not [s for s in said if s.startswith("MISSING")]
+    for name in ("building.yaml", "database_registry.yaml", "README.md", "env.building"):
+        assert (folder / name).is_file(), name
+    assert (folder / "documents").is_dir() and (folder / "Brick_v1.4.ttl").is_file()
+    left = [p for p in folder.rglob("*") if p.is_file() and "{ID}" in p.read_text(encoding="utf-8")]
+    assert not left
+
+
+def test_a_new_building_is_answered_by_looking_things_up_first(clone):
+    """The example settings keep the study's configuration, whose fixed routes know least about a
+    building they were not written for; a new building starts with the way tested on those."""
+    from shared.config import Settings
+
+    new.create(clone, VALUES)
+    lines = (clone / ".env.millhouse").read_text(encoding="utf-8").splitlines()
+    assert "AGENT_FIRST_ENABLED=true" in lines and "AGENT_FIRST_ENABLED=false" not in lines
+    chosen = (ROOT / "config" / "new_building.env").read_text(encoding="utf-8").splitlines()
+    names = [line.split("=", 1)[0] for line in chosen if line and not line.startswith("#")]
+    assert len(names) > 10 and not [n for n in names if n not in Settings.model_fields]
+
+
+def test_what_was_said_is_what_the_system_reads(clone):
+    import yaml
+
+    new.create(clone, VALUES)
+    said = yaml.safe_load((clone / "millhouse" / "building.yaml").read_text(encoding="utf-8"))
+    assert said["building_id"] == "millhouse" and said["timezone"] == "America/New_York"
+    assert said["units"] == {"temperature": "°F"}
+    stores = yaml.safe_load(
+        (clone / "millhouse" / "database_registry.yaml").read_text(encoding="utf-8")
+    )
+    assert set(said["storage"]["databases"]) == set(stores["databases"])
+    env = (clone / ".env.millhouse").read_text(encoding="utf-8")
+    assert "BUILDING_ID=millhouse" in env and "bldg1" not in env
+    assert "BUILDING_TIMEZONE=America/New_York" in env and "COMPOSE_PROJECT_NAME" in env
+
+
+def test_no_reading_is_made_up_for_a_new_building(clone):
+    import yaml
+
+    new.create(clone, VALUES)
+    made = yaml.safe_load((clone / "docker-compose.millhouse.yml").read_text(encoding="utf-8"))
+    assert made["services"]["data-publisher"]["profiles"] == ["demo-data"]
+    assert "profiles" not in made["services"]["orchestrator"]
+
+
+def test_the_repositorys_own_compose_file_has_the_publisher_to_switch_off():
+    import yaml
+
+    made = yaml.safe_load(new._compose(ROOT))
+    assert made["services"]["data-publisher"]["profiles"] == ["demo-data"]
+
+
+def test_nothing_that_exists_is_written_over(clone):
+    new.create(clone, VALUES)
+    mine = clone / "millhouse" / "building.yaml"
+    mine.write_text("building_id: millhouse  # mine\n", encoding="utf-8")
+    new.create(clone, VALUES)
+    assert mine.read_text(encoding="utf-8").endswith("# mine\n")
+
+
+def test_the_example_model_is_a_model_with_nothing_to_put_right(clone):
+    """What a manager copies from must itself be read in full."""
+    import asyncio
+
+    from rdflib import Graph
+
+    from orchestrator.services.agent import read_back
+    from tests.building_files import runner
+
+    new.create(clone, VALUES)
+    g = Graph()
+    g.parse(clone / "millhouse" / "model_example.ttl.txt", format="turtle")
+    r = asyncio.run(read_back.read_back(runner(g), VALUES["NAMESPACE"], ["readings"], "millhouse"))
+    assert (r["building"], r["rooms"], r["sensors_with_readings"]) == ("Mill House", 1, 3)
+    assert r["to_put_right"] == []
+
+
+def test_a_building_is_made_active_and_put_back(clone):
+    new.create(clone, VALUES)
+    use.switch(clone, "millhouse")
+    assert use._id_in_folder(clone / "input") == "millhouse" and (clone / ".env").is_file()
+    use.switch(clone, "bldg2")
+    assert use._id_in_folder(clone / "input") == "bldg2"
+    assert (clone / "millhouse").is_dir() and (clone / ".env.millhouse").is_file()
+    use.switch(clone, None)
+    assert not [n for n in use.ACTIVE if (clone / n).exists()]
+    assert (clone / ".env2").is_file() and (clone / "docker-compose.bldg2.yml").is_file()
+
+
+def test_nothing_moves_while_a_building_runs(clone, monkeypatch):
+    new.create(clone, VALUES)
+    use.switch(clone, "bldg2")
+    monkeypatch.setattr(use, "running", lambda project: ["abc"])
+    with pytest.raises(use.Stop, match="is running"):
+        use.switch(clone, "millhouse")
+    assert use._id_in_folder(clone / "input") == "bldg2"
+
+
+@pytest.mark.parametrize("wrong", ["folder", "env", "taken"])
+def test_files_that_disagree_stop_it_before_anything_moves(clone, wrong):
+    new.create(clone, VALUES)
+    use.switch(clone, "bldg2")
+    if wrong == "folder":
+        (clone / "millhouse" / "building.yaml").write_text("building_id: other\n", encoding="utf-8")
+    if wrong == "env":
+        (clone / ".env.millhouse").write_text("BUILDING_ID=other\n", encoding="utf-8")
+    if wrong == "taken":
+        (clone / ".env2").write_text("BUILDING_ID=bldg2\n", encoding="utf-8")
+    before = sorted(p.name for p in clone.iterdir())
+    with pytest.raises(use.Stop):
+        use.switch(clone, "millhouse")
+    assert sorted(p.name for p in clone.iterdir()) == before
+
+
+def test_the_buildings_own_timezone_wins(monkeypatch):
+    """Every .env is a copy of the example and says Europe/London (BUG-2178)."""
+    from types import SimpleNamespace
+
+    from shared import config
+
+    s = SimpleNamespace(BUILDING_TIMEZONE="Europe/London")
+    config._take_the_timezone(s, "America/New_York")
+    assert s.BUILDING_TIMEZONE == "America/New_York"
+    config._take_the_timezone(s, "New York")
+    assert s.BUILDING_TIMEZONE == "America/New_York"
+    config._take_the_timezone(s, None)
+    assert s.BUILDING_TIMEZONE == "America/New_York"

@@ -24,6 +24,7 @@ import asyncio
 import os
 import re
 import sys
+import time
 
 sys.path.append("/app")
 
@@ -41,6 +42,9 @@ from orchestrator.services.database_schema_discovery import DatabaseSchemaDiscov
 from shared.utils import get_logger
 
 logger = get_logger(__name__)
+
+#: How long a store that could not be opened is left before it is tried again.
+_TRY_AGAIN_S = 60.0
 
 # Paths where database_registry.yaml can live (Docker vs local dev).  Phase 9
 # moved the canonical home under `input/` so all mutable config sits in one
@@ -106,6 +110,10 @@ class AdapterRegistry:
         self._initialized = False
         self._reload_lock = asyncio.Lock()  # serialises reload() vs itself
         self._custom_keys: set = set()  # GUI-added (custom-overlay) keys — always active
+        #: Stores that are registered and could not be opened: key -> its settings.
+        self._down: Dict[str, Dict[str, Any]] = {}
+        self._tried: Dict[str, float] = {}
+        self._opening: Set["asyncio.Task[None]"] = set()
 
     # ------------------------------------------------------------------
     # Storage-key resolution
@@ -177,6 +185,7 @@ class AdapterRegistry:
             await self.close_all()
             self._adapters = {}
             self._discoveries = {}
+            self._down = {}
             self._initialized = False
             await self.initialize()
             logger.info("AdapterRegistry: reloaded — %s backend(s)", len(self._adapters))
@@ -293,21 +302,56 @@ class AdapterRegistry:
         for db_key, raw_cfg in databases.items():
             if active_keys is not None and db_key not in active_keys:
                 continue
-            cfg = _expand_dict(raw_cfg)
-            db_type = cfg.get("type", "mysql").lower()
-            try:
-                adapter = self._build_adapter(db_type, cfg)
-                await adapter.connect()
-                discovery = DatabaseSchemaDiscovery(adapter)
-                await discovery.run()
-                self._adapters[db_key] = adapter
-                self._discoveries[db_key] = discovery
-                logger.info(f"AdapterRegistry: [{db_key}] {db_type} adapter ready")
-            except Exception as e:
-                logger.warning(f"AdapterRegistry: [{db_key}] {db_type} init failed — {e}")
+            await self._open(db_key, _expand_dict(raw_cfg))
+
+    async def _open(self, db_key: str, cfg: Dict[str, Any]) -> None:
+        """Connect one store. One that cannot be reached is remembered, and tried again."""
+        db_type = str(cfg.get("type", "mysql")).lower()
+        self._tried[db_key] = time.monotonic()
+        try:
+            adapter = self._build_adapter(db_type, cfg)
+            await adapter.connect()
+            discovery = DatabaseSchemaDiscovery(adapter)
+            await discovery.run()
+            self._adapters[db_key] = adapter
+            self._discoveries[db_key] = discovery
+            self._down.pop(db_key, None)
+            logger.info(f"AdapterRegistry: [{db_key}] {db_type} adapter ready")
+        except Exception as e:
+            self._down[db_key] = cfg
+            logger.warning(f"AdapterRegistry: [{db_key}] {db_type} init failed — {e}")
+
+    def own(self, storage_uri: Optional[str]) -> Optional[DatabaseAdapter]:
+        """The adapter of exactly this store, or None: never another store in its place.
+
+        ``get`` falls back to the default store, which holds none of these readings, so a store
+        that was down when the system started read as one without a reading in the period.
+        """
+        key = self._resolve_storage_key(storage_uri or "")
+        found = self._adapters.get(key)
+        if found is None:
+            self._try_again(key)
+        return found
+
+    def _try_again(self, key: str) -> None:
+        """Open a store that was down, in the background, at most once a minute."""
+        if key not in self._down or time.monotonic() - self._tried.get(key, 0.0) < _TRY_AGAIN_S:
+            return
+        try:
+            opening = asyncio.get_running_loop().create_task(self._open(key, self._down[key]))
+        except RuntimeError:  # asked outside the event loop: the next question tries
+            return
+        self._tried[key] = time.monotonic()
+        self._opening.add(opening)
+        opening.add_done_callback(self._opening.discard)
 
     def _build_adapter(self, db_type: str, cfg: Dict[str, Any]) -> DatabaseAdapter:
         """Instantiate the correct DatabaseAdapter subclass for db_type."""
+        from orchestrator.services.store_names import NARROW, columns_of, layout
+
+        if db_type == "mysql" and layout(cfg) == NARROW:
+            db_type = "mysql_narrow"  # "type: mysql" with "schema: narrow" is the same store
+
         if db_type == "mysql":
             from orchestrator.services.adapters.mysql_adapter import MySQLAdapter
 
@@ -317,16 +361,16 @@ class AdapterRegistry:
                 user=cfg.get("user") or None,
                 password=cfg.get("password") or None,
                 database=cfg.get("database") or None,
+                wide_table=cfg.get("table") or None,
             )
 
         if db_type == "mysql_narrow":
             # Narrow (uuid, datetime, value) per-modality table; one backend per table.
-            from orchestrator.services.adapters.mysql_narrow_adapter import (
-                MySQLNarrowAdapter,
-            )
+            from orchestrator.services.adapters.mysql_narrow_adapter import MySQLNarrowAdapter
 
             return MySQLNarrowAdapter(
                 table=cfg["table"],
+                columns=columns_of(cfg),
                 host=cfg.get("host") or None,
                 port=int(cfg.get("port", 3306)) or None,
                 user=cfg.get("user") or None,
@@ -337,9 +381,7 @@ class AdapterRegistry:
         if db_type == "mysql_events":
             # V5-T07: generic interval/event store (bookings, work orders,
             # access, alarms, compliance, anomaly episodes) — one per building.
-            from orchestrator.services.adapters.mysql_events_adapter import (
-                MySQLEventsAdapter,
-            )
+            from orchestrator.services.adapters.mysql_events_adapter import MySQLEventsAdapter
 
             return MySQLEventsAdapter(
                 host=cfg.get("host") or None,
@@ -350,9 +392,7 @@ class AdapterRegistry:
             )
 
         if db_type == "postgresql":
-            from orchestrator.services.adapters.postgresql_adapter import (
-                PostgreSQLAdapter,
-            )
+            from orchestrator.services.adapters.postgresql_adapter import PostgreSQLAdapter
 
             return PostgreSQLAdapter(
                 host=cfg.get("host") or None,
@@ -363,12 +403,11 @@ class AdapterRegistry:
                 # Narrow vs wide layout is detected from this table's schema;
                 # omitting it falls back to scanning the whole public schema.
                 table=cfg.get("table") or None,
+                columns=columns_of(cfg),
             )
 
         if db_type == "timescaledb":
-            from orchestrator.services.adapters.timescaledb_adapter import (
-                TimescaleDBAdapter,
-            )
+            from orchestrator.services.adapters.timescaledb_adapter import TimescaleDBAdapter
 
             return TimescaleDBAdapter(
                 host=cfg.get("host") or None,
@@ -376,6 +415,8 @@ class AdapterRegistry:
                 user=cfg.get("user") or None,
                 password=cfg.get("password") or None,
                 database=cfg.get("database") or None,
+                table=cfg.get("table") or None,
+                columns=columns_of(cfg),
             )
 
         if db_type == "mongodb":
@@ -406,9 +447,7 @@ class AdapterRegistry:
             return SQLiteAdapter(path=cfg.get("path") or "/app/data/ontosage.db")
 
         if db_type == "cassandra":
-            from orchestrator.services.adapters.cassandra_adapter import (
-                CassandraAdapter,
-            )
+            from orchestrator.services.adapters.cassandra_adapter import CassandraAdapter
 
             return CassandraAdapter(
                 host=cfg.get("host") or "cassandra",
@@ -481,6 +520,7 @@ class AdapterRegistry:
         key = self._resolve_storage_key(storage_uri or "")
         adapter = self._adapters.get(key)
         if adapter is None:
+            self._try_again(key)
             # A named storedAt key that resolves to something else is a WIRING error, and the
             # fallback hides it in the worst possible way. Measured (V6-T26): plant points
             # declared `ref:storedAt bldg:plant_data`, the key was absent from building.yaml's

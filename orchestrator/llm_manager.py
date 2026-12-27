@@ -13,9 +13,10 @@ import json
 import os
 import re
 import time
+import uuid
 from contextlib import asynccontextmanager
 from enum import Enum
-from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
 
 
 class TaskType(Enum):
@@ -28,6 +29,7 @@ class TaskType(Enum):
     ANALYTICS = "analytics"
     SPARQL = "sparql"
     REPORT = "report"
+    TITLE = "title"  # a conversation's name: a few words nobody waits for
 
 
 # Task types that use the lightweight fast model.
@@ -54,7 +56,11 @@ logger = get_logger(__name__)
 # gpt-4o-mini Tier-1: 500 RPM, Tier-2+: 5000 RPM
 # Set conservatively at 1s; increase only if you hit 429 errors
 OPENAI_RATE_LIMIT_DELAY = float(os.environ.get("OPENAI_RATE_LIMIT_DELAY", "1.0"))
+#: The wait before a retry when the provider says that it is asked too often or is full. A
+#: dropped connection or an empty completion is tried again at once: 20 s of a person's wait
+#: went to each of them, on answers that take 10 s to look up (BUG-2140).
 OPENAI_RETRY_DELAY_S = float(os.environ.get("OPENAI_RETRY_DELAY_S", "20.0"))
+_ASKED_TOO_OFTEN_RE = re.compile(r"rate.?limit|\b429\b|overloaded|\b503\b|quota", re.IGNORECASE)
 
 # Retry / timeout configuration
 LLM_MAX_RETRIES = int(os.environ.get("LLM_MAX_RETRIES", "3"))
@@ -183,6 +189,11 @@ LLM_RUNNER_RESTART_WAIT_S = float(os.environ.get("LLM_RUNNER_RESTART_WAIT_S", "1
 #: Hosted clients already carry max_tokens; this is the local equivalent. 0 = unlimited.
 _OLLAMA_NUM_PREDICT_DEFAULT = 8192
 
+#: The same cap for a call that writes a few words. Naming a conversation spent the whole
+#: 8,192 tokens on hidden reasoning and returned nothing: 126 s in which the next question
+#: waited behind it and its lookups ran out of time (BUG-1816).
+_SHORT_CALL_NUM_PREDICT = 768
+
 
 def _ollama_generation_cap() -> Dict[str, int]:
     """num_predict for the local client from OLLAMA_NUM_PREDICT; empty when unlimited."""
@@ -242,6 +253,103 @@ def fit_prompt(prompt: Any, budget: int) -> Any:
     return prompt[:head] + marker + prompt[len(prompt) - tail :]
 
 
+#: Tokens of a local window kept for the model's own reasoning and answer in a tool-calling turn.
+_TOOL_REPLY_TOKENS = 2048
+#: What an earlier tool result is cut to when the conversation no longer fits.
+_OLD_RESULT_CHARS = 300
+
+
+def fit_messages(
+    messages: List[Dict[str, Any]], tools: List[Dict[str, Any]], budget: int
+) -> List[Dict[str, Any]]:
+    """Keep a tool-calling conversation inside a local model's window.
+
+    The oldest tool results go first, down to their first lines (which hold the status), then the
+    earlier turns of the conversation. The instructions, the question and the newest result are
+    never touched: those are what the next answer is made from. Within the budget the same list
+    is returned.
+    """
+
+    def size(items: List[Dict[str, Any]]) -> int:
+        return sum(len(json.dumps(m, ensure_ascii=False, default=str)) for m in items)
+
+    room = budget - size(tools)
+    if size(messages) <= room:
+        return messages
+    kept = [dict(m) for m in messages]
+    results = [i for i, m in enumerate(kept) if m.get("role") == "tool"]
+    for i in results[:-1]:
+        content = str(kept[i].get("content") or "")
+        if len(content) > _OLD_RESULT_CHARS:
+            kept[i]["content"] = (
+                content[:_OLD_RESULT_CHARS]
+                + " ... [an earlier result, shortened to fit; call the tool again if it is needed]"
+            )
+        if size(kept) <= room:
+            break
+    first_call = next((i for i, m in enumerate(kept) if m.get("tool_calls")), len(kept))
+    question = max((i for i in range(first_call) if kept[i].get("role") == "user"), default=0)
+    first = 1 if kept[0].get("role") == "system" else 0
+    while question > first and size(kept) > room:
+        kept.pop(first)
+        question -= 1
+    logger.warning(
+        f"[tools] the conversation was shortened to fit a local window: "
+        f"{size(messages):,} -> {size(kept):,} characters (room for {room:,})"
+    )
+    return kept
+
+
+def _to_ollama_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """OpenAI-shaped messages in the shape of Ollama's own chat route.
+
+    Two differences: a call's arguments are an object there and a JSON string here, and a tool
+    result names its tool there and the call's id here.
+    """
+    names: Dict[str, str] = {}
+    out: List[Dict[str, Any]] = []
+    for message in messages:
+        item: Dict[str, Any] = {
+            "role": message.get("role"),
+            "content": message.get("content") or "",
+        }
+        calls = []
+        for call in message.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            arguments = fn.get("arguments")
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments or "{}")
+                except ValueError:
+                    arguments = {}
+            names[str(call.get("id") or "")] = str(fn.get("name") or "")
+            calls.append({"function": {"name": fn.get("name"), "arguments": arguments or {}}})
+        if calls:
+            item["tool_calls"] = calls
+        if message.get("role") == "tool":
+            item["tool_name"] = names.get(str(message.get("tool_call_id") or ""), "")
+        out.append(item)
+    return out
+
+
+def _from_ollama_reply(payload: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], str]:
+    """``(content, tool calls, finish reason)`` of Ollama's chat reply, in the OpenAI shape."""
+    message = payload.get("message") or {}
+    calls = [
+        {
+            "id": str(call.get("id") or f"call_{uuid.uuid4().hex[:8]}"),
+            "type": "function",
+            "function": {
+                "name": (call.get("function") or {}).get("name"),
+                "arguments": json.dumps((call.get("function") or {}).get("arguments") or {}),
+            },
+        }
+        for call in message.get("tool_calls") or []
+    ]
+    finish = "tool_calls" if calls else str(payload.get("done_reason") or "stop")
+    return str(message.get("content") or ""), calls, finish
+
+
 #: "User Query:" (or "Question:") with nothing after it before the next line. The prompt
 #: builders all render the question under a label like this, so an empty one is detectable
 #: without knowing which builder produced it.
@@ -252,6 +360,18 @@ _EMPTY_QUESTION_SLOT_RE = re.compile(
 
 class EmptyCompletionError(RuntimeError):
     """The provider answered successfully but produced no text."""
+
+
+#: What an Ollama-backed route says when the tool call the model wrote is not valid JSON.
+_MALFORMED_CALL = "error parsing tool call"
+#: What it says when the model fell into writing the same token over and over. At temperature 0
+#: the same messages do it again.
+_REPEATED_ITSELF = "token repeat limit"
+_TOOL_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")
+
+
+class MalformedToolCallError(RuntimeError):
+    """The model wrote a tool call the provider could not parse. The provider itself is well."""
 
 
 class GatewayUnreachable(RuntimeError):
@@ -298,6 +418,15 @@ class HostedBudgetExhausted(EmptyCompletionError):
             "no visible content (finish_reason=length)"
         )
         self.budget = budget
+
+
+def _asked_too_often(error: Optional[BaseException]) -> bool:
+    """True when the provider says to wait: too many requests, or no room for one more."""
+    return error is not None and bool(
+        _ASKED_TOO_OFTEN_RE.search(
+            f"{type(error).__name__} {error}".replace("RateLimit", "rate limit")
+        )
+    )
 
 
 def _looks_like_a_dead_local_runner(error: Optional[BaseException]) -> bool:
@@ -638,16 +767,17 @@ class LLMManager:
                     "langchain-ollama has no `client_kwargs` field — the local LLM client "
                     "is running with NO transport timeout (BUG-1191 protection absent)"
                 )
-            self.client = OllamaLLM(
+            _options = dict(
                 base_url=self.config["base_url"],
                 model=self.config["model"],
                 temperature=self.config["temperature"],
                 keep_alive=_keep_alive,
                 num_ctx=_num_ctx,
-                **_ollama_generation_cap(),
                 **_transport,
             )
+            self.client = OllamaLLM(**_options, **_ollama_generation_cap())
             self.client_fast = self.client  # same model
+            self.client_short = OllamaLLM(**_options, num_predict=_SHORT_CALL_NUM_PREDICT)
             logger.info(
                 f"Ollama options: keep_alive={_keep_alive} num_ctx={_num_ctx} "
                 f"num_predict={_ollama_generation_cap().get('num_predict', 'unlimited')} "
@@ -726,8 +856,57 @@ class LLMManager:
         effort = self.config.get("reasoning_effort") or ""
         return {"reasoning_effort": effort} if effort else {}
 
+    def _reading_effort(
+        self, task_type: Optional[TaskType], provider_kwargs: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Any]]:
+        """The call's settings, with INTENT_REASONING_EFFORT added to the calls it is for.
+
+        Only the two calls that read a question and the one that names the conversation, only on
+        a provider that speaks the parameter, in its own word for it, and never over an effort
+        the caller chose. Unset, the settings pass through untouched.
+        """
+        effort = str(getattr(settings, "INTENT_REASONING_EFFORT", "") or "").strip().lower()
+        word = {"hosted": "reasoning_effort", "ollama_cloud": "reasoning_effort", "ollama": "think"}
+        name = word.get(getattr(self, "provider", ""))
+        if (
+            effort not in ("low", "medium", "high")
+            or task_type not in (TaskType.INTENT, TaskType.REWRITE, TaskType.TITLE)
+            or name is None
+            or name in (provider_kwargs or {})
+        ):
+            return provider_kwargs
+        return {**(provider_kwargs or {}), name: effort}
+
+    def _loop_effort(
+        self,
+        messages: Sequence[Dict[str, Any]] = (),
+        told_to_look: bool = False,
+        cut_short: bool = False,
+    ) -> Dict[str, Any]:
+        """The reasoning effort of a tool-calling turn, in the words of the provider.
+
+        AGENT_FIRST_CALL_EFFORT while nothing has been looked up, else AGENT_REASONING_EFFORT.
+        Up to 2,300 tokens were written before the first lookup, 86 s on the hosted model; what
+        to look up needs less thought than what the results say. ``told_to_look``: that quick
+        first call looked nothing up, so the next one is given its full thought. ``cut_short``:
+        the call before this one thought past AGENT_CALL_TOKEN_LIMIT, so this one is to think less.
+        """
+        effort = str(getattr(settings, "AGENT_REASONING_EFFORT", "") or "").strip().lower()
+        if not told_to_look and not any(m.get("role") == "tool" for m in messages):
+            first = str(getattr(settings, "AGENT_FIRST_CALL_EFFORT", "") or "").strip().lower()
+            effort = first or effort
+        effort = "low" if cut_short else effort
+        if effort not in ("low", "medium", "high"):
+            return {}
+        if self.provider == "ollama":
+            return {"think": effort}
+        return {"reasoning_effort": effort} if self.provider in ("hosted", "ollama_cloud") else {}
+
     def _pick_client(self, task_type: Optional[TaskType]):
         """Return (client, is_fast) based on task type."""
+        if task_type == TaskType.TITLE:
+            # Capped where one call at a time is served; elsewhere the client it always used.
+            return getattr(self, "client_short", None) or self.client, False
         use_fast = task_type in _FAST_TASK_TYPES
         return (self.client_fast, True) if use_fast else (self.client, False)
 
@@ -756,9 +935,7 @@ class LLMManager:
             if now - since > HOSTED_BLIP_S:
                 raise  # a sustained outage: fail fast
             wait = max(0.0, getattr(self, "_gateway_down_until", 0.0) - now) + 1.0
-            logger.warning(
-                f"[hosted] gateway refusing; waiting {wait:.0f}s once before giving up"
-            )
+            logger.warning(f"[hosted] gateway refusing; waiting {wait:.0f}s once before giving up")
             await asyncio.sleep(wait)
             await self._probe_hosted_gateway()
 
@@ -788,14 +965,18 @@ class LLMManager:
             note_model_reachable()
         except GatewayUnreachable as exc:
             self._gateway_down_until = time.monotonic() + HOSTED_PROBE_TTL_S
-            self._gateway_down_since = getattr(self, "_gateway_down_since", None) or time.monotonic()
+            self._gateway_down_since = (
+                getattr(self, "_gateway_down_since", None) or time.monotonic()
+            )
             self._gateway_down_reason = str(exc)
             note_model_unreachable(HOSTED_PROBE_TTL_S)  # CAVEAT-1459: so a reader is told
             raise
         except Exception as exc:  # network down, DNS failure, connect timeout
             reason = f"{type(exc).__name__}: {exc}"
             self._gateway_down_until = time.monotonic() + HOSTED_PROBE_TTL_S
-            self._gateway_down_since = getattr(self, "_gateway_down_since", None) or time.monotonic()
+            self._gateway_down_since = (
+                getattr(self, "_gateway_down_since", None) or time.monotonic()
+            )
             self._gateway_down_reason = reason
             note_model_unreachable(HOSTED_PROBE_TTL_S)  # CAVEAT-1459: so a reader is told
             logger.error(f"[hosted] gateway unreachable ({reason}); refusing without queueing")
@@ -842,7 +1023,11 @@ class LLMManager:
         started = time.monotonic()
         try:
             return await self._generate_attempts(
-                prompt, system_message, temperature, task_type, provider_kwargs
+                prompt,
+                system_message,
+                temperature,
+                task_type,
+                self._reading_effort(task_type, provider_kwargs),
             )
         finally:
             record_llm_call(time.monotonic() - started)
@@ -1001,7 +1186,8 @@ class LLMManager:
             if attempt < max_attempts:
                 backoff = LLM_BACKOFF_BASE_S * (LLM_BACKOFF_FACTOR ** (attempt - 1))
                 if self.provider in ["openai", "ollama_cloud", "hosted"]:
-                    backoff = max(backoff, OPENAI_RETRY_DELAY_S)
+                    if _asked_too_often(last_error):
+                        backoff = max(backoff, OPENAI_RETRY_DELAY_S)
                 elif _looks_like_a_dead_local_runner(last_error):
                     # The local model runner DIED and is reloading (CAVEAT-619). Ollama
                     # spawns a fresh llama-server on a new port and takes ~5-14s to answer
@@ -1315,6 +1501,250 @@ class LLMManager:
         raise StructuredGenerationError(
             schema_name, "schema", last_detail, raw=last_raw, attempts=2
         )
+
+    # ── TOOL CALLING (plan of 24 December 2026, W2) ──────────────────────────────────────
+
+    def _tool_endpoint(self) -> Tuple[str, str, str]:
+        """(base url, api key, model) of this provider's chat-completions route."""
+        base = str(self.config.get("base_url") or "").rstrip("/")
+        if self.provider == "openai":
+            base = base or "https://api.openai.com/v1"
+        elif self.provider == "ollama":
+            base = base[: -len("/v1")] if base.endswith("/v1") else base
+        return base, str(self.config.get("api_key") or "not-set"), str(self.config["model"])
+
+    def _tool_request(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        force_answer: bool,
+        temperature: float,
+        budget: int,
+        must_call: bool = False,
+        cut_short: bool = False,
+    ) -> Tuple[str, Dict[str, Any]]:
+        """``(url, body)`` of one tool-calling turn on this provider.
+
+        Local Ollama also serves the OpenAI route, under ``/v1``, but that route takes no context
+        size: the model would be loaded a second time with the server's default window, smaller
+        than one lookup result. Its own route takes the window, the generation cap and the
+        keep-alive this class already uses, so the model stays the one that is loaded.
+        """
+        from orchestrator.services.agent.spelled_out import spelled_out
+
+        base, _, model = self._tool_endpoint()
+        if self.provider in ("hosted", "ollama_cloud", "ollama"):
+            tools = spelled_out(tools)  # their servers drop part of a tool's definition
+        if self.provider != "ollama":
+            body: Dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "temperature": temperature,
+                "max_tokens": budget,
+                **self._reasoning_kwargs(),
+                **self._loop_effort(messages, must_call, cut_short),
+            }
+            if tools:
+                body["tools"] = tools
+                body["tool_choice"] = (
+                    "none" if force_answer else "required" if must_call else "auto"
+                )
+            return f"{base}/chat/completions", body
+        try:
+            window = int(os.environ.get("OLLAMA_NUM_CTX", "8192") or 8192)
+        except ValueError:
+            window = 8192
+        room = prompt_char_budget(max(window - _TOOL_REPLY_TOKENS, window // 2))
+        body = {
+            "model": model,
+            "messages": _to_ollama_messages(fit_messages(messages, tools, room)),
+            "stream": False,
+            "keep_alive": os.environ.get("OLLAMA_KEEP_ALIVE", "30m"),
+            "options": {"temperature": temperature, "num_ctx": window, "num_predict": budget},
+            **self._loop_effort(messages, must_call, cut_short),
+        }
+        if tools and not force_answer:
+            body["tools"] = tools  # there is no "none": an answer is forced by offering no tool
+        return f"{base}/api/chat", body
+
+    @staticmethod
+    def _tool_reply(payload: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]], str]:
+        """``(content, tool calls, finish reason)`` from either route's reply."""
+        if "choices" not in payload and "message" in payload:
+            return _from_ollama_reply(payload)
+        choice = (payload.get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        return (
+            message.get("content") or "",
+            message.get("tool_calls") or [],
+            choice.get("finish_reason"),
+        )
+
+    @staticmethod
+    def _tool_usage(payload: Dict[str, Any], seconds: float) -> str:
+        """What one turn read and wrote, and how long that took, for the log."""
+        if "eval_count" in payload:
+
+            def _s(key: str) -> float:
+                return float(payload.get(key) or 0) / 1e9
+
+            return (
+                f"{payload.get('prompt_eval_count', 0)} tokens read in "
+                f"{_s('prompt_eval_duration'):.1f}s, {payload['eval_count']} written in "
+                f"{_s('eval_duration'):.1f}s, {seconds:.1f}s in all"
+            )
+        usage = payload.get("usage") or {}
+        return (
+            f"{usage.get('prompt_tokens', '?')} tokens read, "
+            f"{usage.get('completion_tokens', '?')} written, {seconds:.1f}s in all"
+        )
+
+    async def generate_with_tools(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        force_answer: bool = False,
+        temperature: float = 0.0,
+        max_tokens: Optional[int] = None,
+        must_call: bool = False,
+    ) -> Dict[str, Any]:
+        """One model turn that MAY call tools. Returns content, tool calls and finish reason.
+
+        ``messages`` and ``tools`` are in the OpenAI chat-completions shape, and so are the
+        returned ``tool_calls`` (``id``, ``function.name``, ``function.arguments`` as a JSON
+        string). ``force_answer`` forbids a further call, so the model must answer from what
+        it already holds. ``must_call`` asks for a call and no text; a provider that does not
+        know the setting is asked again without it.
+
+        WHY THIS DOES NOT GO THROUGH THE LANGCHAIN CLIENTS ABOVE. `_generate_once` reads the
+        text content only, and a model trained to call tools answers a prompt that lists
+        tools with a tool call and EMPTY text: measured 2026-10-10 on the hosted gateway, two
+        of two attempts came back as empty completions. OpenAI, the hosted gateway and Ollama
+        cloud take the same request; local Ollama is asked through its own route
+        (``_tool_request``). The provider, model, key, deadline and token budget are the ones
+        this class already holds.
+
+        It keeps the guards of `generate`: the circuit breaker, the hosted gateway probe, the
+        hosted concurrency slot, the attempt deadline, the doubled budget when reasoning spends
+        the first one, and the per-request call count. ONE retry on a transient failure: the
+        caller is a loop that can answer from the tool results it already has, and a second
+        long wait is worse for it than an answer that says a lookup failed (BUG-1749).
+        """
+        import httpx
+
+        if not self._breaker.allow_request():
+            open_err = RuntimeError(
+                f"LLM circuit breaker is OPEN — the {self.provider} provider has been "
+                f"unresponsive. Requests will resume in ~{self._breaker.recovery_timeout:.0f}s."
+            )
+            record_llm_failure(open_err, "tools")
+            raise open_err
+        if self._is_hosted():
+            await self._await_hosted_gateway()
+
+        api_key = self._tool_endpoint()[1]
+        clean: List[Dict[str, Any]] = []
+        for message in messages:
+            item = dict(message)
+            if item.get("role") in ("system", "user") and isinstance(item.get("content"), str):
+                item["content"] = strip_tracker_ids(item["content"])
+            clean.append(item)
+        budget = _hosted_budget(max_tokens) if self._is_hosted() else int(max_tokens or 4096)
+        limit = int(getattr(settings, "AGENT_CALL_TOKEN_LIMIT", 0) or 0)
+        limit = limit if self.provider in ("hosted", "ollama_cloud", "ollama") else 0
+        deadline = _hosted_timeout_s() if self._is_hosted() else _transport_timeout_s()
+        started = time.monotonic()
+        last_error: Optional[BaseException] = None
+        cut_short = False
+        try:
+            for attempt in (1, 2):
+                may_write = limit if 0 < limit < budget and attempt == 1 else budget
+                url, body = self._tool_request(
+                    clean, tools, force_answer, temperature, may_write, must_call, cut_short
+                )
+                asked_at = time.monotonic()
+                try:
+                    async with self._hosted_slot("tools"):
+                        async with httpx.AsyncClient(
+                            timeout=httpx.Timeout(deadline, connect=min(10.0, deadline))
+                        ) as client:
+                            response = await asyncio.wait_for(
+                                client.post(
+                                    url,
+                                    json=body,
+                                    headers={"Authorization": f"Bearer {api_key}"},
+                                ),
+                                timeout=deadline + _HOSTED_OUTER_MARGIN_S,
+                            )
+                    if response.status_code >= 400 and _REPEATED_ITSELF in response.text:
+                        raise MalformedToolCallError("the model repeated one token to the limit")
+                    if response.status_code >= 400 and _MALFORMED_CALL in response.text:
+                        raise MalformedToolCallError(
+                            f"the model's tool call was not valid JSON (HTTP "
+                            f"{response.status_code}): {response.text[:300]!r}"
+                        )
+                    if response.status_code >= 400 and must_call and attempt == 1:
+                        logger.info(
+                            f"[tools] a required call was refused (HTTP {response.status_code}); "
+                            "asked again without it"
+                        )
+                        must_call = False
+                        continue
+                    if response.status_code >= 400:
+                        raise RuntimeError(
+                            f"tool-calling request refused: HTTP {response.status_code} "
+                            f"{response.text[:300]!r} ({len(clean)} messages, {len(tools)} tools)"
+                        )
+                    payload = response.json()
+                    content, calls, finish = self._tool_reply(payload)
+                    logger.info(f"[tools] {self._tool_usage(payload, time.monotonic() - asked_at)}")
+                    for call in calls:
+                        # A name of 600 characters of dots went into the history as a call that
+                        # was made, and the model could write nothing sensible after it
+                        # (BUG-1871). The channel marks some models leave on a name are cut.
+                        fn = call.get("function") or {}
+                        fn["name"] = str(fn.get("name") or "").split("<|")[0].strip()
+                        if not _TOOL_NAME_RE.fullmatch(fn["name"]):
+                            raise MalformedToolCallError(
+                                f"the model's tool name was unreadable: {fn['name'][:60]!r}"
+                            )
+                    if finish == "length" and may_write < budget:
+                        # Whatever it has written is half of something. Asked again it answers
+                        # in a few hundred tokens; left alone it wrote 2,308 in 83 s (BUG-2068).
+                        logger.info(f"[tools] stopped at {may_write} tokens; asked to think less")
+                        cut_short = True
+                        continue
+                    if finish == "length" and not content.strip() and not calls and attempt == 1:
+                        logger.warning(
+                            f"[tools] no visible content at max_tokens={budget} "
+                            f"(finish_reason=length). Retrying once with {budget * 2}"
+                        )
+                        budget *= 2
+                        continue
+                    self._breaker.record_success()
+                    return {"content": content, "tool_calls": calls, "finish_reason": finish}
+                except MalformedToolCallError as exc:
+                    # The provider is up and refused what the MODEL wrote. The same messages at
+                    # temperature 0 write it again, so the caller changes them (BUG-1773).
+                    last_error = exc
+                    logger.warning(f"[tools] {exc}")
+                    break
+                except Exception as exc:  # transport, HTTP status, JSON: one retry, then raise
+                    last_error = exc
+                    self._breaker.record_failure()
+                    logger.warning(
+                        f"[tools] call failed (attempt {attempt}/2): {type(exc).__name__}: {exc}"
+                    )
+                    if attempt == 2 or isinstance(exc, GatewayUnreachable):
+                        break
+                    await asyncio.sleep(LLM_BACKOFF_BASE_S)
+            final = last_error or EmptyCompletionError(
+                f"tool-calling model returned no content and no call at max_tokens={budget}"
+            )
+            record_llm_failure(final, "tools")
+            raise final
+        finally:
+            record_llm_call(time.monotonic() - started)
 
     async def astream_generate(
         self,

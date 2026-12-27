@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import uuid as _uuid_mod
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from shared.utils import get_logger
@@ -43,8 +44,13 @@ class UserAlertStore:
         trigger: Dict[str, Any],
         action: Dict[str, Any],
         name: str = "",
+        watch: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Create a user-tier alert rule. Returns the new rule_id."""
+        """Create a user-tier alert rule. Returns the new rule_id.
+
+        ``watch`` names the sensors it is about (``agent/watch.py``, which then checks it); without
+        it the rules engine resolves the trigger's concept.
+        """
         rule_id = str(_uuid_mod.uuid4())[:8]  # short ID for conversational UX
         rule_doc: Dict[str, Any] = {
             "id": rule_id,
@@ -54,7 +60,10 @@ class UserAlertStore:
             "action": action,
             "user_id": user_id,
             "building_id": building_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
         }
+        if watch:
+            rule_doc["watch"] = watch
         key = self._key(building_id, user_id, rule_id)
         try:
             from orchestrator.redis_manager import redis_manager

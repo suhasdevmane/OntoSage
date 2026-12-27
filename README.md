@@ -1377,8 +1377,10 @@ Postgres and Mongo each get their own directory, so switching back finds everyth
 Compose refuses to start if `BUILDING_ID` is unset, so a missing env can never mount one
 building's data into another's stack.
 
-`scripts/swap_building.py --to <id> --dry-run` performs the same identity validation
-non-destructively (exit code 2 on a mismatch) if you prefer a scripted check.
+`python scripts/use_building.py <id>` does the renaming and the identity check for you
+(`--dry-run` shows it first). To add a building of your own, start with
+`python scripts/new_building.py`; the steps are in
+[docs/BUILDING_ONBOARDING.md](./docs/BUILDING_ONBOARDING.md).
 
 ---
 

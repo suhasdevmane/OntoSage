@@ -202,10 +202,10 @@ class OntologySchemaDetector:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.get(
                     url,
-                    params={
-                        "query": sparql,
-                        "format": "application/sparql-results+json",
-                    },
+                    params={"query": sparql},
+                    # By header: GraphDB ignores a ``format`` parameter and answers in its own
+                    # default, so every start logged "Expecting value: line 1 column 1".
+                    headers={"Accept": "application/sparql-results+json"},
                 )
                 resp.raise_for_status()
                 bindings = resp.json()["results"]["bindings"]

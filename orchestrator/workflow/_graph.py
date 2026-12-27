@@ -75,6 +75,10 @@ class WorkflowGraphMixin:
         workflow.add_node("report", self._safe_node(self._report_node, "report"))
         workflow.add_node("anomaly", self._safe_node(self._anomaly_node, "anomaly"))
         workflow.add_node("document", self._safe_node(self._document_node, "document"))
+        # The tool loop, asked before the lane when AGENT_FIRST_ENABLED (plan of 24 December
+        # 2026, S5). Reached only from `_route_from_dialogue`, which hands it the turn after
+        # every routing rule has run; its own edge goes to that lane when it does not answer.
+        workflow.add_node("agent_first", self._safe_node(self._agent_first_node, "agent_first"))
         # Locked-capability decline (datasource-toggles) — routed to from the
         # locked-capability gate at the top of _route_from_dialogue.
         workflow.add_node(
@@ -142,7 +146,10 @@ class WorkflowGraphMixin:
         workflow.add_conditional_edges(
             "dialogue",
             self._route_from_dialogue,
-            _dialogue_route_map,
+            {**_dialogue_route_map, "agent_first": "agent_first"},
+        )
+        workflow.add_conditional_edges(
+            "agent_first", self._route_from_agent_first, _dialogue_route_map
         )
 
         # SPARQL → SQL / analytics / response

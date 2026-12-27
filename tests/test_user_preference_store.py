@@ -13,6 +13,7 @@ def mock_redis():
 
     async def _set(key, value, ttl=None):
         store[key] = value
+        return True  # as the real one: False when it could not be kept
 
     async def _get(key):
         return store.get(key)
@@ -32,7 +33,8 @@ def mock_redis():
     redis_mock = MagicMock()
     redis_mock.scan_iter = _scan_iter
     redis_mock.get = AsyncMock(side_effect=lambda k: store.get(k))
-    redis_mock.delete = AsyncMock(side_effect=lambda k: store.pop(k, None))
+    # As Redis answers: how many keys it removed.
+    redis_mock.delete = AsyncMock(side_effect=lambda k: int(store.pop(k, None) is not None))
 
     manager_mock = MagicMock()
     manager_mock.set_cache = AsyncMock(side_effect=_set)

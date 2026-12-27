@@ -610,6 +610,16 @@ _REPORT_FEEDBACK_PHRASES: FrozenSet[str] = frozenset(
         "fantastic job",
     ]
 )
+#: A fault stated in none of the phrases above: "There is a leak in the second floor toilet" was
+#: answered with the list of toilets, and nothing was logged (BUG-1896).
+_STATED_FAULT_RE = _re.compile(
+    r"\bthere(?:['’]s|\s+(?:is|are|has\s+been|seems\s+to\s+be))\s+(?:(?:a|an|some)\s+)?(?:\w+\s+){0,2}?"
+    r"(?:leaks?|leakage|flood(?:ing)?|puddles?|blockage|mould|damp\s+patch|mice|rats|broken\s+glass)\b"
+    r"(?!\s+(?:detect|sensor|alarm|test|check|log|record|risk|plan|map))"
+    r"|\b(?:door|window|gate|lock|tap|blind|shutter|toilet|cistern|lift|drawer|projector|screen)s?\s+"
+    r"(?:\S+\s+){0,6}?(?:will\s+not|won['’]t)\s+(?:close|open|shut|lock|unlock|flush|move|start)\b",
+    _re.IGNORECASE,
+)
 _REPORT_COMPLAINT_PHRASES: FrozenSet[str] = frozenset(
     [
         "too cold",
@@ -891,6 +901,16 @@ _MODAL_OR_INFO_REQUEST_RE = _re.compile(
     _re.IGNORECASE,
 )
 
+#: "Anything broken that would explain it", "any leaks today?": "is there" left out. Filed as a
+#: fault report, with "which room is affected?" (BUG-2114). "Any chance you could fix the tap" and
+#: "anyone free to look at it" are requests.
+_ANY_QUESTION_RE = _re.compile(
+    r"^\W*(?:(?:and|so|but|ok(?:ay)?|well|is\s+there)\W+)?any(?:thing|one|body|where)?\s+"
+    r"(?!chance\b|way\b|idea\b|(?:who|that)\s+(?:can|could)\b|free\b|able\b|available\b)"
+    r"(?!.*\b(?:please|can\s+you|could\s+you|someone|somebody)\b)",
+    _re.IGNORECASE,
+)
+
 _ADVICE_QUESTION_RE = _re.compile(
     r"\b(should (i|we)|is it (worth|a good idea|better)|would it (help|be better)|"
     r"do you (recommend|suggest|advise)|what do you recommend)\b",
@@ -1076,6 +1096,12 @@ class SemanticRouter:
         q = query.lower().strip()
         if _NAVIGATION_REQUEST_RE.search(q):
             return None
+        # "Log a fault for it", "can you report this for me": the order itself says what it is.
+        from orchestrator.services.report_statement import order_to_log
+
+        ordered = order_to_log(q)
+        if ordered:
+            return ordered
         is_question = (
             q.endswith("?")
             or q.startswith(_REPORT_QUESTION_STARTS)
@@ -1107,7 +1133,7 @@ class SemanticRouter:
         if not is_question:
             if any(p in q for p in _REPORT_SAFETY_PHRASES):
                 return "safety_report"
-            if any(p in q for p in _REPORT_FAULT_PHRASES):
+            if any(p in q for p in _REPORT_FAULT_PHRASES) or _STATED_FAULT_RE.search(q):
                 return "maintenance"
             if any(p in q for p in _REPORT_COMPLAINT_PHRASES):
                 return "complaint"
@@ -1137,7 +1163,7 @@ class SemanticRouter:
         probe = _FAIL_MODE_RE.sub(" ", query)
         if _INFORMATION_QUESTION_RE.search(probe) or _MODAL_OR_INFO_REQUEST_RE.search(probe):
             return True
-        if _AUX_BARE_SUBJECT_QUESTION_RE.search(probe):
+        if _AUX_BARE_SUBJECT_QUESTION_RE.search(probe) or _ANY_QUESTION_RE.search(probe):
             return True
         m_lead = _SUBORDINATE_LEAD_NO_COMMA_QUESTION_RE.search(probe)
         if m_lead:

@@ -36,6 +36,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
+from orchestrator.services.store_names import Columns, columns_of
 from shared.db_clock import UTC_SESSION_INIT
 from shared.utils import get_logger
 
@@ -485,15 +486,20 @@ def add_database(
     password: str,
     database: str,
     table: Optional[str] = None,
+    columns: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Add a SQL-family DB connection: overlay entry (${ENV} refs) + values in .env.
 
     The connection is used automatically when a sensor UUID's ``ref:storedAt``
     points to ``key`` — after an orchestrator restart. Returns a summary.
 
-    ``table`` is required for ``mysql_narrow`` (the adapter reads ``cfg["table"]``);
-    ignored for the wide ``mysql`` type.
+    ``table`` is required for ``mysql_narrow`` (the adapter reads ``cfg["table"]``); for the wide
+    ``mysql`` type it names the wide table. ``columns`` are a narrow table's own names for the
+    sensor's id, the time and the value, in that order and separated by commas.
     """
+    own = [c.strip() for c in (columns or "").split(",") if c.strip()]
+    if own and len(own) != 3:
+        raise ValueError("columns are three names: the sensor's id, the time, the value")
     if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
         raise ValueError("database key must be alphanumeric/underscore")
     if db_type not in _SQL_TYPES:
@@ -524,6 +530,9 @@ def add_database(
     # Narrow tables carry a fixed table name (not a secret) directly in the entry.
     if (table or "").strip():
         entry["table"] = table.strip()
+    if own:
+        entry["columns"] = dict(zip(("uuid", "timestamp", "value"), own))
+        columns_of(entry)  # refuses a name that no column can have
 
     # 1) persist the overlay registry entry
     path = db_custom_path()
@@ -619,6 +628,7 @@ def resolve_connection(key: str) -> Optional[Dict[str, Any]]:
         # UUID/answerability resolution targets the RIGHT table, not a guessed one.
         "table": conn.get("table", ""),
         "ts_table": conn.get("ts_table", ""),
+        "columns": columns_of(conn),
     }
 
 
@@ -740,6 +750,7 @@ async def distinct_uuids(
     database: str,
     table: str,
     limit: int = 500,
+    columns: Columns = Columns(),
 ) -> Dict[str, Any]:
     """Distinct timeseries UUIDs in a (narrow) table, so the guided sensor form can map real
     ids from the datasource instead of hand-typed UUIDs. Returns {ok, uuids: [...], error?}."""
@@ -755,7 +766,7 @@ async def distinct_uuids(
                 conn = _mysql_connect(host, port, user, password, database)
                 try:
                     with conn.cursor() as cur:
-                        cur.execute(f"SELECT DISTINCT `uuid` FROM `{table}` LIMIT {n}")
+                        cur.execute(f"SELECT DISTINCT `{columns.uuid}` FROM `{table}` LIMIT {n}")
                         return [r[0] for r in cur.fetchall()]
                 finally:
                     conn.close()
@@ -766,7 +777,9 @@ async def distinct_uuids(
                 return {"ok": False, "error": "asyncpg not installed"}
             conn = await _pg_connect(host, port, user, password, database)
             try:
-                rows = await conn.fetch(f'SELECT DISTINCT "uuid" FROM "{table}" LIMIT {n}')
+                rows = await conn.fetch(
+                    f'SELECT DISTINCT "{columns.uuid}" AS "uuid" FROM "{table}" LIMIT {n}'
+                )
             finally:
                 await conn.close()
             uuids = [r["uuid"] for r in rows]
@@ -778,11 +791,19 @@ async def distinct_uuids(
 
 
 async def table_stats(
-    db_type: str, host: str, port: str, user: str, password: str, database: str, table: str
+    db_type: str,
+    host: str,
+    port: str,
+    user: str,
+    password: str,
+    database: str,
+    table: str,
+    columns: Columns = Columns(),
 ) -> Dict[str, Any]:
     """Row count + distinct-uuid count + recent sample for a (narrow) table."""
     if not re.match(r"^[A-Za-z0-9_]+$", table or ""):
         return {"ok": False, "error": "invalid table name"}
+    c = columns
     try:
         if db_type in _MYSQL_TYPES:
             if _pymysql is None:
@@ -797,11 +818,11 @@ async def table_stats(
                         uuids = None
                         sample = []
                         try:
-                            cur.execute(f"SELECT COUNT(DISTINCT `uuid`) FROM `{table}`")
+                            cur.execute(f"SELECT COUNT(DISTINCT `{c.uuid}`) FROM `{table}`")
                             uuids = cur.fetchone()[0]
                             cur.execute(
-                                f"SELECT `uuid`,`datetime`,`value` FROM `{table}` "
-                                "ORDER BY `datetime` DESC LIMIT 8"
+                                f"SELECT `{c.uuid}`,`{c.timestamp}`,`{c.value}` FROM `{table}` "
+                                f"ORDER BY `{c.timestamp}` DESC LIMIT 8"
                             )
                             sample = [
                                 {"uuid": str(r[0]), "datetime": str(r[1]), "value": r[2]}
@@ -822,10 +843,11 @@ async def table_stats(
                 n = await conn.fetchval(f'SELECT COUNT(*) FROM "{table}"')
                 uuids, sample = None, []
                 try:
-                    uuids = await conn.fetchval(f'SELECT COUNT(DISTINCT "uuid") FROM "{table}"')
+                    uuids = await conn.fetchval(f'SELECT COUNT(DISTINCT "{c.uuid}") FROM "{table}"')
                     rows = await conn.fetch(
-                        f'SELECT "uuid","datetime","value" FROM "{table}" '
-                        'ORDER BY "datetime" DESC LIMIT 8'
+                        f'SELECT "{c.uuid}" AS "uuid", "{c.timestamp}" AS "datetime", '
+                        f'"{c.value}" AS "value" FROM "{table}" '
+                        f'ORDER BY "{c.timestamp}" DESC LIMIT 8'
                     )
                     sample = [
                         {

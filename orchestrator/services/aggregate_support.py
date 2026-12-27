@@ -24,6 +24,7 @@ import re
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 _BRACKET_UNIT = re.compile(r"\[([^\[\]]{1,16})\]\s*$")
+_ROUND_UNIT = re.compile(r"\(([^()]{1,16})\)\s*$")
 _STATUS_WORDS = re.compile(
     r"(?<![a-z])(?:status|state|flag|detected|presence)(?![a-z])", re.IGNORECASE
 )
@@ -40,6 +41,25 @@ def unit_from_label(label: str) -> str:
     return unit if unit in _KIND else ""
 
 
+def unit_in_round_brackets(label: str, usual: str = "") -> str:
+    """The unit a label ends with in round brackets, as in "Lift 1 power (kW)", or "".
+
+    Weaker than square brackets, which nothing else is written in: "Meeting room 2 (A)" is no
+    current. A single letter is therefore a unit only where it is of the same kind as ``usual``,
+    the unit the sensor would otherwise be taken to read in.
+    """
+    from orchestrator.services.units import _KIND, normalise, quantity_kind
+
+    m = _ROUND_UNIT.search(label or "")
+    said = m.group(1).strip() if m else ""
+    unit = normalise(said)
+    if unit not in _KIND:
+        return ""
+    if len(said) == 1 and said.isalpha():
+        return unit if usual and quantity_kind(usual) == _KIND[unit] else ""
+    return unit
+
+
 def resolve_unit(meta_unit: str, label: str) -> Tuple[str, str]:
     """(unit to use, the label's unit when it CONFLICTS with the recorded one, else "").
 
@@ -54,7 +74,7 @@ def resolve_unit(meta_unit: str, label: str) -> Tuple[str, str]:
         if _KIND.get(declared) == _KIND.get(recorded):
             return recorded, declared
         return declared, ""
-    return declared or recorded, ""
+    return declared or recorded or unit_in_round_brackets(label), ""
 
 
 #: The Brick class (local name, lowercased) that declares a point a STATUS flag, never a count,

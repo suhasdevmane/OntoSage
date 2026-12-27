@@ -100,3 +100,26 @@ def test_non_numeric_values_dropped():
     )
     out = _run(fetch_series([_cand("A", "u1")], ["noise"], adapter_getter=lambda t: a))
     assert out["u1"] == [("t2", 41.5)]
+
+
+def test_work_nobody_waits_for_reads_a_few_series_at_a_time_and_rests(monkeypatch):
+    """The hourly sweep held the event loop for three minutes at a time (BUG-1819)."""
+    from orchestrator.services.deliberation import fetch as module
+
+    rests = []
+
+    async def sleep(seconds):
+        rests.append(seconds)
+
+    monkeypatch.setattr(module.asyncio, "sleep", sleep)
+    adapter = FakeAdapter([])
+    cands = [_cand(f"R{i}", f"u{i}") for i in range(5)]
+    _run(
+        fetch_series(
+            cands, ["noise"], adapter_getter=lambda t: adapter, uuids_per_query=2, rest=2.0
+        )
+    )
+    asked = [q.split("LIMIT")[0].replace("SELECT ...", "").strip() for q in adapter.queries]
+    assert asked == ["u0,u1", "u2,u3", "u4"] and len(rests) == 3
+    _run(fetch_series(cands, ["noise"], adapter_getter=lambda t: adapter))
+    assert len(adapter.queries) == 4 and len(rests) == 3  # as before for everyone else

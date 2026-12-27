@@ -250,6 +250,24 @@ SELECT ?space ?label ?p ?v WHERE {{
 """
 
 
+#: The same in REC's own way, a description of the capacity beside the space (BUG-2171). A query
+#: of its own: as a UNION in the one above, every statement of the graph was joined to it.
+_REC_QUERY = """
+PREFIX brick: <{brick}>
+PREFIX rdfs: <{rdfs}>
+PREFIX rec: <https://w3id.org/rec#>
+SELECT ?space ?label ?p ?v WHERE {{
+  ?space rec:capacity ?said .
+  ?said ?p ?v .
+  FILTER(isNumeric(?v))
+  ?space a ?t . ?t rdfs:subClassOf* brick:Location .
+  BIND(REPLACE(LCASE(REPLACE(STR(?p), "^.*[#/]", "")), "[^a-z0-9]", "") AS ?norm)
+  FILTER(?norm IN ({terms}))
+  OPTIONAL {{ ?space rdfs:label ?label }}
+}}
+"""
+
+
 #: The retained capacity RECORDS for a space: a record that points at a location with
 #: ``rdfs:seeAlso`` and says which source it came from. Records are not typed as locations,
 #: so `_ALL_QUERY` never sees them; they are read here and nowhere else.
@@ -292,9 +310,11 @@ async def declared_design_occupancy(sparql_exec: SparqlExec) -> Dict[str, Design
     """
     terms = _terms_for_sparql()
     figures_q = _ALL_QUERY.format(brick=_BRICK, rdfs=_RDFS, terms=terms)
+    rec_q = _REC_QUERY.format(brick=_BRICK, rdfs=_RDFS, terms=terms)
     records_q = _RECORDS_QUERY.format(brick=_BRICK, rdfs=_RDFS, onto=_ONTOSAGE, terms=terms)
     try:
         payload = await sparql_exec(figures_q)
+        described = await sparql_exec(rec_q)
         records = await sparql_exec(records_q)
     except Exception as exc:
         logger.warning(f"[design_occupancy] graph query failed: {exc}")
@@ -308,7 +328,7 @@ async def declared_design_occupancy(sparql_exec: SparqlExec) -> Dict[str, Design
             DesignOccupancy(space_iri=iri, label=label or _local(iri)),
         )
 
-    for row in _bindings(payload):
+    for row in [*_bindings(payload), *_bindings(described)]:
         iri = (row.get("space") or {}).get("value") or ""
         pred = (row.get("p") or {}).get("value") or ""
         raw = (row.get("v") or {}).get("value")

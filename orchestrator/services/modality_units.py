@@ -28,7 +28,11 @@ file directly is how a building-agnostic feature stops being one.
 
 from __future__ import annotations
 
-from typing import Dict, Optional
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, Dict, Iterable, Optional, Tuple
 
 from shared.utils import get_logger
 
@@ -72,6 +76,72 @@ _DISPLAY: Dict[str, str] = {
 
 #: Quantities where a unit would be nonsense next to a number. A contact sensor
 #: reading 1 is open, not "1 binary".
+#: The same units as people, point lists and BACnet write them ("degrees-fahrenheit",
+#: "US gallons per minute"), with "-", "_" and "." read as a space. A unit written in one of these
+#: ways was printed as it stood and judged by no range (BUG-2177). "ton" is not here: it is a
+#: weight and a cooling power, and only the building knows which.
+_WORDS: Dict[str, str] = {
+    written: unit
+    for unit, ways in {
+        "°C": "c|°c|celsius|degree celsius|degrees celsius|deg c|degrees c",
+        "°F": "f|°f|fahrenheit|degree fahrenheit|degrees fahrenheit|deg f|degrees f",
+        "K": "kelvin|kelvins|degrees kelvin",
+        "%": "%rh|% rh|rh|%rh relative|percent rh|percent relative humidity|relative humidity",
+        "ppm": "parts per million",
+        "ppb": "parts per billion",
+        "µg/m³": "µg/m³|μg/m³|μg/m3|ug/m³|micrograms per cubic meter|micrograms per cubic metre",
+        "Pa": "pascal|pascals",
+        "kPa": "kilopascal|kilopascals",
+        "hPa": "hpa|hectopascal|hectopascals",
+        "mbar": "mbar|millibar|millibars",
+        "psi": "psig|pounds per square inch|pounds force per square inch",
+        "inH₂O": "inh2o|in h2o|inwc|in wc|in w c|inches of water|inch of water|inches water column",
+        "inHg": "inhg|in hg|inches of mercury",
+        "cfm": "scfm|ft3/min|ft³/min|cubic feet per minute",
+        "gal/min": "gpm|usgpm|gallons per minute|us gallons per minute",
+        "L/s": "lps|litres per second|liters per second",
+        "L/min": "l/min|lpm|litres per minute|liters per minute",
+        "L/h": "l/h|lph|litres per hour|liters per hour",
+        "m³/h": "m³/h|cmh|cubic meters per hour|cubic metres per hour",
+        "m³/s": "m³/s|cubic meters per second|cubic metres per second",
+        "L": "litre|litres|liter|liters",
+        "m³": "m3|cubic meter|cubic metre|cubic meters|cubic metres",
+        "gal": "gal|gals|gallon|gallons|us gallon|us gallons",
+        "ft³": "ft3|cf|cubic foot|cubic feet",
+        "W": "watt|watts",
+        "kW": "kilowatt|kilowatts",
+        "MW": "megawatt|megawatts",
+        "Wh": "wh|watt hour|watt hours",
+        "kWh": "kilowatt hour|kilowatt hours",
+        "MWh": "mwh|megawatt hour|megawatt hours",
+        "BTU": "btu|btus",
+        "kBTU": "kbtu|kilo btu|kilo btus",
+        "BTU/h": "btu/h|btuh|btu/hr|btus per hour",
+        "kBTU/h": "kbtu/h|kbtuh|kbtu/hr|kilo btus per hour",
+        "TR": "tr|tons refrigeration|tons of refrigeration|refrigeration tons|cooling tons",
+        "ton-hours": "ton hours|tonhr|ton hr",
+        "therms": "therm|therms",
+        "MJ": "mj|megajoule|megajoules",
+        "GJ": "gj|gigajoule|gigajoules",
+        "lux": "luxes",
+        "fc": "fc|footcandle|footcandles|foot candle|foot candles",
+        "m/s": "metres per second|meters per second",
+        "ft/min": "fpm|ft/min|feet per minute",
+        "mph": "mph|miles per hour",
+        "km/h": "km/h|kph|kmh|kilometers per hour|kilometres per hour",
+        "ft²": "ft2|sq ft|sqft|square feet|square foot",
+        "m²": "m2|sq m|sqm|square meters|square metres",
+        "dB(A)": "db(a)|db a|decibels a",
+        "dB": "decibel|decibels",
+        "Hz": "hertz",
+        "V": "volt|volts",
+        "A": "amp|amps|ampere|amperes",
+        "rpm": "rpm|revolutions per minute",
+        "people": "people|person|occupants",
+    }.items()
+    for written in ways.split("|")
+}
+
 _UNITLESS = {"binary", "bool", "boolean", "state", "status", "none", ""}
 
 
@@ -80,7 +150,15 @@ def display_unit(token: Optional[str]) -> str:
     t = (token or "").strip()
     if t.lower() in _UNITLESS:
         return ""
-    return _DISPLAY.get(t.lower(), t)
+    low = t.lower()
+    return _DISPLAY.get(low) or _WORDS.get(" ".join(re.sub(r"[-_.]", " ", low).split())) or t
+
+
+def printed_units() -> frozenset:
+    """Every unit there is a printed form for."""
+    return (
+        frozenset(_DISPLAY.values()) | frozenset(_WORDS.values()) | frozenset(_QUDT_LOCAL.values())
+    )
 
 
 #: QUDT publishes units as IRIs (``http://qudt.org/vocab/unit/PA``). bldg1 carries
@@ -118,6 +196,50 @@ _QUDT_LOCAL: Dict[str, str] = {
     "kilogm": "kg",
     "millim": "mm",
     "k": "K",
+    # The rest of what a building's points are commonly given in, US ones included.
+    "percent_rh": "%",
+    "hz": "Hz",
+    "v": "V",
+    "a": "A",
+    "va": "VA",
+    "kilov-a": "kVA",
+    "megaw": "MW",
+    "megaw-hr": "MWh",
+    "w-hr": "Wh",
+    "w-per-m2": "W/m²",
+    "btu_it": "BTU",
+    "btu_it-per-hr": "BTU/h",
+    "ft3-per-min": "cfm",
+    "gal_us": "gal",
+    "gal_us-per-min": "gal/min",
+    "psi": "psi",
+    "in_h2o": "inH₂O",
+    "in_hg": "inHg",
+    "hectopa": "hPa",
+    "millibar": "mbar",
+    "megaj": "MJ",
+    "gigaj": "GJ",
+    "kiloj": "kJ",
+    "j": "J",
+    "therm_us": "therms",
+    "therm_ec": "therms",
+    "ton_fg": "TR",
+    "ton_fg-hr": "ton-hours",
+    "ft3": "ft³",
+    "fc": "fc",
+    "ft-per-min": "ft/min",
+    "mi-per-hr": "mph",
+    "kilom-per-hr": "km/h",
+    "lb": "lb",
+    "ft": "ft",
+    "bar": "bar",
+    "m2": "m²",
+    "ft2": "ft²",
+    "m-per-sec": "m/s",
+    "rev-per-min": "rpm",
+    "hr": "hours",
+    "min": "minutes",
+    "lm": "lm",
 }
 
 
@@ -173,6 +295,76 @@ def _class_local(class_iri: Optional[str]) -> str:
     return s
 
 
+#: (file, when it was last written) -> what its ``units:`` block says; and what was last answered.
+_STATED: Dict[tuple, Any] = {}
+
+
+def units_of_the_building(building_id: Optional[str] = None) -> Dict[str, str]:
+    """The ``units:`` block of the building's building.yaml: quantity, in words -> printed unit.
+
+    Most point lists state no unit, and the shared config then says °C. A building that reads in
+    °F had no way to say so but on every one of its sensors. One line does it::
+
+        units:
+          temperature: "°F"
+          air flow: cfm
+    """
+    from orchestrator.services.deliberation.coverage_audit import LOOKS_AGAIN_AFTER_S
+    from shared.building_paths import resolve_building_file
+    from shared.config import settings
+
+    building_id = building_id or settings.BUILDING_ID
+    # Asked once per sensor, like the modality config and for the same reason (BUG-2181).
+    recent = ("recent", building_id, resolve_building_file, os.getcwd())
+    seen = _STATED.get(recent)
+    if seen is not None and time.monotonic() - seen[0] < LOOKS_AGAIN_AFTER_S:
+        return seen[1]
+    held = _units_on_file(resolve_building_file(building_id, "building.yaml"))
+    _STATED[recent] = (time.monotonic(), held)
+    return held
+
+
+def _units_on_file(path: Optional[Path]) -> Dict[str, str]:
+    from orchestrator.services.units import normalise
+
+    if path is None:
+        return {}
+    try:
+        key = (str(path), path.stat().st_mtime)
+        if key not in _STATED:
+            import yaml
+
+            said = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("units") or {}
+            held = {
+                " ".join(str(k).lower().replace("_", " ").split()): (normalise(str(v)))
+                for k, v in (said.items() if isinstance(said, dict) else ())
+                if v is not None
+            }
+            _STATED.clear()
+            _STATED[key] = held
+        return _STATED[key]
+    except Exception as exc:  # an unreadable file is the validator's to report
+        logger.warning(f"[modality_units] units of the building unreadable: {exc}")
+        return {}
+
+
+def stated_unit(classes: Iterable[str], building_id: Optional[str] = None) -> str:
+    """What the building says its sensors of these classes read in, or "".
+
+    The most specific line wins: "outside air temperature" before "temperature".
+    """
+    stated = units_of_the_building(building_id)
+    if not stated:
+        return ""
+    of = {w for c in classes for w in re.findall(r"[a-z0-9.]+", _in_words(_class_local(c)))}
+    fits = [q for q in stated if q and set(q.split()) <= of]
+    return stated[max(fits, key=lambda q: len(q.split()))] if fits else ""
+
+
+def _in_words(name: str) -> str:
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("_", " ").lower()
+
+
 def unit_for_sensor(
     class_iri: Optional[str] = None,
     label: Optional[str] = None,
@@ -189,6 +381,9 @@ def unit_for_sensor(
     local = _class_local(class_iri)
     if not local:
         return ""
+    own = stated_unit([local], building_id)
+    if own:
+        return own
     text = f"{label or ''} {class_iri or ''}"
     try:
         from orchestrator.services.deliberation.coverage_audit import load_modalities

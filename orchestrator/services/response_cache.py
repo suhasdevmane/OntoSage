@@ -18,6 +18,7 @@ Key schema:
 
 Configuration (env vars):
   RESPONSE_CACHE_TTL=3600       — TTL for cached responses (seconds, default 1 hour)
+  RESPONSE_CACHE_READINGS_TTL=60 — TTL for an answer that rests on readings, or asks about now
   RESPONSE_CACHE_ENABLED=true   — Enable/disable the cache
   RESPONSE_CACHE_FUZZY=false    — Enable fuzzy matching (slower, more hits)
   RESPONSE_CACHE_MIN_SIMILARITY=0.85 — Minimum trigram similarity for fuzzy match
@@ -59,6 +60,10 @@ logger = logging.getLogger(__name__)
 
 CACHE_ENABLED = os.environ.get("RESPONSE_CACHE_ENABLED", "true").lower() == "true"
 CACHE_TTL = int(os.environ.get("RESPONSE_CACHE_TTL", "3600"))
+#: How long an answer that rests on readings, or that asks about now, may be repeated. An hour
+#: is right for "how many rooms are on floor 3" and wrong for "how warm is it in here"
+#: (BUG-2206).
+READINGS_TTL = int(os.environ.get("RESPONSE_CACHE_READINGS_TTL", "60"))
 
 #: The revision an answer was produced under. Part of every cache partition, so a
 #: deployment cannot serve answers the current code would not produce (BUG-498).
@@ -74,11 +79,7 @@ CACHE_TTL = int(os.environ.get("RESPONSE_CACHE_TTL", "3600"))
 #: cache. With one, restarts of the same image keep their entries and only a new build
 #: invalidates. A cold cache is cheap; an answer from code that no longer exists is not.
 _BUILD_SHA = (os.environ.get("BUILD_SHA") or "").strip().lower()
-REVISION = (
-    _BUILD_SHA[:12]
-    if _BUILD_SHA and _BUILD_SHA != "unknown"
-    else f"boot{int(time.time())}"
-)
+REVISION = _BUILD_SHA[:12] if _BUILD_SHA and _BUILD_SHA != "unknown" else f"boot{int(time.time())}"
 FUZZY_ENABLED = os.environ.get("RESPONSE_CACHE_FUZZY", "false").lower() == "true"
 MIN_SIMILARITY = float(os.environ.get("RESPONSE_CACHE_MIN_SIMILARITY", "0.85"))
 
@@ -88,6 +89,47 @@ MIN_SIMILARITY = float(os.environ.get("RESPONSE_CACHE_MIN_SIMILARITY", "0.85"))
 # length (especially via fuzzy match). Fresh LLM calls keep length control
 # reliable — the credit cost is an accepted trade-off.
 NON_CACHEABLE_INTENTS = {"clarification", "discovery", "control", "general_knowledge", "deliberate"}
+
+_ABOUT_NOW_RE = re.compile(
+    r"\b(?:now|currently|at (?:the|this) moment|at present|present(?:ly)?|today|tonight|"
+    r"this (?:morning|afternoon|evening|hour)|latest|still|yet|live|up to date)\b",
+    re.IGNORECASE,
+)
+
+
+def may_be_repeated(intent: str, building_id: Optional[str] = None) -> bool:
+    """Whether an answer to this intent may be given again to the next person who asks it.
+
+    An intent says so itself, with ``cacheable: false`` in the intent definitions or in a
+    building's own overlay. Nothing read that switch until 27 December 2026 (BUG-2205), so a
+    fault report, a saved preference or an alert was "done" a second time from the cache with
+    nothing done, for anyone sharing the cache partition.
+    """
+    name = (intent or "").strip().lower()
+    if name in NON_CACHEABLE_INTENTS:
+        return False
+    try:
+        from orchestrator.intents.registry import get_intent_registry
+
+        known = None if building_id in ("", "default") else building_id
+        definition = get_intent_registry(known).get(name)
+    except Exception as exc:
+        logger.warning(f"Response cache: intent definitions not read ({exc}); not stored")
+        return False
+    return definition is None or bool(definition.cacheable)
+
+
+def life_of(question: str, metadata: Optional[Dict], longest: int) -> int:
+    """How many seconds an answer may be repeated for: briefly when what it says can move on."""
+    record = (metadata or {}).get("evidence_record")
+    sources = record.get("sources") if isinstance(record, dict) else None
+    on_readings = any(
+        isinstance(source, dict) and source.get("kind") == "sensor" for source in sources or []
+    )
+    if on_readings or _ABOUT_NOW_RE.search(question or ""):
+        return min(longest, READINGS_TTL)
+    return longest
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Query normalisation
@@ -305,9 +347,7 @@ class ResponseCacheService:
     _PER_USER_ROLES = frozenset({"occupant", "readonly", "guest", ""})
 
     @classmethod
-    def _partition(
-        cls, building_id: str, role: str, user_id: str, revision: str = None
-    ) -> str:
+    def _partition(cls, building_id: str, role: str, user_id: str, revision: str = None) -> str:
         """The cache partition a requester may read from and write to.
 
         A cached answer is only reusable by someone the access policy would have given
@@ -393,13 +433,16 @@ class ResponseCacheService:
         if cached_raw:
             try:
                 entry = json.loads(cached_raw)
-                entry["hit_count"] = entry.get("hit_count", 0) + 1
-                entry["cache_type"] = "exact"
-                # Update hit count
-                await self._redis_set(cache_key, json.dumps(entry), self._ttl)
-                await self._increment_stats("hits")
-                logger.info(f"Response cache HIT (exact): {qhash[:12]}")
-                return entry
+                # Counting a hit must not make the entry live longer: each repeat used to start
+                # the hour again, so an answer asked for often enough never went (BUG-2206).
+                left = int(entry.get("expires_at", 0) - time.time())
+                if left > 0:
+                    entry["hit_count"] = entry.get("hit_count", 0) + 1
+                    entry["cache_type"] = "exact"
+                    await self._redis_set(cache_key, json.dumps(entry), left)
+                    await self._increment_stats("hits")
+                    logger.info(f"Response cache HIT (exact): {qhash[:12]}")
+                    return entry
             except json.JSONDecodeError:
                 pass
 
@@ -439,12 +482,13 @@ class ResponseCacheService:
         ``context`` must be what the matching ``get`` passed -- the earlier user questions --
         or the entry is unreachable (BUG-668).
 
-        Non-cacheable intents (clarification, discovery, control) are skipped.
+        An intent that acts, or that is about one person, is skipped (`may_be_repeated`), and
+        an answer that rests on readings is kept only briefly (`life_of`).
         """
         if not self._enabled:
             return
 
-        if intent in NON_CACHEABLE_INTENTS:
+        if not may_be_repeated(intent, building_id):
             logger.debug(f"Response cache SKIP: intent '{intent}' is not cacheable")
             return
 
@@ -452,6 +496,7 @@ class ResponseCacheService:
         partition = self._partition(building_id, role, user_id)
         cache_key = f"{self.PREFIX_EXACT}{partition}:{qhash}"
 
+        life = life_of(question, metadata, self._ttl)
         entry = {
             "question": question,
             "context": context_turns(context),
@@ -460,12 +505,13 @@ class ResponseCacheService:
             "intent": intent,
             "media": media or [],
             "building_id": building_id,
-            "cached_at": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "cached_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "expires_at": time.time() + life,
             "hit_count": 0,
             "metadata": metadata or {},
         }
 
-        await self._redis_set(cache_key, json.dumps(entry, ensure_ascii=False), self._ttl)
+        await self._redis_set(cache_key, json.dumps(entry, ensure_ascii=False), life)
         await self._increment_stats("stores")
         logger.info(f"Response cache STORE: {qhash[:12]} (intent={intent})")
 
@@ -596,6 +642,8 @@ class ResponseCacheService:
             if cached_raw:
                 try:
                     entry = json.loads(cached_raw)
+                    if entry.get("expires_at", float("inf")) <= time.time():
+                        return None
                     entry["similarity"] = round(best_sim, 3)
                     return entry
                 except json.JSONDecodeError:

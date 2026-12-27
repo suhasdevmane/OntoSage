@@ -116,6 +116,11 @@ class WindowPair:
     #: The question each period is asked as, when the reader's own words would make the
     #: aggregate lane refuse it ("has it GONE UP since..." is, correctly, not a summary).
     lane_question: str = ""
+    #: True when the reader WROTE OUT both periods (`clock_pair`). Neither is "now" and neither
+    #: is a baseline, so the answer names each by the reader's own words and never says
+    #: "now against before". ``part_names`` holds the short name of each, in the order written.
+    named_parts: bool = False
+    part_names: Tuple[str, str] = ("", "")
 
 
 def split_question(question: str) -> Optional[Tuple[str, str]]:
@@ -378,6 +383,166 @@ def same_time_pair(
     )
 
 
+# ── TWO CLOCK WINDOWS WRITTEN OUT ON ONE DAY (plan of 24 December 2026, W1) ─────────────────
+#
+#   "On 4 August 2026, was the average temperature in Room 0.06 higher in the morning (09:00 to
+#    12:00) or in the afternoon (13:00 to 17:00)?"
+#   -> "The available data provides only a single average temperature of 23.88 °C for the day;
+#       separate morning and afternoon averages are not available."
+#
+# Keyed benchmark, bldg1, three runs: 0 of 9. The log shows why. The SQL stage read the FIRST
+# clock span as the window, this module found no pair (none of its connectives sits between two
+# clock spans), and a narration was handed one window's mean, which it then called the day's.
+# Every part needed was already here: the lane that fetches a window, the hook that runs it
+# twice. What was missing was reading two windows out of one sentence.
+#
+# The periods are the reader's own, so nothing is shifted, interpreted or made the same length:
+# they asked about 09:00 to 12:00 and 13:00 to 17:00, and each figure is stated beside its period.
+
+#: How often `clock_pair` paired two written-out windows, so its reach can be read off a run.
+_CLOCK_PAIR_COUNTS = {"paired": 0, "no_lane_question": 0}
+
+_PART_WORD_RE = re.compile(r"\b(morning|afternoon|evening|night)\b", re.IGNORECASE)
+_PART_PHRASE_RE = re.compile(
+    r"\b(?:(?:in|during|for)\s+)?(?:the\s+)?(?:morning|afternoon|evening|night)\b", re.IGNORECASE
+)
+#: The choice between the two periods. A question asked of ONE period does not hold it.
+_CHOICE_WORDS_RE = re.compile(
+    r"\bcompare[sd]?\b|\bwhen\s+(?:was|were|is|did)\b|"
+    r"\b(?:higher|lower|warmer|cooler|colder|hotter|louder|noisier|quieter|brighter|darker|"
+    r"busier|greater|bigger|smaller|worse|better)\b",
+    re.IGNORECASE,
+)
+#: "... Which period was higher?": a closing sentence that only restates the choice.
+_WHICH_TAIL_RE = re.compile(r"(?:^|(?<=[.?!:;,]))\s*which\b[^.?!]*[.?!]?\s*$", re.IGNORECASE)
+_ORPHAN = r"(?:from|between|or|with|and|versus|vs\.?|against|than|to)"
+#: A connective left with nothing on one side of it once the periods are taken out.
+_ORPHAN_RE = re.compile(
+    rf"\b{_ORPHAN}\b\s*(?=[,.:;?!]|$)|(?:^|(?<=[,.:;?!]))\s*{_ORPHAN}\b", re.IGNORECASE
+)
+_LEAD_AUX_RE = re.compile(
+    r"^[\s,.:;]*(?:(?:was|were|is|are|did|does|do|has|have|had)\b\s*)?", re.IGNORECASE
+)
+
+
+def clock_pair_counts() -> dict:
+    """How often two written-out clock windows were paired, and how often no question was built."""
+    return dict(_CLOCK_PAIR_COUNTS)
+
+
+def _clock_windows_enabled() -> bool:
+    """Whether two clock windows on one day are compared (``COMPARISON_CLOCK_WINDOWS_ENABLED``)."""
+    try:
+        from shared.config import settings
+
+        return bool(getattr(settings, "COMPARISON_CLOCK_WINDOWS_ENABLED", False))
+    except Exception:  # pragma: no cover - a module loaded without the settings keeps it off
+        return False
+
+
+def _one_period_question(text: str, spans) -> str:
+    """The question as it would be asked of ONE of its periods, or "" when none can be built.
+
+    The reader's sentence holds a choice ("higher in the morning or the afternoon", "compare ...
+    with ...", "when was ..."), and each of those words makes the aggregate lane read it as
+    something other than a statistic over a window. Taken out, what is left is the statistic,
+    the quantity, the place and the day. Checked against the lane's own parser, so a sentence
+    this cannot reduce is left to the lane as the reader wrote it.
+    """
+    from orchestrator.services.aggregate_lane import parse_intent
+
+    core = text
+    for m in sorted(spans, key=lambda s: s.start(), reverse=True):
+        core = core[: m.start()] + " " + core[m.end() :]
+    core = re.sub(r"\(\s*\)", " ", core)
+    core = _WHICH_TAIL_RE.sub(" ", core)
+    core = _PART_PHRASE_RE.sub(" ", core)
+    core = _CHOICE_WORDS_RE.sub(" ", core)
+    for _ in range(4):  # "from ... with ..." leaves two, the second only once the first has gone
+        tidied = _ORPHAN_RE.sub(" ", " ".join(core.split()))
+        tidied = re.sub(r"\s+([,.:;?!])", r"\1", tidied)
+        if tidied == core:
+            break
+        core = tidied
+    core = _LEAD_AUX_RE.sub("", core).strip(" ,.:;?!")
+    core = " ".join(core.split())
+    if not core:
+        return ""
+    for candidate in (f"What was {core}?", f"What was the average of {core}?"):
+        if parse_intent(candidate) is not None:
+            return candidate
+    return ""
+
+
+def clock_pair(
+    question: str, tz_name: Optional[str] = None, now: Optional[datetime] = None
+) -> Optional[WindowPair]:
+    """Two clock windows the reader wrote out on one day, as two periods, or None.
+
+    ``now`` is on the stores' clock, as everywhere in this module. The first window written is
+    ``current`` and the second ``baseline``; with ``named_parts`` set the answer treats them as
+    two named periods and uses neither word.
+    """
+    if not _clock_windows_enabled():
+        return None
+    from orchestrator.services.aggregate_lane import STAMP, Window
+    from orchestrator.services.requested_interval import (
+        _TIME_SPAN,
+        clock_windows_of_one_day,
+        to_local,
+    )
+
+    text = str(question or "")
+    low = text.lower()
+    try:
+        windows = clock_windows_of_one_day(
+            text, tz_name, now=to_local(now, tz_name) if now is not None else None
+        )
+    except Exception as exc:  # a reading that fails names no pair; the lane stays as it was
+        logger.debug(f"[comparison_windows] clock windows not read: {exc}")
+        return None
+    if not windows:
+        return None
+    spans = list(_TIME_SPAN.finditer(low))
+    source = text if len(text) == len(low) else low
+
+    # The reader's own name for each window, when each has one of its own just before it.
+    words, previous = [], 0
+    for m in spans:
+        found = _PART_WORD_RE.findall(low[previous : m.start()])
+        words.append(found[-1] if found else "")
+        previous = m.end()
+    if not all(words) or words[0] == words[1]:
+        words = ["", ""]
+
+    def _clock(minutes: int) -> str:
+        return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+    built, names = [], []
+    for (start, end, t0, t1), word in zip(windows, words):
+        day = to_local(datetime.strptime(start, STAMP), tz_name)
+        hours = f"{_clock(t0)}–{_clock(t1)}"
+        names.append(f"the {word}" if word else hours)
+        head = f"the {word}, " if word else ""
+        built.append(Window(start, end, f"{head}{day:%a %d %b} {hours} (building time)"))
+
+    lane_question = _one_period_question(source, spans)
+    _CLOCK_PAIR_COUNTS["paired"] += 1
+    if not lane_question:
+        _CLOCK_PAIR_COUNTS["no_lane_question"] += 1
+    logger.info(
+        f"[comparison_windows] two clock windows on one day: {built[0].label} | {built[1].label} "
+        f"(paired {_CLOCK_PAIR_COUNTS['paired']} time(s) since start)"
+    )
+    return WindowPair(
+        current=built[0],
+        baseline=built[1],
+        lane_question=lane_question,
+        named_parts=True,
+        part_names=(names[0], names[1]),
+    )
+
+
 def resolve_pair(
     question: str,
     start_date: Optional[str] = None,
@@ -391,6 +556,9 @@ def resolve_pair(
     """
     from orchestrator.services.aggregate_lane import STAMP, Window, resolve_window
 
+    clocks = clock_pair(question, tz_name, now)
+    if clocks is not None:
+        return clocks
     since = since_morning_pair(question, tz_name, now)
     if since is not None:
         return since

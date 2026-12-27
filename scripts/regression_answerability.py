@@ -125,6 +125,8 @@ _REFUSAL_MARKERS = (
     "never tracks individuals",
     "can't be attributed to an individual",
     "denied for every role",
+    # `privacy/whereabouts.REFUSAL`, for a name with no title and no word such as "colleague".
+    "i don't answer questions about where individual people are",
 )
 
 
@@ -427,6 +429,22 @@ def ask(
         return {"answer": "", "seconds": time.time() - t0, "error": f"{type(exc).__name__}: {exc}"}
 
 
+def forget_conversations(stamp_run: str, container: str = "redis-memory-store") -> int:
+    """Remove the conversations this run created; the saved report keeps every answer.
+
+    One per question per run stayed in Redis for good, and 5,562 of them held 1.5 GB of its 4 GB
+    on 25 December 2026 (BUG-1827). A store that cannot be reached costs the run nothing.
+    """
+    from scripts import redis_hygiene
+
+    try:
+        keys = redis_hygiene.harness_keys(container, [f"owui_regr-{stamp_run}-"])
+        return redis_hygiene.purge(container, keys)
+    except Exception as exc:
+        print(f"this run's conversations are still in Redis: {exc}", file=sys.stderr)
+        return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pack", default=str(REPO / "docs" / "supervisor_evidence_pack"))
@@ -566,6 +584,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "first_pass_failed": status == "FLAKY",
             }
         )
+
+    forget_conversations(stamp_run)
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)

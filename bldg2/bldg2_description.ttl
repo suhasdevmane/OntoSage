@@ -29,7 +29,7 @@ bldg:bldg2 a brick:Building ;
     brick:operationalStage "In use" ;
 
     # ── OCBV terms ───────────────────────────────────────────────────────────
-    ontosage:buildingStoreys "6"^^xsd:integer ;
+    ontosage:buildingStoreys "3"^^xsd:integer ;
     ontosage:buildingOwner "BuildSys Holdings (synthetic fixture — not a real organisation)" ;
     ontosage:buildingOperator "BuildSys Facilities Management (synthetic)" ;
     ontosage:buildingArchitect "Synthetic fixture — no real architect" ;

@@ -76,3 +76,17 @@ class TestPdfDiscoveryIsBuildingAgnostic:
     )
     def test_unrelated_files_are_not_mistaken_for_floor_plans(self, filename):
         assert fps._PDF_FILE_RE.match(filename) is None
+
+
+@pytest.mark.parametrize(
+    "name, said",
+    [
+        ("North Wing", "North Wing Building"),
+        ("Harbour Building", "Harbour Building"),
+        ("Harbour Building (site 4)", "Harbour Building (site 4)"),
+    ],
+)
+def test_the_word_building_is_said_once(name, said):
+    from orchestrator.agents.floor_plan_agent import _as_a_building
+
+    assert _as_a_building(name) == said

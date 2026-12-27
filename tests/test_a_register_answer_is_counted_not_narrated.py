@@ -344,3 +344,21 @@ def test_a_question_not_about_elapsed_time_gets_no_such_lines():
 
 def test_without_today_nothing_is_computed():
     assert "Days since" not in register_facts(PLANT, "longest blind interval?", None)
+
+
+def test_a_narration_that_denies_what_the_dates_say_is_followed_by_the_dates():
+    """BUG-1944: ten checks were listed with their dates under "no record is overdue"."""
+    from orchestrator.services.register_facts import completeness_line, passed_due_not_marked
+
+    rows = [
+        _row(recordId="CHK-1", recordStatus="open", dueDate="2026-10-01T09:00:00"),
+        _row(recordId="CHK-2", recordStatus="done", dueDate="2026-09-01T09:00:00"),
+        _row(recordId="CHK-3", recordStatus="open", dueDate="2027-02-17T09:00:00"),
+    ]
+    missing = passed_due_not_marked(rows, "Which checks are overdue?", date(2026, 12, 25))
+    assert missing == ["CHK-1 (dueDate 2026-10-01, recorded open)"]
+    listed = "CHK-1 is due on 1 October 2026. No record is marked as overdue."
+    assert "Their due date has passed" in completeness_line(listed, missing)
+    assert "CHK-1" in completeness_line(listed, missing)
+    assert completeness_line("CHK-1 was due on 1 October and is overdue.", missing) == ""
+    assert completeness_line(listed, []) == ""

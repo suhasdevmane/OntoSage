@@ -96,6 +96,34 @@ _FACTOR: Dict[Tuple[str, str], Tuple[float, float]] = {
     ("m", "mm"): (1000.0, 0.0),
 }
 
+#: How large one unit of each kind is, in the first unit of its line. A meter in gallons, a
+#: pressure in psi and a power in MW were printed and not understood: not totalled, not judged by
+#: any range, not set beside the same quantity in another unit (BUG-2177). Every size here is the
+#: unit's definition; ``dB`` and the shares have none, because no factor relates them.
+_SIZES: Dict[str, Dict[str, float]] = {
+    "power": {"W": 1.0, "kW": 1e3, "MW": 1e6, "BTU/h": 0.29307107, "kBTU/h": 293.07107,
+              "TR": 3516.8528},
+    "energy": {"Wh": 1.0, "kWh": 1e3, "MWh": 1e6, "GWh": 1e9, "J": 1 / 3600.0, "kJ": 1 / 3.6,
+               "MJ": 1e3 / 3.6, "GJ": 1e6 / 3.6, "BTU": 0.29307107, "kBTU": 293.07107,
+               "therms": 29307.107, "ton-hours": 3516.8528},
+    "volume": {"L": 1.0, "m³": 1e3, "gal": 3.785411784, "ft³": 28.316846592},
+    "volumetric_flow": {"L/s": 1.0, "L/min": 1 / 60.0, "L/h": 1 / 3600.0, "L/day": 1 / 86400.0,
+                        "m³/h": 1 / 3.6, "m³/s": 1e3, "gal/min": 3.785411784 / 60.0,
+                        "cfm": 28.316846592 / 60.0},
+    "pressure": {"Pa": 1.0, "kPa": 1e3, "hPa": 100.0, "mbar": 100.0, "bar": 1e5,
+                 "psi": 6894.757293168, "inH₂O": 249.08891, "inHg": 3386.389},
+    "illuminance": {"lux": 1.0, "fc": 10.763910417},
+    "length": {"m": 1.0, "mm": 1e-3, "cm": 1e-2, "km": 1e3, "ft": 0.3048, "miles": 1609.344},
+    "speed": {"m/s": 1.0, "km/h": 1 / 3.6, "ft/min": 0.00508, "mph": 0.44704},
+    "mass": {"kg": 1.0, "g": 1e-3, "lb": 0.45359237},
+}
+for _kind, _sizes in _SIZES.items():
+    for _a, _size in _sizes.items():
+        _KIND.setdefault(_a, _kind)
+        for _b, _other in _sizes.items():
+            if _a != _b:
+                _FACTOR.setdefault((_a, _b), (_size / _other, 0.0))
+
 #: Pairs that share no quantity kind but which somebody will eventually try, each with the
 #: reason a refusal is the correct answer rather than a missing feature.
 _WHY_REFUSED: Dict[frozenset, str] = {
@@ -124,12 +152,31 @@ def normalise(token: Optional[str]) -> str:
         return ""
     if "://" in raw or "#" in raw or (":" in raw and "/" not in raw):
         return qudt_unit_display(raw)
-    return display_unit(raw) or raw
+    shown = display_unit(raw) or raw
+    # "DEG_F" and "KiloW-HR" are QUDT's names, met without their IRI: a graph reader took the
+    # local name, and every such unit was unknown here (BUG-2177).
+    if shown in _KIND:
+        return shown
+    qudt = qudt_unit_display(raw)
+    return qudt if qudt and qudt != raw else shown
 
 
 def quantity_kind(unit: Optional[str]) -> Optional[str]:
     """What this unit measures, or None when the unit is unknown to the contract."""
     return _KIND.get(normalise(unit))
+
+
+def size_of(unit: Optional[str], kind: str) -> Optional[float]:
+    """How large one of this unit is in the kind's first unit; None when it is not of that kind."""
+    return _SIZES.get(kind, {}).get(normalise(unit))
+
+
+def is_known(unit: Optional[str]) -> bool:
+    """Whether this is a unit at all: one understood here, or one there is a printed form for."""
+    from orchestrator.services.modality_units import printed_units
+
+    shown = normalise(unit)
+    return bool(shown) and (shown in _KIND or shown in printed_units())
 
 
 @dataclass(frozen=True)
@@ -174,6 +221,16 @@ def convert(value: float, frm: Optional[str], to: Optional[str]) -> Conversion:
     mul, add = pair
     return Conversion(True, value * mul + add, a, b,
                       factor=f"{a} → {b}: ×{mul:g}" + (f" {add:+g}" if add else ""))
+
+
+def in_unit(value: float, frm: Optional[str], to: Optional[str]) -> float:
+    """A value in the unit an aggregate was decided to be in (``AggregationDecision.target``).
+
+    A decision that units MAY be pooled was taken for the conversion itself: 1 Wh and 1 kWh were
+    added to 2 kWh (BUG-2182). A unit that does not convert is the decision's to refuse.
+    """
+    done = convert(value, frm, to)
+    return float(done.value) if done.ok and done.value is not None else value
 
 
 @dataclass(frozen=True)

@@ -499,6 +499,7 @@ intents:
       - '"List my alerts"'
       - '"Delete alert abc12345"'
     pipeline_group: standalone
+    cacheable: false
     route_target: alert_mgmt
     node_method: _alert_mgmt_node
 
@@ -518,6 +519,7 @@ intents:
       - '"Forget my temperature preference"'
       - '"I find it too cold in here — my ideal is 22 to 24 degrees"'
     pipeline_group: standalone
+    cacheable: false
     route_target: preference_management
     node_method: _preference_management_node
 

@@ -10,10 +10,12 @@ import sys
 sys.path.append("/app")
 
 import re
+import time
 import uuid as uuid_mod
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Set
+from urllib.parse import quote
 
 import asyncpg
 
@@ -23,14 +25,17 @@ from orchestrator.services.database_adapter import (
     QueryResult,
     SchemaInfo,
 )
+from orchestrator.services.store_names import SENSOR_ID, Columns
 from shared.config import settings
 from shared.utils import get_logger
 
 logger = get_logger(__name__)
 
-_UUID_RE = re.compile(
-    r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", re.IGNORECASE
-)
+_UUID_RE = SENSOR_ID
+
+#: Bounds are written in UTC. On a server set to local time a "timestamp with time zone" column was
+#: compared with them as local, so every window was hours off (the MySQL sessions are pinned too).
+_UTC = {"timezone": "UTC"}
 
 # A usable bound is a full calendar date, optionally with a time.
 _DT_RE = re.compile(r"^\d{4}-\d{2}-\d{2}([ ]\d{2}:\d{2}(:\d{2})?)?$")
@@ -66,12 +71,15 @@ class PostgreSQLAdapter(DatabaseAdapter):
         password: Optional[str] = None,
         database: Optional[str] = None,
         table: Optional[str] = None,
+        columns: Optional[Columns] = None,
     ):
         self._dsn = dsn or self._build_dsn(host, port, user, password, database)
         self._table = table
+        self._own = columns
         self._pool: Optional[asyncpg.Pool] = None
         self._schema_cache: Optional[SchemaInfo] = None
         self._columns_cache: Optional[Set[str]] = None
+        self._columns_cache_ts = 0.0
         self._narrow: Optional[Dict[str, str]] = None
         self._narrow_checked = False
 
@@ -103,7 +111,7 @@ class PostgreSQLAdapter(DatabaseAdapter):
                 "on the datasource entry in database_registry.yaml. There is no safe "
                 "default — the deployment's own Postgres holds users, not readings."
             )
-        return f"postgresql://{u}:{pw}@{h}:{p}/{db}"
+        return f"postgresql://{quote(str(u), safe='')}:{quote(str(pw), safe='')}@{h}:{p}/{db}"
 
     # ------------------------------------------------------------------
     # DatabaseAdapter interface
@@ -112,8 +120,11 @@ class PostgreSQLAdapter(DatabaseAdapter):
     async def connect(self) -> None:
         """Create asyncpg connection pool."""
         try:
-            self._pool = await asyncpg.create_pool(self._dsn, min_size=1, max_size=5)
+            self._pool = await asyncpg.create_pool(
+                self._dsn, min_size=1, max_size=5, server_settings=_UTC
+            )
             logger.info("PostgreSQLAdapter: connection pool created")
+            await self._detect_narrow()  # which column is which; every statement needs it
         except Exception as e:
             logger.error(f"PostgreSQLAdapter: connect failed: {e}")
             raise
@@ -134,7 +145,7 @@ class PostgreSQLAdapter(DatabaseAdapter):
         timestamp_col = None
 
         try:
-            conn = await asyncpg.connect(self._dsn)
+            conn = await asyncpg.connect(self._dsn, server_settings=_UTC)
             # Get tables in public schema
             table_rows = await conn.fetch(
                 "SELECT table_name FROM information_schema.tables "
@@ -177,6 +188,7 @@ class PostgreSQLAdapter(DatabaseAdapter):
     # site, sensor or namespace, so any building's narrow table matches.
     _UUID_COL_HINTS = ("uuid", "sensor_id", "sensor_uuid", "point_id", "series_id")
     _VALUE_COL_HINTS = ("value", "reading", "measurement")
+    _CACHE_TTL = 300  # seconds, as for MySQL: a sensor loaded since is found within five minutes
 
     async def _detect_narrow(self) -> Optional[Dict[str, str]]:
         """Identify a narrow time-series layout: one row per (sensor, timestamp).
@@ -184,13 +196,13 @@ class PostgreSQLAdapter(DatabaseAdapter):
         Wide tables carry one column per sensor UUID; narrow tables carry the
         UUID as a row value. The two need different validation and different
         SQL, so the layout is discovered from the live schema rather than
-        assumed or configured per building.
+        assumed or configured per building. What is found is kept; a server that did not
+        answer, or a table made since, is looked for again.
         """
         if self._narrow_checked:
             return self._narrow
-        self._narrow_checked = True
         try:
-            conn = await asyncpg.connect(self._dsn)
+            conn = await asyncpg.connect(self._dsn, server_settings=_UTC)
             if self._table:
                 rows = await conn.fetch(
                     "SELECT table_name, column_name, data_type FROM information_schema.columns "
@@ -213,15 +225,21 @@ class PostgreSQLAdapter(DatabaseAdapter):
 
         for table, cols in by_table.items():
             names = {c.lower(): c for c, _ in cols}
-            uuid_col = next((names[h] for h in self._UUID_COL_HINTS if h in names), None)
-            value_col = next((names[h] for h in self._VALUE_COL_HINTS if h in names), None)
-            ts_col = next(
-                (c for c, t in cols if "timestamp" in t.lower() or "date" in t.lower()),
-                None,
-            )
+            own = self._own
+            if own and not own.usual:  # the building said which column is which
+                uuid_col, ts_col, value_col = (
+                    names.get(c.lower()) for c in (own.uuid, own.timestamp, own.value)
+                )
+            else:
+                uuid_col = next((names[h] for h in self._UUID_COL_HINTS if h in names), None)
+                value_col = next((names[h] for h in self._VALUE_COL_HINTS if h in names), None)
+                ts_col = next(
+                    (c for c, t in cols if "timestamp" in t.lower() or "date" in t.lower()),
+                    None,
+                )
             if uuid_col and value_col and ts_col:
                 layout = {"table": table, "uuid": uuid_col, "ts": ts_col, "value": value_col}
-                self._narrow = layout
+                self._narrow, self._narrow_checked = layout, True
                 logger.info(
                     f"PostgreSQLAdapter: narrow layout detected — {table}"
                     f"({uuid_col}, {ts_col}, {value_col})"
@@ -237,12 +255,13 @@ class PostgreSQLAdapter(DatabaseAdapter):
         otherwise every narrow-backed sensor is reported as missing from the
         database even when its readings are present.
         """
-        if self._columns_cache is not None:
+        fresh = time.monotonic() - self._columns_cache_ts < self._CACHE_TTL
+        if self._columns_cache is not None and fresh:
             return self._columns_cache
 
         cols: Set[str] = set()
         try:
-            conn = await asyncpg.connect(self._dsn)
+            conn = await asyncpg.connect(self._dsn, server_settings=_UTC)
             rows = await conn.fetch(
                 "SELECT column_name FROM information_schema.columns "
                 "WHERE table_schema = 'public'"
@@ -256,7 +275,7 @@ class PostgreSQLAdapter(DatabaseAdapter):
         narrow = await self._detect_narrow()
         if narrow:
             try:
-                conn = await asyncpg.connect(self._dsn)
+                conn = await asyncpg.connect(self._dsn, server_settings=_UTC)
                 vals = await conn.fetch(
                     f'SELECT DISTINCT "{narrow["uuid"]}" AS u FROM "{narrow["table"]}"'
                 )
@@ -265,7 +284,8 @@ class PostgreSQLAdapter(DatabaseAdapter):
             except Exception as e:
                 logger.error(f"PostgreSQLAdapter.get_columns (narrow uuids) failed: {e}")
 
-        self._columns_cache = cols
+        if cols:  # what a server that did not answer returned is not what it holds
+            self._columns_cache, self._columns_cache_ts = cols, time.monotonic()
         return cols
 
     def validate_query(self, sql: str) -> bool:
@@ -305,7 +325,7 @@ class PostgreSQLAdapter(DatabaseAdapter):
             return QueryResult.failure(str(e), query=sql)
 
         try:
-            conn = await asyncpg.connect(self._dsn)
+            conn = await asyncpg.connect(self._dsn, server_settings=_UTC)
             rows = await conn.fetch(sql)
             await conn.close()
 

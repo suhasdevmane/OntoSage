@@ -14,8 +14,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,118 @@ CATEGORY_KEYWORDS: Dict[str, str] = {
 }
 
 
+#: Every request nobody is named on runs as this one account (``main._SHARED_FALLBACK_USER``).
+_SHARED_ACCOUNT = "openwebui_user"
+
+
+def _document(raw: Any) -> Optional[Dict[str, Any]]:
+    """A stored preference as a dict, however many times it was encoded on the way in.
+
+    ``set_cache`` encodes what it is given and was given text that was already JSON. The reader
+    by key undid both; the listing undid one, failed on the text it was left with, and told
+    everyone who asked that nothing was saved for them (BUG-1829).
+    """
+    for _ in range(3):
+        if not isinstance(raw, (str, bytes)):
+            break
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            return None
+    return raw if isinstance(raw, dict) else None
+
+
+def identified(user_id: str, role: str = "") -> bool:
+    """Whether something may be kept for this reader: a guest, or nobody in particular, may not.
+
+    A range saved by one unidentified reader was applied to every other (BUG-1828).
+    """
+    return bool(user_id) and user_id != _SHARED_ACCOUNT and role not in ("guest", "anonymous")
+
+
+_NUMBER = r"(\d{1,5}(?:\.\d+)?)"
+_UNIT = r"(?:\s*(?:°\s*c?|degrees?(?:\s+c(?:elsius)?)?|c\b|%\s*(?:rh)?|percent|ppm|db(?:a)?|decibels?|lux|lx))?"
+_SPAN_RE = re.compile(rf"\b{_NUMBER}{_UNIT}\s*(?:and|to|-|–)\s*{_NUMBER}\b", re.IGNORECASE)
+_AT_MOST_RE = re.compile(
+    r"\b(?:below|under|less\s+than|no\s+more\s+than|not\s+(?:above|over)|at\s+most|up\s+to|"
+    rf"maximum(?:\s+of)?|max)\s+{_NUMBER}",
+    re.IGNORECASE,
+)
+_AT_LEAST_RE = re.compile(
+    r"\b(?:above|over|more\s+than|no\s+less\s+than|not\s+(?:below|under)|at\s+least|"
+    rf"minimum(?:\s+of)?|min)\s+{_NUMBER}",
+    re.IGNORECASE,
+)
+_ONE_RE = re.compile(rf"\b{_NUMBER}\b")
+
+#: A direction with no figure, and the range it stands for. The words are read in this order.
+_DIRECTIONS: Tuple[Tuple[str, str, Optional[float], Optional[float]], ...] = (
+    (r"warmer|hotter", "temperature_comfort", 23.0, 26.0),
+    (r"cooler|colder", "temperature_comfort", 19.0, 22.0),
+    (r"quieter", "noise_comfort", None, 45.0),
+    (r"brighter", "illuminance_comfort", 400.0, None),
+    (r"darker", "illuminance_comfort", None, 300.0),
+)
+
+
+def category_in(text: str) -> Optional[str]:
+    """The comfort quantity the words name, matched on whole words."""
+    for word, category in CATEGORY_KEYWORDS.items():
+        if re.search(rf"\b{re.escape(word)}(?:s|er|y)?\b", text or "", re.IGNORECASE):
+            return category
+    return None
+
+
+def read_range(text: str) -> Tuple[str, Optional[float], Optional[float]]:
+    """The (category, lowest, highest) a statement of preference gives; None where it gives none.
+
+    A single figure is a target, held to one unit either side as "around 23" always was. That is
+    only right for a temperature: for another quantity it is read as the most that suits, except
+    light, where it is the least.
+    """
+    said = str(text or "")
+    category = category_in(said) or "temperature_comfort"
+    low: Optional[float] = None
+    high: Optional[float] = None
+    span = _SPAN_RE.search(said)
+    if span:
+        low, high = sorted((float(span.group(1)), float(span.group(2))))
+        return category, low, high
+    most, least = _AT_MOST_RE.search(said), _AT_LEAST_RE.search(said)
+    if most or least:
+        return (
+            category,
+            float(least.group(1)) if least else None,
+            float(most.group(1)) if most else None,
+        )
+    one = _ONE_RE.search(said)
+    if one:
+        value = float(one.group(1))
+        if category == "temperature_comfort":
+            return category, value - 1, value + 1
+        return (
+            (category, value, None)
+            if category == "illuminance_comfort"
+            else (category, None, value)
+        )
+    for words, named, low, high in _DIRECTIONS:
+        if re.search(rf"\b(?:{words})\b", said, re.IGNORECASE):
+            return named, low, high
+    return category, None, None
+
+
+def range_in_words(doc: Dict[str, Any]) -> str:
+    """A saved range as it is shown to the person who saved it, or ""."""
+    low, high, unit = doc.get("pref_min"), doc.get("pref_max"), str(doc.get("unit") or "")
+    if low is not None and high is not None:
+        return f"{low}–{high} {unit}".strip()
+    if low is not None:
+        return f"≥{low} {unit}".strip()
+    if high is not None:
+        return f"≤{high} {unit}".strip()
+    return ""
+
+
 class UserPreferenceStore:
     """Redis-backed per-user comfort preference store."""
 
@@ -84,7 +197,8 @@ class UserPreferenceStore:
                 "raw": raw,
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
-            await redis_manager.set_cache(key, json.dumps(doc), ttl=_TTL_SECONDS)
+            if not await redis_manager.set_cache(key, doc, ttl=_TTL_SECONDS):
+                return False
             logger.info(
                 f"[user_pref] stored: user={user_id} category={category} "
                 f"min={pref_min} max={pref_max}"
@@ -94,19 +208,46 @@ class UserPreferenceStore:
             logger.warning(f"[user_pref] set_preference failed: {exc}")
             return False
 
+    async def set_place(self, user_id: str, category: str, **what: Any) -> bool:
+        """Keep the place a person asked to be remembered as theirs (services/usual_place)."""
+        try:
+            from orchestrator.redis_manager import redis_manager
+
+            doc = {
+                "user_id": user_id,
+                "category": category,
+                "label": "Usual place",
+                **what,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+            key = f"{_KEY_PREFIX}:{user_id}:{category}"
+            if not await redis_manager.set_cache(key, doc, ttl=_TTL_SECONDS):
+                return False
+            logger.info(f"[user_pref] stored: user={user_id} category={category}")
+            return True
+        except Exception as exc:
+            logger.warning(f"[user_pref] set_place failed: {exc}")
+            return False
+
     async def get_preference(self, user_id: str, category: str) -> Optional[Dict[str, Any]]:
         """Retrieve a single preference. Returns None if not set."""
         try:
             from orchestrator.redis_manager import redis_manager
 
             key = f"{_KEY_PREFIX}:{user_id}:{category}"
-            raw = await redis_manager.get_cache(key)
-            if raw:
-                return json.loads(raw)
-            return None
+            return _document(await redis_manager.get_cache(key))
         except Exception as exc:
             logger.warning(f"[user_pref] get_preference failed: {exc}")
             return None
+
+    async def stated_ranges(self, user_id: str) -> List[Dict[str, Any]]:
+        """The ranges this person has stated. Read by key: a scan walks every key in Redis."""
+        held = [await self.get_preference(user_id, category) for category in _CATEGORY_META]
+        return [
+            p
+            for p in held
+            if p and (p.get("pref_min") is not None or p.get("pref_max") is not None)
+        ]
 
     async def list_preferences(self, user_id: str) -> List[Dict[str, Any]]:
         """List all preferences for a user."""
@@ -117,12 +258,9 @@ class UserPreferenceStore:
             results = []
             _client = await redis_manager._ensure_client()
             async for key in _client.scan_iter(match=pattern):
-                raw = await _client.get(key)
-                if raw:
-                    try:
-                        results.append(json.loads(raw))
-                    except Exception:
-                        pass
+                doc = _document(await _client.get(key))
+                if doc:
+                    results.append(doc)
             return sorted(results, key=lambda d: d.get("category", ""))
         except Exception as exc:
             logger.warning(f"[user_pref] list_preferences failed: {exc}")
@@ -134,7 +272,9 @@ class UserPreferenceStore:
             from orchestrator.redis_manager import redis_manager
 
             key = f"{_KEY_PREFIX}:{user_id}:{category}"
-            deleted = await redis_manager.delete_cache(key)
+            # The count, not `delete_cache`, which says True for a key that was never there.
+            _client = await redis_manager._ensure_client()
+            deleted = int(await _client.delete(key) or 0)
             logger.info(
                 f"[user_pref] deleted: user={user_id} category={category} existed={deleted}"
             )

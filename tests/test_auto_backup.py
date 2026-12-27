@@ -401,6 +401,61 @@ async def test_archive_round_trips_through_the_restore_code(tmp_path, monkeypatc
         rs.extract_and_verify(archive, "the wrong passphrase value", tmp_path / "wrong")
 
 
+async def test_an_unchanged_configuration_is_not_written_again(tmp_path, monkeypatch):
+    """BUG-1823: 253 MB of unchanged files were archived every ten minutes, beside the answers."""
+    app = tmp_path / "app"
+    (app / "input").mkdir(parents=True)
+    ttl = app / "input" / "bldg1_x.ttl"
+    ttl.write_text("@prefix x: <urn:x> .", encoding="utf-8")
+    (app / ".env").write_text(SECRET_LINE + "\n", encoding="utf-8")
+    stamps = iter(auto.dt.datetime(2026, 1, 1, h, tzinfo=auto.dt.timezone.utc) for h in range(9))
+    monkeypatch.setattr(auto, "_utc_now", lambda: next(stamps))
+
+    async def fake_export(pool, staging):
+        p = staging / "users.jsonl"
+        p.write_text("{}\n", encoding="utf-8")
+        return [("db/postgres/users.jsonl", p)]
+
+    monkeypatch.setattr(auto, "export_postgres", fake_export)
+    svc = _service(tmp_path, FakeClock(), pool_getter=lambda: object(), app_root=app)
+
+    def newest():
+        archive = sorted((tmp_path / "out").glob("ontosage-auto-*.enc"))[-1]
+        dest = tmp_path / f"restored-{archive.name}"
+        dest.mkdir()
+        return archive, rs.extract_and_verify(archive, GOOD, dest)
+
+    await svc._run_once()
+    first, manifest = newest()
+    assert "config/input/bldg1_x.ttl" in {m["name"] for m in manifest["members"]}
+
+    await svc._run_once()
+    second, manifest = newest()
+    assert second.name.endswith("-data.enc")
+    assert {m["name"] for m in manifest["members"]} == {"db/postgres/users.jsonl"}
+    assert first.name in manifest["skipped"][0]["reason"]  # where a restore finds the rest
+
+    ttl.write_text("@prefix x: <urn:x> . x:a x:b x:c .", encoding="utf-8")
+    await svc._run_once()
+    third, manifest = newest()
+    assert not third.name.endswith("-data.enc")
+    assert "config/input/bldg1_x.ttl" in {m["name"] for m in manifest["members"]}
+
+    third.unlink()  # the archive the next one would point to is gone
+    await svc._run_once()
+    assert not newest()[0].name.endswith("-data.enc")
+    assert (svc.successes, svc.failures) == (4, 0)
+
+
+def test_retention_keeps_the_configuration_the_kept_user_data_goes_with(tmp_path):
+    out = tmp_path / "out"
+    names = ["01T.enc", "02T.enc", "03T-data.enc", "04T-data.enc", "05T-data.enc"]
+    for name in names:
+        _touch(out / f"ontosage-auto-202601{name}")
+    deleted = sorted(p.name for p in auto.prune_auto(out, keep=2))
+    assert deleted == ["ontosage-auto-20260101T.enc", "ontosage-auto-20260103T-data.enc"]
+
+
 # ---------- the format module stays importable from the host ----------
 
 

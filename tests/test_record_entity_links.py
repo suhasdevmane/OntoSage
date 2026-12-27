@@ -513,6 +513,39 @@ def test_a_sha_skipped_register_is_relifted_only_when_its_links_differ(
     assert asyncio.run(indexer._graph_is_current(result)) is current
 
 
+@pytest.mark.parametrize(
+    "holds, current",
+    [
+        ({"http://x#a", "http://x#b"}, True),
+        ({"http://x#a", "http://x#b", "http://x#old"}, True),
+        ({"http://x#a"}, False),  # a column given a property of its own since the last lift
+        (None, True),  # unreadable: leave it alone
+    ],
+)
+def test_a_register_is_lifted_again_when_its_mapping_writes_a_new_property(
+    monkeypatch, holds, current
+):
+    """BUG-2155: the document is the same, so nothing else would carry the mapping's change."""
+    indexer = _indexer()
+
+    async def _has(graph_iri):
+        return True
+
+    async def _predicates(graph_iri):
+        return holds
+
+    monkeypatch.setattr(indexer, "_graph_has_triples", _has)
+    monkeypatch.setattr(indexer, "_graph_predicates", _predicates)
+    result = SimpleNamespace(
+        graph_iri="g",
+        document="d.md",
+        links_attempted=False,
+        link_triples=set(),
+        triples=[("s", "http://x#a", 1), ("s", "http://x#b", 2)],
+    )
+    assert asyncio.run(indexer._graph_is_current(result)) is current
+
+
 def test_the_place_index_is_read_once_per_indexing_run(monkeypatch, tmp_path):
     calls: List[str] = []
 
@@ -529,3 +562,51 @@ def test_the_place_index_is_read_once_per_indexing_run(monkeypatch, tmp_path):
     asyncio.run(indexer.index_building("towerX"))
     asyncio.run(indexer._places_for_run(NS))
     assert calls == [NS, NS]
+
+
+# ── rooms numbered in another style ──────────────────────────────────────────────
+
+CODED = _index(
+    spaces=[
+        ("RM007_room", ""),
+        ("RM163F-B_room", ""),
+        ("Lab_B12", "Room B12 — Wet lab"),
+        ("Store_B12", "B12 (store)"),
+        ("Kitchen", "Kitchen"),
+    ],
+    floors=[("floor0", "", None), ("floor7", "", None)],
+)
+
+
+@pytest.mark.parametrize(
+    "text, target",
+    [
+        ("RM007", "RM007_room"),
+        ("Room RM007", "RM007_room"),
+        ("rm007 — goods in", "RM007_room"),
+        ("RM163F-B", "RM163F-B_room"),
+    ],
+)
+def test_a_room_is_joined_by_its_own_code_whatever_its_style(text, target):
+    """Only dotted numbers joined until 25 December 2026 (BUG-1794)."""
+    outcome = CODED.resolve(text, "located_in")
+    assert (outcome.target, outcome.rule) == (NS + target, "code")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "RM008",  # no such room
+        "RM007 store cupboard",  # a place in the room, not the room
+        "VAV box in RM007",
+        "outside RM007",
+        "B12",  # two spaces are called this
+        "Roof",
+    ],
+)
+def test_a_code_that_names_no_one_room_joins_nothing(text):
+    assert not CODED.resolve(text, "located_in").linked
+
+
+def test_a_bare_number_is_still_a_floor():
+    assert CODED.resolve("7", "located_in").target == NS + "floor7"

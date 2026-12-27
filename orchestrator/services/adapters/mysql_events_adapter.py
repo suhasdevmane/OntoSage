@@ -131,8 +131,13 @@ class MySQLEventsAdapter(MySQLAdapter):
         window_end: str,
         subject_uuids: Optional[List[str]] = None,
         limit: int = 1000,
+        began_after: Optional[str] = None,
     ) -> Optional[str]:
-        """Records overlapping [window_start, window_end) — the availability primitive."""
+        """Records overlapping [window_start, window_end) — the availability primitive.
+
+        ``began_after``: a day no wanted record can have begun before. The table is indexed by
+        when a record began, so without it every record of the type since the first is read.
+        """
         start, end = _dt(window_start), _dt(window_end)
         if not (_TYPE_RE.match(event_type or "") and start and end):
             return None
@@ -141,6 +146,9 @@ class MySQLEventsAdapter(MySQLAdapter):
             f"`start_dt` < '{end}'",
             f"(`end_dt` IS NULL OR `end_dt` > '{start}')",
         ]
+        since = _dt(began_after)
+        if since:
+            clauses.append(f"`start_dt` >= '{since}'")
         subj = self._subject_clause(subject_uuids)
         if subj:
             clauses.append(subj)

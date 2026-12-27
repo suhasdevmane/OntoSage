@@ -93,6 +93,11 @@ _LOCATION_KEYWORDS = frozenset(
 )
 
 
+def _as_a_building(name: str) -> str:
+    """The building's name, with the word "Building" after it if it does not say so already."""
+    return name if re.search(r"\bbuilding\b", name, re.IGNORECASE) else f"{name} Building"
+
+
 class FloorPlanAgent:
     """
     Resolves floor plan queries to structured FloorPlanResult objects.
@@ -180,7 +185,7 @@ class FloorPlanAgent:
                     building_id=building_id,
                     markdown=(
                         "I don't have floor plans loaded yet for the "
-                        f"{building_name} Building. "
+                        f"{_as_a_building(building_name)}. "
                         "Please check that PDF files are placed in the `/app/input/` folder."
                     ),
                     interactive=False,
@@ -189,7 +194,7 @@ class FloorPlanAgent:
             return FloorPlanResult(
                 building_id=building_id,
                 markdown=(
-                    f"I have floor plans for the **{building_name} Building** covering:\n\n"
+                    f"I have floor plans for the **{_as_a_building(building_name)}** covering:\n\n"
                     f"**{floor_list}**\n\n"
                     "Which floor would you like to see?\n\n"
                     "You can also ask things like:\n"
@@ -208,7 +213,7 @@ class FloorPlanAgent:
                 floor=floor,
                 markdown=(
                     f"I don't have a floor plan for Floor {floor} of the "
-                    f"{building_name} Building. "
+                    f"{_as_a_building(building_name)}. "
                     f"Available floors: {', '.join(str(f) for f in available)}."
                 ),
                 interactive=False,
@@ -496,7 +501,7 @@ class FloorPlanAgent:
     ) -> FloorPlanResult:
         md_lines = [
             f'## 🔍 Location Search: "{query}"',
-            f"Found **{len(results)}** match(es) in the **{building_name} Building**:",
+            f"Found **{len(results)}** match(es) in the **{_as_a_building(building_name)}**:",
             "",
         ]
         spaces_found: List[Space] = []
@@ -548,11 +553,7 @@ class FloorPlanAgent:
             # plans are available" with six floors of plans on the file server (2026-10-11).
             building_id = manifests[0][0]
             floors = [fl for _bid, fl in manifests]
-        _name = (
-            building_name
-            if building_name.lower().endswith("building")
-            else f"{building_name} Building"
-        )
+        _name = _as_a_building(building_name)
         if not floors:
             return FloorPlanResult(
                 building_id=building_id,

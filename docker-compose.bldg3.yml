@@ -86,8 +86,9 @@ services:
   open-webui:
     image: ghcr.io/open-webui/open-webui:0.8.3
     container_name: open-webui
+    # Loopback only (B2): reached from the host by the Cloudflare tunnel, never the LAN.
     ports:
-      - "3000:8080"
+      - "127.0.0.1:3000:8080"
     volumes:
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/open-webui:/app/backend/data
     environment:
@@ -102,6 +103,15 @@ services:
       - BYPASS_MODEL_ACCESS_CONTROL=true   # one shared model: every signed-in user must see it
       - DEFAULT_MODELS=ontobot-pipeline     # preselect the OntoSage pipeline in new chats
       - ENABLE_FORWARD_USER_INFO_HEADERS=true  # send X-OpenWebUI-User-* so OntoSage can apply per-user RBAC
+      # BUG-1484 / Paper 3 study: Open WebUI's background tasks (titles, follow-up suggestions,
+      # tags, autocomplete) were sent to the only model -- the OntoSage pipeline -- as if a person
+      # had asked them ("### Task: Suggest 3-5 relevant follow-up questions..."): a full pipeline
+      # turn between every answer, stored in turn_memory, and suggestion chips that could tell a
+      # participant what to ask. Off. A chat is then titled with its first message.
+      - ENABLE_TITLE_GENERATION=false
+      - ENABLE_FOLLOW_UP_GENERATION=false
+      - ENABLE_TAGS_GENERATION=false
+      - ENABLE_AUTOCOMPLETE_GENERATION=false
     networks:
       - ontobot-agentic
     restart: unless-stopped
@@ -123,8 +133,17 @@ services:
         GIT_SHA: "${GIT_SHA:-unknown}"
         BUILD_TIME: "${BUILD_TIME:-unknown}"
     container_name: ontosage-orchestrator
+    # Loopback only (B2): the orchestrator's /v1 trusts the forwarded-user header on the
+    # strength of this binding (see resolve_forwarded_user). Do not drop the 127.0.0.1.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    # Logs (B5): json-file with a size bound so a long trial cannot fill the disk. The
+    # cap is 5 x 50 MB per container, 250 MB in all; `docker compose logs` still reads it.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     env_file:
       - .env
     volumes:
@@ -134,10 +153,11 @@ services:
       - ./input:/app/input # rw: GUI-created data sources persist to input/datasources.custom.yaml
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/floor-plans:/app/floor_plans # Writable — pipeline writes manifests + PNGs here
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/artifacts:/app/volumes/artifacts # rw: datasource toggle-state + ttl-upload cache
+      - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/backups:/app/volumes/backups # rw, ORCHESTRATOR ONLY: encrypted automatic backups (AUTO_BACKUP_DIR); gitignored via volumes/
       - ./outputs:/app/outputs # Mount shared outputs (data, plots, query results)
       - ./orchestrator/agents/.env:/app/agents/.env:ro # Mount OpenAI credentials
-      - ./data:/app/data:ro # Mount sensor map and other data files
-      - ./scripts:/app/scripts:ro # V5-T32: graders/validators run in-container
+      - ./data:/app/data:ro
+      - ./scripts:/app/scripts:ro # V5-T32: run graders/validators in-container # Mount sensor map and other data files
       - ./config:/app/config:ro # Mount alert thresholds and other config files
       - ./ontology:/app/ontology:ro # Building-independent ontologies (HBCO lay-term concepts) — ttl_uploader scans this path
       # NOTE: the embedding model is BAKED INTO THE IMAGE at HF_HOME=/app/.hf_cache
@@ -194,9 +214,6 @@ services:
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434} # native host Ollama (default port)
       - OLLAMA_MODEL=${OLLAMA_MODEL:-gpt-oss:20b}
       - OLLAMA_NUM_PARALLEL=1
-      # Context window — env-tunable. 32k comfortably holds RAG prompts. gpt-oss:20b supports
-      # up to 128k (OLLAMA_NUM_CTX=131072) if the GPU has KV-cache headroom; larger ctx costs
-      # VRAM and can spill to CPU on a 16 GB card, so raise only if you see truncation.
       - OLLAMA_NUM_CTX=${OLLAMA_NUM_CTX:-32768}
       - OLLAMA_KEEP_ALIVE=${OLLAMA_KEEP_ALIVE:-24h}
       - OLLAMA_GPU_LAYERS=-1
@@ -252,10 +269,7 @@ services:
       # ── Phase improvements: new settings ────────────────────────────────
       - CORS_ORIGINS=${CORS_ORIGINS:-*}
       - EXPORTS_DIR=/app/outputs/exports
-      # Per-building sensor-map cache in the ACTIVE building's writable input/ (auto-rebuilt
-      # from the live graph on boot when missing / building-mismatched). NOT the shared ro
-      # data/ file — that leaked one building's catalogue into another.
-      - SENSOR_MAP_PATH=/app/input/.sensor_map.cache.json
+      - SENSOR_MAP_PATH=/app/input/.sensor_map.cache.json # per-building cache, auto-regenerated from the live graph on boot
       - OUTPUT_DATA_DIR=/app/outputs/data
       - QUERY_RESULTS_DIR=/app/outputs/query_results
       - RATE_LIMIT_REQUESTS=${RATE_LIMIT_REQUESTS:-60}
@@ -380,7 +394,7 @@ services:
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/redis:/data
     command: >
       redis-server --appendonly yes --appendfsync everysec --save 900 1 --save
-      300 10 --save 60 10000 --maxmemory 2gb --maxmemory-policy allkeys-lru --hz
+      300 10 --save 60 10000 --maxmemory 4gb --maxmemory-policy volatile-ttl --hz
       20
     networks:
       - ontobot-agentic
@@ -1188,7 +1202,7 @@ services:
 # - Whisper accuracy low: Increase WHISPER_MODEL (e.g., base, small-int8, medium) & WHISPER_BEAM>1
 # - Whisper latency high: Use smaller quantized model (tiny-int8) and keep beam=1
 # - Whisper language auto-detect issues: Set WHISPER_LANG explicitly (e.g., en, fr)
-# - Persistent cache cleared: Remove ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/whisper to force re-download of model
+# - Persistent cache cleared: Remove ./volumes/whisper to force re-download of model
 # - Fuseki dataset not created: Use scripts/load-fuseki.ps1 or create manually via UI
 # - MySQL connection refused: Check if mysqlserver container exists: docker ps -a
 # - Out of memory: DeepSeek-R1:32b needs 20GB VRAM + 16GB RAM, reduce GPU layers if needed

@@ -68,6 +68,7 @@ def test_priority_derivation(svc, text, category, expected):
         ("what is the status of REP-A1B2C3", "status"),
         ("check report REP-ABC123", "status"),
         ("any update on REP-123ABC", "status"),
+        ("What is the next step when a leaking item is reported?", "create"),
         ("show my reports", "list"),
         ("list all my reports", "list"),
     ],

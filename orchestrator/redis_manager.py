@@ -20,6 +20,35 @@ from shared.utils import generate_conversation_id, get_logger
 logger = get_logger(__name__)
 
 
+#: Parts of a turn that a later turn reads, kept whatever their size: "now plot that", and "how do
+#: you know?" (services/answer_provenance).
+_READ_BY_A_LATER_TURN = ("analytics_result", "forecast_result", "evidence_record")
+
+
+def leave_out_large_parts(state_dict: Dict[str, Any], max_bytes: int) -> List[str]:
+    """Take the parts of a finished turn over ``max_bytes`` out of its stored copy, and name them."""
+    if max_bytes <= 0:
+        return []
+
+    def large(value: Any) -> bool:
+        return (
+            isinstance(value, (dict, list, str)) and len(json.dumps(value, default=str)) > max_bytes
+        )
+
+    left_out = []
+    if large(state_dict.get("query_results")):
+        state_dict["query_results"] = {}
+        left_out.append("query_results")
+    parts = state_dict.get("intermediate_results")
+    if isinstance(parts, dict):
+        for name in [k for k, v in parts.items() if k not in _READ_BY_A_LATER_TURN and large(v)]:
+            # The stored copy only: the turn's own results are the same object.
+            parts = {k: v for k, v in parts.items() if k != name}
+            left_out.append(name)
+        state_dict["intermediate_results"] = parts
+    return left_out
+
+
 class RedisManager:
     """Manages conversation state in Redis"""
 
@@ -79,7 +108,13 @@ class RedisManager:
             )
             logger.info(f"   ├─ Intermediate results keys: {ir_keys}")
 
+            most = int(settings.CONVERSATION_PART_MAX_KB) * 1024
             serialized = json.dumps(state_dict, default=str)
+            if 0 < most < len(serialized):
+                left_out = leave_out_large_parts(state_dict, most)
+                if left_out:
+                    serialized = json.dumps(state_dict, default=str)
+                    logger.info(f"   ├─ Not stored, over {most // 1024} KB: {left_out}")
             if self.conversation_ttl > 0:
                 logger.info(f"   └─ TTL: {self.conversation_ttl}s")
                 await self.client.setex(key, self.conversation_ttl, serialized)

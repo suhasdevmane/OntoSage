@@ -9,6 +9,7 @@ Deliberately does NOT reuse ontosage:SourceType, which already means something
 different in the schema (which LANE answered a question). Two new classes instead:
 ontosage:PrecedenceTier (ranked) and ontosage:SourceKind (linked to its tier).
 """
+import functools
 import subprocess
 import sys
 from pathlib import Path
@@ -22,13 +23,16 @@ REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "generate_precedence_ttl.py"
 
 
+@functools.lru_cache(maxsize=1)
 def _generate() -> str:
+    """The script's output, run once: it imports the whole package, which takes 25 s on a hot
+    laptop, and five runs of it against a 30 s limit failed with nothing wrong."""
     result = subprocess.run(
         [sys.executable, str(SCRIPT), "--print"],
         cwd=REPO,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=180,
     )
     assert result.returncode == 0, result.stderr
     return result.stdout

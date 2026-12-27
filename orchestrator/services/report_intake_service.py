@@ -619,7 +619,6 @@ class ReportIntakeService:
                 "status of",
                 "check report",
                 "check my report",
-                "is rep",
                 "what happened to my report",
                 "any update on",
             )
@@ -753,6 +752,8 @@ class ReportIntakeService:
         ]
         if d.get("assignee"):
             lines.append(f"- **Assigned to:** {d['assignee']}")
+        elif str(d.get("status") or "").upper() == "OPEN":
+            lines.append("- **Assigned to:** nobody yet; the building team has it")
         if d.get("admin_notes"):
             lines.append(f"- **Admin note:** {d['admin_notes']}")
         if d.get("resolved_at"):

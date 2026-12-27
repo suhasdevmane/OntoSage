@@ -114,6 +114,15 @@ def _bare_building(
 
     monkeypatch.setattr(cap, "_search_documents", _fake_docs)
 
+    # 6. The model — out of reach, as it is offline. Until 25 December 2026 it was not: on
+    # Windows these tests were answered by the live model (CAVEAT-1785).
+    from orchestrator.llm_manager import llm_manager
+
+    async def _no_model(*_args, **_kwargs):
+        raise ConnectionError("no model in a unit test")
+
+    monkeypatch.setattr(llm_manager, "generate", _no_model)
+
 
 # ── One source populated at a time — each must answer with kb=None ───────────
 

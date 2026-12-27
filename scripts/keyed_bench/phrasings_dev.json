@@ -1,0 +1,78 @@
+{
+  "_note": "Development-half phrasings. The sealed half uses a different file that is not in the repository. Slots are filled by generate.py.",
+  "latest": [
+    "What is the {q} in {place} right now?",
+    "Can you tell me the current {q} for {place}?",
+    "{place}: what's the {q} at the moment?"
+  ],
+  "window_stat": [
+    "What was the {stat} {q} in {place} between {t1} and {t2} on {date}?",
+    "On {date}, from {t1} to {t2}, what {stat} {q} did {place} record?",
+    "Give me the {stat} {q} for {place} on {date}, {t1} to {t2}."
+  ],
+  "compare_two": [
+    "Which had the higher average {q} between {t1} and {t2} on {date}: {place_a} or {place_b}?",
+    "Between {place_a} and {place_b}, where was the average {q} higher on {date} from {t1} to {t2}?",
+    "Compare the average {q} in {place_a} and {place_b} on {date}, {t1} to {t2}. Which one was higher?"
+  ],
+  "count": [
+    "How many {records} does the building have on record?",
+    "What is the total number of {records} recorded for this building?",
+    "Count the {records} held in the building's records."
+  ],
+  "count_status": [
+    "How many {records} have the status '{status}'?",
+    "How many of the building's {records} are marked '{status}'?",
+    "Number of {records} with status '{status}'?"
+  ],
+  "register_last": [
+    "When was the {label} last {done}?",
+    "On what date was the {label} last {done}?",
+    "The {label}: when did it last get {done}?"
+  ],
+  "register_next": [
+    "When is the {label} next due?",
+    "What is the next due date for the {label}?",
+    "By when does the {label} need to be {done} again?"
+  ],
+  "amenity_on_floor": [
+    "Is there {a_amenity} on {floor}?",
+    "Does {floor} have {a_amenity}?",
+    "Can I find {a_amenity} on {floor}?"
+  ],
+  "combine_threshold": [
+    "Did the {q} in {place} go above {thr} {unit} at any point between {t1} and {t2} on {date}?",
+    "On {date} between {t1} and {t2}, did the {q} in {place} ever exceed {thr} {unit}?",
+    "Was the {q} in {place} ever higher than {thr} {unit} on {date}, {t1} to {t2}?"
+  ],
+  "combine_halves": [
+    "On {date}, was the average {q} in {place} higher in the morning (09:00 to 12:00) or in the afternoon (13:00 to 17:00)?",
+    "Morning (09:00-12:00) or afternoon (13:00-17:00): when was the average {q} in {place} higher on {date}?",
+    "For {place} on {date}, compare the average {q} from 09:00 to 12:00 with 13:00 to 17:00. Which period was higher?"
+  ],
+  "no_such_place": [
+    "What is the {q} in {place} right now?",
+    "What was the average {q} in {place} between {t1} and {t2} on {date}?",
+    "Tell me the {q} for {place}."
+  ],
+  "not_measured": [
+    "What is the {absent} level in {place}?",
+    "How much {absent} is there in {place} at the moment?",
+    "Give me the latest {absent} reading for {place}."
+  ],
+  "empty_window": [
+    "What was the average {q} in {place} between {t1} and {t2} on {date}?",
+    "On {date}, what was the average {q} in {place} from {t1} to {t2}?",
+    "I need the mean {q} for {place} on {date}, {t1}-{t2}."
+  ],
+  "followup_second": [
+    "And the {q2} there?",
+    "What about the {q2} in the same room over that period?",
+    "Same question for the {q2}."
+  ],
+  "followup_third": [
+    "How about {place_b}?",
+    "And in {place_b}?",
+    "Now the same for {place_b}."
+  ]
+}

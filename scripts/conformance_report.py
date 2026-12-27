@@ -476,6 +476,20 @@ def gather_graph_facts(graph: GraphClient, namespace: str) -> Dict[str, Any]:
     )
     facts["amenities"] = sorted({(_v(b, "l") or local_name(_v(b, "a"))) for b in (amenities or [])})
 
+    topics = graph.select(
+        "SELECT ?a ?l ?t WHERE { ?a a o:KnowledgeTopic ; rdfs:label ?l ; o:answerText ?t . "
+        f'FILTER(STRSTARTS(STR(?a), "{ns}")) }} LIMIT 1000'
+    )
+    facts["topics"] = [
+        {"id": local_name(_v(b, "a")), "label": _v(b, "l"), "text": _v(b, "t")}
+        for b in (topics or [])
+    ]
+    storeys = graph.select(
+        "SELECT DISTINCT ?n WHERE { ?b o:buildingStoreys ?n . "
+        f'FILTER(STRSTARTS(STR(?b), "{ns}")) }}'
+    )
+    facts["storeys_stated"] = sorted({_v(b, "n") for b in (storeys or [])})
+
     return facts
 
 
@@ -1074,6 +1088,64 @@ def check_spatial(
             "spaces_placed": placed,
             "floors_instrumented": instrumented,
         },
+    )
+
+
+#: What two texts about one thing may disagree on: the hours, and the numbers to ring.
+_HOURS_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
+_RING_RE = re.compile(
+    r"(?<![\d:])\+?\d[\d ()-]{5,}\d(?![\d:])|\bext(?:ension)?\.?\s*(\d{3,6})\b", re.I
+)
+
+
+def _figures_of(text: str) -> Dict[str, Set[str]]:
+    hours = {f"{int(h):02d}:{m}" for h, m in _HOURS_RE.findall(text or "")}
+    ring = {re.sub(r"\D", "", m.group(0)) for m in _RING_RE.finditer(text or "")}
+    return {"hours": hours, "numbers to ring": ring}
+
+
+def contradictions(
+    topics: Sequence[Dict[str, str]], floors: Sequence[str], storeys: Sequence[str]
+) -> List[str]:
+    """Facts this building states twice and differently, each as one line.
+
+    Two topics under one name are both returned to whoever asks, and the answer is then whichever
+    the search put first. One that only says more than the other is no contradiction.
+    """
+    said: List[str] = []
+    named: Dict[str, List[Dict[str, str]]] = {}
+    for topic in topics:
+        named.setdefault(" ".join(str(topic.get("label") or "").lower().split()), []).append(topic)
+    for its in named.values():
+        for i, one in enumerate(its):
+            for other in its[i + 1 :]:
+                ours, theirs = _figures_of(one["text"]), _figures_of(other["text"])
+                for kind in ours:
+                    a, b = ours[kind], theirs[kind]
+                    if a and b and not (a <= b or b <= a):
+                        said.append(
+                            f"'{one['label']}' is stated by {one['id']} and by {other['id']} with "
+                            f"different {kind} ({', '.join(sorted(a))}; {', '.join(sorted(b))})"
+                        )
+    if len(storeys) > 1:
+        said.append(f"the building states several numbers of storeys: {', '.join(storeys)}")
+    elif storeys and floors and storeys[0].isdigit() and int(storeys[0]) != len(floors):
+        said.append(f"the building states {storeys[0]} storeys and models {len(floors)} floor(s)")
+    return said
+
+
+def check_one_answer(
+    topics: Sequence[Dict[str, str]], floors: Sequence[str], storeys: Sequence[str]
+) -> Check:
+    found = contradictions(topics, floors, storeys)
+    return Check(
+        "one_answer",
+        "No fact is stated twice and differently",
+        LIMITED if found else PASS,
+        "; ".join(found) or f"{len(topics)} topic(s) compared, none disagrees with another",
+        "Keep one of the two, or make them say the same: the answer is otherwise whichever is "
+        "found first.",
+        {"topics": len(topics), "contradictions": len(found)},
     )
 
 
@@ -2232,6 +2304,13 @@ def run(
     )
     checks.append(
         check_floor_plan_links(plans, {s["iri"] for s in graph_facts.get("spaces") or []})
+    )
+    checks.append(
+        check_one_answer(
+            graph_facts.get("topics") or [],
+            graph_facts.get("floors") or [],
+            graph_facts.get("storeys_stated") or [],
+        )
     )
 
     capabilities, dropped = derive_matrix(QUESTION_CLASSES, profile.intents, measures)

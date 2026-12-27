@@ -1,159 +1,178 @@
 #!/usr/bin/env python3
-"""
-generate_spatial_topology.py — building-agnostic spatial-topology backfill.
+"""Link each sensor to its space, and each space to its floor, from what a building states.
 
-Some ontologies (incl. the synthetic bldg2) carry sensors + spaces + floors but never
-wire them together, so floor-scoped queries ("compare temperature between floor 0 and
-floor 1") resolve ZERO sensors and the compare/trend pipeline deflects. This script
-reconstructs the missing chain the floor-scoped resolver needs:
+Some ontologies carry sensors, spaces and floors without joining them, so a question about a
+floor ("compare the temperature on floor 0 and floor 1") finds no sensor. This writes the two
+statements the floor-scoped resolver needs:
 
-    ?sensor brick:hasLocation ?zone .  ?zone brick:isPartOf ?floor .  ?floor a brick:Floor
+    ?sensor brick:hasLocation ?space .   ?space brick:isPartOf ?floor .
 
-Building-agnostic derivation (no building literals):
-  1. Read floors (brick:Floor) and spaces (brick:HVAC_Zone / Zone / Room / Space) from the
-     ACTIVE graph.
-  2. For every sensor that has a time-series id, if any dot-segment of its local name equals
-     a space's local name, that space is the sensor's location (spaces are commonly encoded
-     in the point name, e.g. `bldg2.ZONE.AHU01.RM001A.Zone_Air_Temp` -> RM001A). Sensors with
-     no space token (building/AHU-wide points) are left unlocated — they are genuinely not
-     floor-scoped.
-  3. Spaces that are referenced but not yet linked to a floor are distributed evenly across
-     the existing floors (sorted, block) so each floor gets a share — deterministic, so a
-     re-run is idempotent.
-  4. Emit `?sensor brick:hasLocation ?space` + `?space brick:isPartOf ?floor`, upload to
-     GraphDB, and persist to `input/<id>_spatial_topology.ttl` (auto-loaded next boot).
+It reads the building's own Turtle files, so no running stack is needed and nothing about a
+building is written here:
 
-Usage (host):  python scripts/generate_spatial_topology.py [--dry-run]
+  1. Floors (``brick:Floor``) and spaces (zone, room, space) come from the files.
+  2. A sensor belongs to the space whose name is one segment of the sensor's own name
+     (``bldg2.ZONE.AHU01.RM001A.Zone_Air_Temp`` belongs to ``RM001A``). A sensor whose name
+     holds no space is left alone: a building-wide point is on no floor.
+  3. A space's floor is the one the building STATES, for the space itself or for a room or
+     zone joined to it. Until 25 December 2026 the spaces were spread evenly over the floors
+     instead, which put 66 of one building's 126 zones, and 4 of another's 50, on a floor the
+     building's own rooms contradict (BUG-1793).
+  4. A space with no stated floor is reported and left out. ``--spread`` places those, and only
+     those, evenly over the floors: a placeholder for a made-up building, never for a real one.
+
+Usage:
+    python scripts/generate_spatial_topology.py --folder bldg3 [--dry-run] [--spread]
 """
 from __future__ import annotations
 
 import argparse
-import json
 import math
-import os
 import re
-import urllib.parse
-import urllib.request
 from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-GRAPHDB = os.environ.get("GRAPHDB_HTTP", "http://127.0.0.1:7200")
-REPO = os.environ.get("GRAPHDB_REPOSITORY", "bldg")  # single shared repo (namespace-scoped)
-# No building-specific defaults: the namespace + id come from the active building's env.
-# Missing BUILDING_NAMESPACE fails loudly (see main) rather than silently defaulting to one.
-NS = os.environ.get("BUILDING_NAMESPACE", "")
-BID = os.environ.get("BUILDING_ID", "")
-BRICK = "https://brickschema.org/schema/Brick#"
-REF = "https://brickschema.org/schema/Brick/ref#"
+import yaml
+from rdflib import RDF, Graph, Namespace
+from rdflib.term import Node
 
-
-def _sparql(query: str) -> list:
-    url = f"{GRAPHDB}/repositories/{REPO}?" + urllib.parse.urlencode({"query": query})
-    req = urllib.request.Request(url, headers={"Accept": "application/sparql-results+json"})
-    data = json.loads(urllib.request.urlopen(req, timeout=60).read())
-    return data.get("results", {}).get("bindings", [])
+BRICK = Namespace("https://brickschema.org/schema/Brick#")
+REF = Namespace("https://brickschema.org/schema/Brick/ref#")
+SPACE_CLASSES = (BRICK.HVAC_Zone, BRICK.Zone, BRICK.Room, BRICK.Space)
+SUFFIX = "_spatial_topology.ttl"
 
 
-def _local(uri: str) -> str:
-    return uri.split("#")[-1].split("/")[-1]
+def local(node: Node) -> str:
+    """The last part of an identifier."""
+    return re.split(r"[#/]", str(node))[-1]
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true")
-    args = ap.parse_args()
+def load(folder: Path) -> Graph:
+    """The building's own files, without the shared schemas or a previous run of this script."""
+    graph = Graph()
+    for path in sorted(folder.glob("*.ttl")):
+        if path.name.lower().startswith("brick") or path.name.endswith(SUFFIX):
+            continue
+        graph.parse(path)
+    return graph
 
-    if not NS:
-        raise SystemExit(
-            "[spatial] set BUILDING_NAMESPACE to the active building's ontology namespace "
-            "(e.g. export BUILDING_NAMESPACE=$(grep ontology_namespace input/building.yaml ...)) "
-            "— there is no building-specific default."
-        )
 
-    floors = sorted(
-        _local(b["f"]["value"])
-        for b in _sparql(
-            f"PREFIX brick:<{BRICK}> SELECT ?f WHERE {{ ?f a brick:Floor . "
-            f'FILTER(STRSTARTS(STR(?f),"{NS}")) }}'
-        )
-    )
-    if not floors:
-        raise SystemExit("[spatial] no brick:Floor in the active graph — nothing to link")
+def _is_sensor(graph: Graph, node: Node) -> bool:
+    """Brick ends the name of every sensor class in ``Sensor``; a setpoint or command does not."""
+    return any(local(cls).endswith("Sensor") for cls in graph.objects(node, RDF.type))
 
+
+def _joined(graph: Graph, node: Node) -> Tuple[Set[Node], Set[Node]]:
+    """What ``node`` is part of, and what is part of it, whichever way round it was written."""
+    above = set(graph.objects(node, BRICK.isPartOf)) | set(graph.subjects(BRICK.hasPart, node))
+    below = set(graph.objects(node, BRICK.hasPart)) | set(graph.subjects(BRICK.isPartOf, node))
+    return above, below
+
+
+def stated_floor(graph: Graph, space: Node, floors: Set[Node]) -> Optional[Node]:
+    """The one floor the building states for a space, its own first, then its rooms' or zones'."""
+    above, below = _joined(graph, space)
+    own = above & floors
+    if not own:
+        for other in (above | below) - floors:
+            own |= _joined(graph, other)[0] & floors
+    return next(iter(own)) if len(own) == 1 else None
+
+
+def topology(graph: Graph, namespace: str) -> Tuple[Dict[str, str], Dict[str, str], List[str]]:
+    """``(sensor -> space, space -> floor, spaces with no stated floor)`` by local name."""
+    floors = {f for f in graph.subjects(RDF.type, BRICK.Floor) if str(f).startswith(namespace)}
     spaces = {
-        _local(b["z"]["value"])
-        for b in _sparql(
-            f"PREFIX brick:<{BRICK}> SELECT DISTINCT ?z WHERE {{ VALUES ?zt "
-            f"{{ brick:HVAC_Zone brick:Zone brick:Room brick:Space }} ?z a ?zt . "
-            f'FILTER(STRSTARTS(STR(?z),"{NS}")) }}'
-        )
+        local(s): s
+        for cls in SPACE_CLASSES
+        for s in graph.subjects(RDF.type, cls)
+        if str(s).startswith(namespace)
     }
+    located: Dict[str, str] = {}
+    for sensor in set(graph.subjects(REF.hasExternalReference, None)):
+        if not str(sensor).startswith(namespace) or not _is_sensor(graph, sensor):
+            continue
+        if (sensor, BRICK.hasLocation, None) in graph:
+            continue  # it states its own place
+        name = local(sensor)
+        inside = next((seg for seg in re.split(r"[.\-/]", name) if seg in spaces), None)
+        if inside and name not in spaces:
+            located[name] = inside
+    on_floor: Dict[str, str] = {}
+    unstated: List[str] = []
+    for name in sorted(set(located.values())):
+        floor = stated_floor(graph, spaces[name], floors)
+        if floor is None:
+            unstated.append(name)
+        else:
+            on_floor[name] = local(floor)
+    return located, on_floor, unstated
 
-    sensors = _sparql(
-        f"PREFIX brick:<{BRICK}> PREFIX ref:<{REF}> SELECT DISTINCT ?s WHERE {{ "
-        f"?s a ?t . ?t rdfs:subClassOf* brick:Sensor . "
-        f"?s ref:hasExternalReference/ref:hasTimeseriesId ?u . "
-        f'FILTER(STRSTARTS(STR(?s),"{NS}")) }}'
-    )
 
-    # sensor local -> its space local (a dot-segment that is a known space)
-    sensor_space: dict = {}
-    for b in sensors:
-        loc = _local(b["s"]["value"])
-        for seg in re.split(r"[.\-/]", loc):
-            if seg in spaces:
-                sensor_space[loc] = seg
-                break
+def spread(names: List[str], floors: List[str]) -> Dict[str, str]:
+    """The named spaces, evenly over the floors, in order. A placeholder, and only on request."""
+    per = max(1, math.ceil(len(names) / len(floors)))
+    return {name: floors[min(i // per, len(floors) - 1)] for i, name in enumerate(names)}
 
-    used_spaces = sorted(set(sensor_space.values()))
-    if not used_spaces:
-        raise SystemExit("[spatial] no sensor encodes a known space token — cannot backfill")
 
-    # distribute the referenced spaces evenly across floors (block, deterministic)
-    per = math.ceil(len(used_spaces) / len(floors))
-    space_floor = {sp: floors[min(i // per, len(floors) - 1)] for i, sp in enumerate(used_spaces)}
-
+def turtle(
+    building: str,
+    namespace: str,
+    located: Dict[str, str],
+    on_floor: Dict[str, str],
+    placed: Iterable[str] = (),
+) -> str:
+    """The file to write."""
+    placed = set(placed)
     lines = [
-        f"# {BID} spatial topology — GENERATED by scripts/generate_spatial_topology.py.",
-        "# Backfills sensor->space->floor so floor-scoped compare/trend resolve sensors.",
-        "# Deterministic even distribution of referenced spaces across floors; re-runnable.",
-        f"@prefix bldg: <{NS}> .",
+        f"# {building} spatial topology. GENERATED by scripts/generate_spatial_topology.py.",
+        "# Joins sensor -> space -> floor, so a question about a floor finds its sensors.",
+        "# Each floor is the one the building's own files state for the space or its room.",
+        f"@prefix bldg: <{namespace}> .",
         f"@prefix brick: <{BRICK}> .",
         "",
     ]
-    for sp, fl in space_floor.items():
-        lines.append(f"bldg:{sp} brick:isPartOf bldg:{fl} .")
+    for name, floor in sorted(on_floor.items()):
+        note = "  # placed evenly, not stated" if name in placed else ""
+        lines.append(f"bldg:{name} brick:isPartOf bldg:{floor} .{note}")
     lines.append("")
-    for sensor, sp in sorted(sensor_space.items()):
-        lines.append(f"bldg:{sensor} brick:hasLocation bldg:{sp} .")
-    ttl = "\n".join(lines) + "\n"
+    lines += [f"bldg:{s} brick:hasLocation bldg:{space} ." for s, space in sorted(located.items())]
+    return "\n".join(lines) + "\n"
 
-    print(
-        f"[spatial] floors={floors} spaces_referenced={len(used_spaces)} "
-        f"sensors_located={len(sensor_space)}"
-    )
-    dist = {fl: sum(1 for v in space_floor.values() if v == fl) for fl in floors}
-    print(f"[spatial] spaces per floor = {dist}")
+
+def main() -> int:
+    """Write (or, with ``--dry-run``, describe) one building's spatial topology."""
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--folder", default="input", help="the building's folder (default: input)")
+    ap.add_argument("--dry-run", action="store_true", help="describe, write nothing")
+    ap.add_argument("--spread", action="store_true", help="place spaces with no stated floor")
+    args = ap.parse_args()
+
+    folder = Path(args.folder)
+    config = yaml.safe_load((folder / "building.yaml").read_text(encoding="utf-8"))
+    building, namespace = config["building_id"], config["ontology_namespace"]
+    graph = load(folder)
+    located, on_floor, unstated = topology(graph, namespace)
+    if not located:
+        raise SystemExit("[spatial] no sensor's name holds a known space; nothing to join")
+    print(f"[spatial] sensors joined={len(located)} spaces with a stated floor={len(on_floor)}")
+    if unstated:
+        print(f"[spatial] no floor stated for {len(unstated)}: {', '.join(unstated[:10])}")
+    if args.spread and unstated:
+        floors = sorted(
+            local(f) for f in graph.subjects(RDF.type, BRICK.Floor) if str(f).startswith(namespace)
+        )
+        on_floor.update(spread(unstated, floors))
     if args.dry_run:
-        print("---- DRY RUN (first 8 lines) ----\n" + "\n".join(lines[6:14]))
         return 0
-
-    # Filename base = BUILDING_ID, else derive from the namespace's last token (agnostic).
-    bid = BID or NS.rstrip("#/").rsplit("/", 1)[-1].rsplit("#", 1)[-1] or "building"
-    out = Path("input") / f"{bid}_spatial_topology.ttl"
-    out.write_text(ttl, encoding="utf-8", newline="\n")
-    print(f"[spatial] wrote {out}")
-
-    # NO direct upload. The file is already in input/, where ttl_uploader discovers it on
-    # the next boot and PUTs it into its own named graph.
-    #
-    # This used to POST the TTL to /statements with no ?context=, which is what CAVEAT-039
-    # is: a context-less POST APPENDS, and Brick models timeseries linkage with blank nodes
-    # (`?sensor ref:hasExternalReference [ ... ]`), so every re-run minted fresh bnode IDs
-    # and stacked another copy in the default graph. The uploader was fixed in b4c7381 to
-    # use a scoped PUT; this script was the surviving way back in. Removing the call rather
-    # than re-scoping it removes the vector instead of relocating it -- the upload was
-    # redundant with the boot path anyway.
-    print("[spatial] restart the stack (or reload the TTL from the admin portal) to ingest it")
+    out = folder / f"{building}{SUFFIX}"
+    placed = unstated if args.spread else ()
+    out.write_text(
+        turtle(building, namespace, located, on_floor, placed), encoding="utf-8", newline="\n"
+    )
+    # Not uploaded from here: the file is loaded into its own named graph at the next start.
+    # An upload without a graph name appended a second copy every time (CAVEAT-039).
+    print(f"[spatial] wrote {out}; restart the stack to load it")
     return 0
 
 

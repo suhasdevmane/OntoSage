@@ -14,9 +14,12 @@ process-wide adapter_registry (ref:storedAt key → adapter).
 
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from orchestrator.services import quiet_time
 from orchestrator.services.deliberation.candidates import Candidate
 from orchestrator.services.requested_interval import STAMP, store_now
 from shared.utils import get_logger
@@ -36,6 +39,8 @@ async def fetch_series(
     start: Optional[str] = None,
     end: Optional[str] = None,
     now: Optional[datetime] = None,
+    uuids_per_query: int = 0,
+    rest: float = 0.0,
 ) -> Dict[str, Series]:
     """{uuid: series} for every requested modality of every candidate.
 
@@ -50,6 +55,12 @@ async def fetch_series(
     Falling back to a duration is kept for the phrases that genuinely are durations, on the
     STORES' clock (UTC — see requested_interval). From 2026-09-12 to 2026-09-15 this read
     the building's local clock on a false premise and started every window an hour late.
+
+    ``uuids_per_query`` and ``rest`` are for work nobody is waiting for: that many series are
+    read at a time, and after each read the event loop is left alone for ``rest`` times as long
+    as the read took. The hourly anomaly sweep read three million rows in one go and kept the
+    loop busy for three minutes, in which every question took two to three times as long
+    (BUG-1819).
     """
     if adapter_getter is None:  # pragma: no cover - live wiring
         from orchestrator.services.adapters.registry import adapter_registry
@@ -79,23 +90,32 @@ async def fetch_series(
         if builder is None:
             logger.warning(f"[fetch] adapter for '{table}' has no timeseries builder — skipped")
             continue
-        sql = builder(sorted(set(uuids)), "datetime", start, end, limit=per_uuid_limit)
-        if not sql:
-            continue
-        result = await adapter.execute_query(sql)
-        if not getattr(result, "success", False):
-            logger.warning(f"[fetch] query failed for '{table}': {getattr(result, 'error', '?')}")
-            continue
-        for row in result.data or []:
-            uuid_ = str(row.get("uuid", ""))
-            value = row.get("value")
-            ts = str(row.get("timestamp", ""))
-            if not uuid_ or value is None:
+        wanted = sorted(set(uuids))
+        step = uuids_per_query if uuids_per_query > 0 else len(wanted)
+        for at in range(0, len(wanted), step):
+            began = time.monotonic()
+            sql = builder(wanted[at : at + step], "datetime", start, end, limit=per_uuid_limit)
+            if not sql:
                 continue
-            try:
-                out.setdefault(uuid_, []).append((ts, float(value)))
-            except (TypeError, ValueError):
+            result = await adapter.execute_query(sql)
+            if not getattr(result, "success", False):
+                logger.warning(
+                    f"[fetch] query failed for '{table}': {getattr(result, 'error', '?')}"
+                )
                 continue
+            for row in result.data or []:
+                uuid_ = str(row.get("uuid", ""))
+                value = row.get("value")
+                ts = str(row.get("timestamp", ""))
+                if not uuid_ or value is None:
+                    continue
+                try:
+                    out.setdefault(uuid_, []).append((ts, float(value)))
+                except (TypeError, ValueError):
+                    continue
+            if rest > 0:
+                await asyncio.sleep(rest * (time.monotonic() - began))
+                await quiet_time.wait()
     # newest-last ordering per series (queries return DESC)
     for series in out.values():
         series.sort(key=lambda p: p[0])

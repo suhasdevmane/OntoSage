@@ -221,6 +221,45 @@ export default function OnboardingTab({ api, headers, onNavigate }) {
         </div>
       </Step>
 
+      {status?.read_back?.rooms !== undefined && (
+        <>
+          <h5 className="mt-4">What was read in this building&apos;s files</h5>
+          <p className="small">
+            <strong>{status.read_back.building || 'No building found'}</strong>
+            {': '}{status.read_back.floors} floors, {status.read_back.rooms} rooms
+            {' '}({status.read_back.rooms_with_a_reading} with a reading),
+            {' '}{status.read_back.equipment} pieces of equipment,
+            {' '}{status.read_back.sensors_with_readings} sensors with stored readings
+            and {status.read_back.sensors_without} without.
+          </p>
+          {(status.read_back.to_put_right || []).length === 0 ? (
+            <p className="small text-muted">Nothing to put right.</p>
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-sm table-bordered">
+                <thead className="table-light">
+                  <tr><th>Effect</th><th>What was found</th><th>What to do</th></tr>
+                </thead>
+                <tbody>
+                  {status.read_back.to_put_right.map(f => (
+                    <tr key={f.what}>
+                      <td className="small">
+                        {{ stops: 'Nothing can be answered', misleads: 'Answers may be wrong', narrows: 'Fewer questions can be answered' }[f.weight]}
+                      </td>
+                      <td className="small">
+                        {f.what}
+                        {f.for_example && <span className="text-muted"> (such as {f.for_example.join(', ')})</span>}
+                      </td>
+                      <td className="small">{f.do}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+
       {(status?.capabilities || []).length > 0 && (
         <>
           <h5 className="mt-4">What this building can answer</h5>

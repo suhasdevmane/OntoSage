@@ -180,12 +180,12 @@ def test_here_without_a_condition_is_still_the_site(query):
     assert detect_space_deixis(query) is None
 
 
-def test_a_presence_verb_still_binds_here_even_where_the_site_was_meant():
-    """Pinned as it stands, not as it should be. "How many people work here?" most likely
-    means the building, but "work ... here" is the presence-verb shape that predates this
-    change, and narrowing it is a separate decision with its own evidence. Recorded so the
-    next reader knows it was looked at rather than missed."""
-    assert detect_space_deixis("How many people work here?") == "here"
+def test_a_presence_verb_binds_here_only_to_the_one_who_asks():
+    """ "How many people work here?" means the building. It was pinned as asking "which room?"
+    until there was evidence for a change; it was asked in use and got that question back
+    (BUG-1969). A first person with the same verb is still in a room."""
+    assert detect_space_deixis("How many people work here?") is None
+    assert detect_space_deixis("Can I work here this afternoon?") == "here"
 
 
 @pytest.mark.parametrize(

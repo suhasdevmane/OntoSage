@@ -1,0 +1,38 @@
+# A small model that shows everything OntoSage reads. Save your own as {ID}.ttl in this folder.
+# (This file ends in .txt so that it is not loaded.)
+
+@prefix bldg:  <{NAMESPACE}> .
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix unit:  <http://qudt.org/vocab/unit/> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+
+# 1. The building, its floors and its rooms. People ask by the label, so write it as they say it.
+bldg:building a brick:Building ; rdfs:label "{NAME}" .
+bldg:floor1 a brick:Floor ; rdfs:label "Floor 1" ; brick:isPartOf bldg:building .
+bldg:room101 a brick:Conference_Room ; rdfs:label "Room 101" ; brick:isPartOf bldg:floor1 ;
+    brick:area [ brick:value 32.5 ; brick:hasUnit unit:M2 ] .
+
+# 2. A sensor in a room: what it measures (its class), where it is, its unit, and its readings.
+bldg:room101_co2 a brick:CO2_Level_Sensor ; rdfs:label "Room 101 CO2" ;
+    brick:isPointOf bldg:room101 ;
+    brick:hasUnit unit:PPM ;
+    ref:hasExternalReference [ a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "the-id-in-your-database" ;
+        ref:storedAt bldg:readings ] .
+
+# 3. Equipment, what it serves, and its own points.
+bldg:ahu1 a brick:AHU ; rdfs:label "Air handling unit 1" ;
+    brick:hasLocation bldg:floor1 ; brick:feeds bldg:room101 .
+bldg:ahu1_supply_temp a brick:Supply_Air_Temperature_Sensor ; rdfs:label "AHU 1 supply air temperature" ;
+    brick:isPointOf bldg:ahu1 ; brick:hasUnit unit:DEG_C ;
+    ref:hasExternalReference [ a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "another-id" ; ref:storedAt bldg:readings ] .
+
+# 4. A meter, and what it meters.
+bldg:main_meter a brick:Building_Electrical_Meter ; rdfs:label "Main electricity meter" ;
+    brick:meters bldg:building .
+bldg:main_meter_kwh a brick:Electrical_Energy_Usage_Sensor ; rdfs:label "Main electricity meter, energy" ;
+    brick:isPointOf bldg:main_meter ; brick:hasUnit unit:KiloW-HR ;
+    ref:hasExternalReference [ a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "a-third-id" ; ref:storedAt bldg:readings ] .

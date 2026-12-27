@@ -1,0 +1,26 @@
+# {NAME}: what OntoSage has to be told that the model does not say.
+
+building_id: {ID}
+building_name: "{NAME}"
+
+# The namespace your Turtle files use for the building's own things. It must be the same, letter
+# for letter, as the one in their @prefix line: the system refuses to start when they differ.
+ontology_namespace: "{NAMESPACE}"
+ontology_prefix: bldg
+
+# Where the building is. "Today", "at nine" and "last night" are read in this timezone.
+timezone: "{TIMEZONE}"
+
+# What readings are in, for sensors that state no unit (brick:hasUnit) of their own. Without a
+# line here a temperature is taken to be in °C. One line for each quantity, in plain words.
+units:{UNITS}
+
+# The stores your sensors name with ref:storedAt. Each is described in database_registry.yaml.
+storage:
+  databases:
+    - readings
+
+# Answers never act on the building unless a driver is set here.
+actuation:
+  driver: none
+  points_writable: []

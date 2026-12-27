@@ -222,6 +222,33 @@ async def test_no_closures_says_so_without_claiming_none_are_planned():
 
 
 @pytest.mark.asyncio
+async def test_a_closure_that_is_over_is_not_planned_and_one_in_force_says_so():
+    """BUG-1958: every closure ever recorded was listed as planned."""
+    day = timedelta(days=1)
+
+    def row(name, begins, ends):
+        return {
+            "c": f"{_NS}{name}", "label": name, "location": f"{_NS}{name}", "reason": "cleaning",
+            "starts": begins.isoformat()[:19], "ends": ends.isoformat()[:19],
+        }  # fmt: skip
+
+    rows = [
+        row("FloorPast", _NOW - 9 * day, _NOW - 8 * day),
+        row("FloorNow", _NOW - day, _NOW + day),
+        row("FloorNext", _NOW + 8 * day, _NOW + 9 * day),
+    ]
+    out = await AssetStateService(_exec(rows), _NS).answer(
+        "Are there any planned closures coming up?", now=_NOW
+    )
+    text = out["formatted_response"]
+    assert "2 closure(s) in force or planned" in text and "FloorPast" not in text
+    assert "in force now" in text.split("FloorNow")[1].split("\n")[0]
+    assert "in force now" not in text.split("FloorNext")[1] and "1 earlier" in text
+    past = await AssetStateService(_exec(rows[:1]), _NS).answer("Any closures planned?", now=_NOW)
+    assert "No closure is in force or planned" in past["formatted_response"]
+
+
+@pytest.mark.asyncio
 async def test_a_query_failure_declines_rather_than_raising():
     async def boom(_q):
         raise RuntimeError("graph down")

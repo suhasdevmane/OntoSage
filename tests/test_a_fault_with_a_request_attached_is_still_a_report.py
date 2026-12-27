@@ -27,6 +27,9 @@ pytestmark = pytest.mark.unit
         "The bin needs emptying",
         "The toilet on floor 2 is leaking. Can someone come and look?",
         "The projector is not working. Please fix it.",
+        "There is a leak in the second floor toilet",  # answered with a list of toilets (BUG-1896)
+        "there's a leak in the kitchen",
+        "The door to Room 7.31 will not close",
     ],
 )
 def test_a_fault_statement_is_filed_even_with_a_request_after_it(message):
@@ -44,6 +47,10 @@ def test_a_fault_statement_is_filed_even_with_a_request_after_it(message):
         "Are any waste points overflowing right now?",
         "The lift is a nice feature. Is it broken today?",  # the lead states no fault
         "Can you fix the cost report?",
+        "Is there a leak on floor 2?",
+        "If there is a leak, who do I call?",
+        "There is a leak detector in the plant room",
+        "Are there leaks recorded this month?",
     ],
 )
 def test_a_question_is_never_filed(message):

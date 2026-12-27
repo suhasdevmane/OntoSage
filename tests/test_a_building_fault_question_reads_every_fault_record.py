@@ -196,7 +196,7 @@ def test_every_standing_fault_is_counted_by_its_own_source():
     assert "AV equipment, Room 0.19 — firmware update" in text
     assert "Bottle-filling station — out of service (supply isolated)" in text
     assert "Lift 1" not in text
-    assert "**Sensors with an instrument fault in the last 24 hours: 2**" in text
+    assert "**Sensors with an instrument fault: 2**" in text
     assert "5 maintenance work orders are open or assigned" in text
     assert out["fault_overview"]["the alarm log"] == 2
 

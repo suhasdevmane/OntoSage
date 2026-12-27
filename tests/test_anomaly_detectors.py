@@ -199,6 +199,20 @@ def test_overnight_zero_occupancy_is_resting_not_stuck():
     assert stuck(series, UID, "occupancy") == []
 
 
+def test_two_people_at_their_desks_all_day_are_not_a_stuck_sensor():
+    """BUG-1903: 247 sensors "stuck", every one a head count of 0 to 2, a flag or a door."""
+    day = [(T0 + timedelta(minutes=10 * i), 0.0 if i < 48 else 2.0) for i in range(48 + 54)]
+    assert stuck(day, UID, "occupancy") == []  # 2 from eight to five, after a night at 0
+    night = [(T0 + timedelta(minutes=10 * i), 1.0 if i < 60 else 0.0) for i in range(60 + 50)]
+    assert stuck(night, UID, "occupancy_status") == []
+
+
+def test_a_door_held_open_for_more_than_a_day_is_still_reported():
+    door = [(T0 + timedelta(minutes=30 * i), 0.0 if i < 40 else 1.0) for i in range(40 + 60)]
+    found = stuck(door, UID, "contact")
+    assert len(found) == 1 and found[0].evidence["stuck_hours"] >= 24
+
+
 def test_identical_peers_do_not_blow_up_drift_scores():
     """Live shakedown: identical synthetic peers made the MAD collapse and a
     hair of difference scored 11,111,111. Scores must stay on a sane scale."""

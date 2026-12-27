@@ -207,6 +207,37 @@ def _no_network_in_unit_tests(request, monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", _guarded)
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_ex)
 
+    # A compose service name ("graphdb", "mysql") resolves only inside the containers. Outside,
+    # each look-up takes about 3 s to fail, and one test made four of them. The error is the
+    # one the resolver gives, given at once.
+    real_getaddrinfo = socket.getaddrinfo
+
+    def _no_service_names(host, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else str(host or "")
+        if name and name not in _LOOPBACK_HOSTS and "." not in name and ":" not in name:
+            raise socket.gaierror(socket.EAI_NONAME, "getaddrinfo failed")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "getaddrinfo", _no_service_names)
+
+    # ON WINDOWS asyncio never calls socket.connect: its default event loop connects through
+    # the operating system's ConnectEx. Every asynchronous client (httpx, the OpenAI SDK) went
+    # past the guard above, and one test file spent 79 s being answered by the live model
+    # (CAVEAT-1785). Elsewhere the event loop connects through socket.connect.
+    from asyncio import proactor_events
+
+    real_sock_connect = proactor_events.BaseProactorEventLoop.sock_connect
+
+    async def _guarded_async(self, sock, address):
+        host = _host_of(address)
+        if host not in _LOOPBACK_HOSTS:
+            raise UnitTestNetworkAccess(
+                f"{request.node.nodeid} is marked `unit` but opened a connection to {host}."
+            )
+        return await real_sock_connect(self, sock, address)
+
+    monkeypatch.setattr(proactor_events.BaseProactorEventLoop, "sock_connect", _guarded_async)
+
 
 def pytest_collection(session):
     """Report any outbound connection made while COLLECTING tests (CAVEAT-408).

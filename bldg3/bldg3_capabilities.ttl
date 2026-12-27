@@ -39,13 +39,6 @@ bldg:Cap_firesafety a ontosage:KnowledgeTopic,
     ontosage:reportTo "Building fire wardens" ;
     ontosage:steps "Stop what you are doing; Leave by the nearest fire exit (do NOT use the lifts); Assemble at the north car park; Wait for the all-clear from a fire warden" .
 
-bldg:Cap_hours a ontosage:InformationTopic,
-        ontosage:KnowledgeTopic ;
-    rdfs:label "Opening hours"@en ;
-    ontosage:answerText "The building is open Monday-Friday 07:00-21:00; at weekends it is open 09:00-17:00 with staff/student card access." ;
-    ontosage:capabilityCategory "INFORMATION" ;
-    ontosage:layTerms "opening hours, when is it open, building hours, access hours, what time does it open, is it open" .
-
 bldg:Cap_iotlab a ontosage:Amenity,
         ontosage:Facility ;
     rdfs:label "IoT Systems Lab"@en ;

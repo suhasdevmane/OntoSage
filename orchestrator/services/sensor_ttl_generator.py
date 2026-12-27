@@ -38,10 +38,7 @@ _PREFIXES = (
     "@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .\n"
 )
 
-_UUID_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-    re.IGNORECASE,
-)
+_UUID_RE = SENSOR_ID  # the id the readings are stored under, which need not be a UUID
 # Bare class name (no colon) → auto-prefix as brick:
 _BARE_CLASS_RE = re.compile(r"^[A-Z][A-Za-z0-9_]+$")
 
@@ -164,7 +161,7 @@ def generate_timeseries_ttl(
             warnings.append(f"Row {i}: missing local_id — skipped")
             continue
         if not _UUID_RE.match(uuid):
-            warnings.append(f"Row {i} ({local_id}): invalid UUID '{uuid}' — skipped")
+            warnings.append(f"Row {i} ({local_id}): '{uuid}' cannot be a sensor's id — skipped")
             continue
 
         sensor_ref = _local_to_ref(local_id, bldg_prefix)

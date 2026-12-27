@@ -87,6 +87,7 @@ _ABBREVIATIONS = frozenset(
     "sept oct nov dec".split()
 )
 _LIST_LEAD_RE = re.compile(r"^(?P<lead>\s*(?:[-*•+]\s+|\d+[.)]\s+)?)(?P<body>.*)$", re.S)
+_NUMBERED_RE = re.compile(r"^\s*\d{1,2}[.)]\s", re.M)
 _RULE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
 _MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _BOLD_ONLY_RE = re.compile(r"^\s*(?P<m>\*\*|__)(?P<t>[^*_\n]{1,140})(?P=m)\s*:?\s*$")
@@ -285,6 +286,11 @@ def _finish(original: str, lines: List[_Line], changes: List[Change]) -> str:
         return original
     _drop_orphan_headings(lines, changes)
     out = _render(lines)
+    if len(_NUMBERED_RE.findall(out)) < len(_NUMBERED_RE.findall(original)):
+        # "1., 2., 4." was what remained of a list whose third item was advice.
+        from orchestrator.services.grounding_guard import _renumber_ordered_lines
+
+        out = _renumber_ordered_lines(out)
     # never hand back an answer with nothing left in it
     return out if _alnum(out) else original
 

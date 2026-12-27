@@ -36,7 +36,8 @@ def _resolver(exists: bool = False, seen: List[str] = None):
     async def _exec(query):
         if seen is not None:
             seen.append(query)
-        return {"results": {"bindings": [{"s": {"value": "x"}}] if exists else []}}
+        held = {"s": {"value": "x"}, "l": {"value": "Room 5.01"}}
+        return {"results": {"bindings": [held] if exists else []}}
 
     return rr.ReferentResolver(_exec)
 

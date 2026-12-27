@@ -486,7 +486,8 @@ def test_a_structured_failure_reaches_the_classification_failed_fallback():
     still runs the routing contract — a malformed generation costs the turn its
     classifier, not its honesty."""
     dialogue = importlib.import_module("orchestrator.agents.dialogue_agent")
+    assert "self._classify_llm_call(" in inspect.getsource(dialogue.DialogueAgent._name_the_lane)
     source = inspect.getsource(dialogue.DialogueAgent.detect_intent)
-    assert "_classify_llm_call" in source
+    assert "self._name_the_lane(" in source
     assert "except Exception as e:" in source
     assert '"classification_failed": True' in source

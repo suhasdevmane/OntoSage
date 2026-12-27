@@ -81,6 +81,11 @@ class TestTheGuardsException:
         )
         assert cs.ambiguous_reference("how warm is it there?", KITCHENS) == ["2.66", "3.18", "5.26"]
 
+    def test_them_is_every_one_that_was_named(self):
+        """ "How much would it cost to fix them?" was asked back "which one do you mean?"."""
+        for said in ("how much would it cost to fix them?", "is it warm in those?"):
+            assert cs.ambiguous_reference(said, KITCHENS) == []
+
     def test_an_ordinal_binds_the_nth(self):
         assert cs.previous_reply_named_it(
             "the first one?", "What is the temperature in room 2.13?", LIST_REPLY

@@ -73,3 +73,32 @@ def test_validator_scope_equals_uploader_scope(tmp_path, monkeypatch):
         f"uploader={sorted(uploaded)}, validator checked {report.ttl_files_checked}"
     )
     assert report.ok
+
+
+def test_a_model_may_call_the_buildings_namespace_what_it_likes(tmp_path):
+    """The label before the colon is the file's own; the namespace has to agree (BUG-2180)."""
+    _write(tmp_path, "building.yaml", "building_id: bldg9\n")
+    _write(
+        tmp_path,
+        "model.ttl",
+        f"@prefix site: <{NS}> .\n"
+        "@prefix brick: <https://brickschema.org/schema/Brick#> .\n"
+        "site:Room_1 a brick:Room .\n",
+    )
+    report = _validate(tmp_path)
+    assert report.ttl_files_checked == 1
+    assert report.ok, [str(i) for i in report.hard_failures]
+
+
+def test_a_model_of_another_namespace_is_told_which_it_describes(tmp_path):
+    _write(tmp_path, "building.yaml", "building_id: bldg9\n")
+    _write(
+        tmp_path,
+        "model.ttl",
+        "@prefix site: <http://example.org/two#> .\n"
+        "@prefix brick: <https://brickschema.org/schema/Brick#> .\n"
+        "site:Room_1 a brick:Room .\n",
+    )
+    report = _validate(tmp_path)
+    assert not report.ok
+    assert "http://example.org/two#" in " ".join(str(i) for i in report.hard_failures)

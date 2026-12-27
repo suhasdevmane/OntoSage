@@ -28,6 +28,14 @@ from shared.models import ConversationState, Message
 # ─────────────────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _the_lanes_answer_first(monkeypatch):
+    """These cases name the LANE a question goes to, whatever this machine's .env switches on."""
+    from orchestrator.services.agent import first_attempt
+
+    monkeypatch.setattr(first_attempt, "enabled", lambda: False)
+
+
 def _state(message: str, intent: str, *, building_id: Optional[str] = None) -> ConversationState:
     state = ConversationState(
         conversation_id="routing-accuracy",

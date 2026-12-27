@@ -93,7 +93,7 @@ bldg:Cap_data_privacy_gdpr a ontosage:InformationTopic,
 bldg:Cap_data_sensors_coverage a ontosage:InformationTopic,
         ontosage:KnowledgeTopic ;
     rdfs:label "Data Sensors Coverage"@en ;
-    ontosage:answerText """The building is instrumented with an IoT monitoring network (the live sensor/point count is computed from the ontology on request) for air temperature, CO2 (indoor air quality), relative humidity, occupancy/presence (PIR), and electricity sub-metering. IMPORTANT — current live coverage: only FLOOR 5 is connected to OntoSage with live streaming sensor data. The Ground floor and Floors 1, 2, 3 and 4 are fully represented in the ontology and floor plans (rooms, zones, geometry) but do NOT yet stream live sensor readings into the system. For live environmental readings (temperature, CO2, humidity), query Floor 5 zones, e.g. "temperature in zone 5.28". The ontology is based on the Brick Schema with ASHRAE 223 and BACnet extensions. Sensor rollout to the remaining floors is planned but not yet live.
+    ontosage:answerText """The building is instrumented with an IoT monitoring network (the live sensor/point count is computed from the ontology on request) for air temperature, CO2 (indoor air quality), relative humidity, occupancy/presence (PIR), and electricity sub-metering. Which floors and rooms have live readings is counted from the building model and the readings when it is asked, for example "which floors have CO2 sensors?". The ontology is based on the Brick Schema with ASHRAE 223 and BACnet extensions.
 """ ;
     ontosage:capabilityCategory "INFORMATION" ;
     ontosage:layTerms "what sensors, sensor coverage, monitored, measured, tracked, what is measured, sensor types, building data, what data, information collected, instruments, iot sensors, active sensors, online sensors, how many sensors, sensor count, sensors installed, sensor network, environmental monitoring, smart sensors, what is monitored, parameters measured, sensor parameters, telemetry, what readings, available sensors, connected sensors, live sensors" ;
@@ -265,15 +265,6 @@ bldg:Cap_schools_and_key_facilities a ontosage:InformationTopic,
     ontosage:capabilityCategory "INFORMATION" ;
     ontosage:layTerms "school of computer science, school of mathematics, mathematics department, computer science department, what is abacws, what schools, which department, makerspace, trading room, cybersecurity lab, simulation lab, student project, computer lab, lecture theatre, seminar room, industrial partner, research lab, what facilities, what rooms, it workshop, collaborative workspace, abacws features, who is in the building, what is taught here, financial mathematics" ;
     ontosage:note "cardiff_university_abacws_page" .
-
-bldg:Cap_sensor_floor_availability a ontosage:InformationTopic,
-        ontosage:KnowledgeTopic ;
-    rdfs:label "Sensor Floor Availability"@en ;
-    ontosage:answerText """Live sensor data is currently available for FLOOR 5 ONLY. Floor 5 is the only floor connected to OntoSage with streaming environmental telemetry — air temperature, CO2, and relative humidity, by zone. The Ground floor and Floors 1, 2, 3 and 4 do NOT currently have sensors connected to the system, so no live temperature, CO2, or humidity readings are available for those floors yet. Those floors ARE fully mapped in the building's floor plans and ontology (you can still ask about their rooms, areas, adjacency, amenities, fire safety, access, etc.), but they do not stream sensor data at this time. If you ask for a live reading on the Ground floor or Floors 1-4, the system cannot return a measured value and will tell you data is unavailable for that floor. Sensor rollout to the remaining floors is planned but not yet live.
-""" ;
-    ontosage:capabilityCategory "INFORMATION" ;
-    ontosage:layTerms "which floors have sensors, sensors on floor, floor sensors, sensor floor, is there data for floor, data for ground floor, data for floor 1, floor 2 data, floor 3 data, floor 4 data, floor 5 sensors, ground floor sensors, no sensors, no data for floor, which floor is monitored, instrumented floor, live data floor, do other floors have sensors, only floor 5, floor five sensors, sensors installed where, can i get temperature on floor, is this floor monitored, why no data, temperature on ground floor, co2 on floor 2, humidity on floor 3, which floors are monitored, sensor availability, data availability by floor" ;
-    ontosage:note "building_management_system" .
 
 bldg:Cap_shower_facilities_detail a ontosage:Amenity ;
     rdfs:label "Shower Facilities Detail"@en ;

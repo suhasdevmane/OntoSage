@@ -6,6 +6,7 @@ import sys
 
 sys.path.append("/app")
 
+import asyncio
 import json
 import re
 from datetime import datetime, timedelta
@@ -17,6 +18,7 @@ import httpx
 
 from orchestrator.llm_manager import TaskType, llm_manager
 from orchestrator.redis_manager import redis_manager
+from orchestrator.services.agent import first_attempt
 from orchestrator.services.context_manager import ContextManager
 from shared.config import settings
 from shared.models import ConversationState, Message
@@ -856,6 +858,15 @@ class DialogueAgent:
         )
         _earlier_user = [m.content for m in msgs[:-1] if getattr(m, "role", "") == "user"]
         _previous_user_q = _earlier_user[-1] if _earlier_user else ""
+        # "Can you report it for me", with what is wrong said three turns before (BUG-2154).
+        from orchestrator.services.report_statement import order_in_full
+
+        _ordered = order_in_full(
+            latest, [(getattr(m, "role", ""), m.content or "") for m in msgs[:-1]]
+        )
+        if _ordered:
+            logger.info(f"[coref] an order about what was said before: {latest!r} -> {_ordered!r}")
+            return _ordered
         for _resolver, _context in (
             (resolve_report_reference, _previous_reply),
             (resolve_ordinal, _previous_reply),
@@ -945,7 +956,15 @@ class DialogueAgent:
         # which, before any model runs. A plot/forecast/compare follow-up is left alone: those
         # lanes carry the previous result forward and are not asking about one room.
         if "?" in latest and not acts_on_previous_result(latest):
+            from orchestrator.services.agent.first_attempt import (
+                may_tell_what_it_is,
+                one_place_before,
+            )
+
             _options = ambiguous_reference(latest, _previous_reply)
+            _bus = state.intermediate_results
+            if _options and (one_place_before(_bus) or may_tell_what_it_is(_bus, latest)):
+                _options = []  # the tool loop knows which of them its last lookup was about
             if _options:
                 logger.info(f"[coref] ambiguous follow-up over {_options} — asking which")
                 state.intermediate_results["coref_ambiguous_places"] = _options
@@ -1055,8 +1074,10 @@ class DialogueAgent:
                     rewritten,
                 )
                 return keep_the_asked_action(latest, rewritten, msgs)
+            from orchestrator.services.agent.first_attempt import one_place_before
+
             _options = ambiguous_reference(latest, _previous_reply)
-            if _options:
+            if _options and not one_place_before(state.intermediate_results):
                 # Several places were named and the user said "there": ask, do not guess.
                 state.intermediate_results["coref_ambiguous_places"] = _options
             logger.warning(
@@ -1675,55 +1696,15 @@ class DialogueAgent:
             logger.info(f"✅ Cache hit for intent detection: {cache_key.rsplit(':', 1)[-1]}")
             return cached_result
 
-        # Retrieve ontology context from RAG service
-        logger.info("🔍 Retrieving ontology context from GraphDB RAG...")
-        ontology_context = await self._retrieve_ontology_context(user_query, top_k=5)
-
-        # Update context summary if needed
-        if len(state.messages) > 5:
-            # Summarize periodically or if not present. The full history can now be
-            # hundreds of messages (see CONVERSATION_MAX_MESSAGES); summarising all of it on
-            # every fifth turn would send the whole transcript to the model. Only the last
-            # _SUMMARY_SOURCE_WINDOW messages are folded into the running summary, which is
-            # the window this call always saw before the history cap was raised.
-            if not state.summary or len(state.messages) % 5 == 0:
-                logger.info("📝 Updating conversation summary...")
-                state.summary = await self.context_manager.summarize_history(
-                    state.messages[-_SUMMARY_SOURCE_WINDOW:], state.summary
-                )
-
-        # Format conversation history (Summary + Recent)
-        recent_messages = self.context_manager.prune_messages(state.messages, max_messages=5)
-        conversation_history = format_conversation_history(recent_messages)
-
-        if state.summary:
-            conversation_history = f"Summary of previous conversation:\n{state.summary}\n\nRecent Messages:\n{conversation_history}"
-
-        # Phase 3.2: Retrieve memory context (set by workflow _dialogue_node B.3 block)
-        memory_context = state.intermediate_results.get("memory_context", "")
-
-        # Build the LLM prompt for intent detection and query generation.
-        # Phase 10 — pass the conversation's building_id so the prompt scope
-        # rule uses the right per-building name/timezone instead of the
-        # process-global active building's settings.
-        # Phase 14A: `_persona_label` is computed ABOVE, beside the cache lookup, because the
-        # key needs it (BUG-921). It is a joined label when `state.personas` is non-empty, so
-        # the prompt's persona hint reflects the blend.
-        prompt = self._build_intent_detection_prompt(
-            user_query=user_query,
-            ontology_context=ontology_context,
-            conversation_history=conversation_history,
-            persona=_persona_label,
-            memory_context=memory_context,
-            building_id=getattr(state, "building_id", None),
-        )
-
-        # Call LLM to detect intent
-        logger.info("🧠 Calling LLM for intent detection and query generation...")
+        # The loop may have the answer before the model has named a lane for the question.
+        unread = self.lane_unread(user_query, state)
+        if unread is not None and await first_attempt.answered_alone(state):
+            return unread
+        reading = asyncio.ensure_future(self._name_the_lane(state, user_query, _persona_label))
         try:
-            llm_response = await self._classify_llm_call(
-                prompt, building_id=getattr(state, "building_id", None)
-            )
+            if unread is not None and await first_attempt.answered_before(reading, state):
+                return unread
+            llm_response = await reading
             logger.info(f"📤 LLM Response received (length: {len(llm_response)} chars)")
 
             # Parse JSON response
@@ -1808,9 +1789,95 @@ class DialogueAgent:
             await self._promote_to_capability_from_documents(user_query, fallback, state)
             fallback["general"] = fallback.get("intent") == "general"
             return fallback
+        finally:
+            reading.cancel()  # nothing reads it after this; a finished one is unaffected
 
     #: The name the structured-output tallies file this call under.
     INTENT_SCHEMA_NAME = "dialogue_intent"
+
+    async def _name_the_lane(
+        self, state: ConversationState, user_query: str, _persona_label: str
+    ) -> str:
+        """The model's reading of a question: the lane, entities and period it names, as JSON."""
+        # Retrieve ontology context from RAG service
+        logger.info("🔍 Retrieving ontology context from GraphDB RAG...")
+        ontology_context = await self._retrieve_ontology_context(user_query, top_k=5)
+
+        # Update context summary if needed
+        if len(state.messages) > 5:
+            # Summarize periodically or if not present. The full history can now be
+            # hundreds of messages (see CONVERSATION_MAX_MESSAGES); summarising all of it on
+            # every fifth turn would send the whole transcript to the model. Only the last
+            # _SUMMARY_SOURCE_WINDOW messages are folded into the running summary, which is
+            # the window this call always saw before the history cap was raised.
+            if not state.summary or len(state.messages) % 5 == 0:
+                logger.info("📝 Updating conversation summary...")
+                state.summary = await self.context_manager.summarize_history(
+                    state.messages[-_SUMMARY_SOURCE_WINDOW:], state.summary
+                )
+
+        # Format conversation history (Summary + Recent)
+        recent_messages = self.context_manager.prune_messages(state.messages, max_messages=5)
+        conversation_history = format_conversation_history(recent_messages)
+
+        if state.summary:
+            conversation_history = f"Summary of previous conversation:\n{state.summary}\n\nRecent Messages:\n{conversation_history}"
+
+        # Phase 3.2: Retrieve memory context (set by workflow _dialogue_node B.3 block)
+        memory_context = state.intermediate_results.get("memory_context", "")
+
+        # Build the LLM prompt for intent detection and query generation.
+        # Phase 10 — pass the conversation's building_id so the prompt scope
+        # rule uses the right per-building name/timezone instead of the
+        # process-global active building's settings.
+        # Phase 14A: `_persona_label` is computed ABOVE, beside the cache lookup, because the
+        # key needs it (BUG-921). It is a joined label when `state.personas` is non-empty, so
+        # the prompt's persona hint reflects the blend.
+        prompt = self._build_intent_detection_prompt(
+            user_query=user_query,
+            ontology_context=ontology_context,
+            conversation_history=conversation_history,
+            persona=_persona_label,
+            memory_context=memory_context,
+            building_id=getattr(state, "building_id", None),
+        )
+
+        logger.info("🧠 Calling LLM for intent detection and query generation...")
+        return await self._classify_llm_call(
+            prompt, building_id=getattr(state, "building_id", None)
+        )
+
+    def lane_unread(self, user_query: str, state: ConversationState) -> Optional[Dict[str, Any]]:
+        """The lane of a question the loop may answer unclassified, or None to classify it.
+
+        The rules see the lane a reading question gets most often. When they leave it in a lane
+        the loop answers first for, the model's own choice of lane would change nothing: the
+        answer is the loop's either way. When a rule claims the question for a report, a control
+        request, a privacy refusal or any other lane, the model is waited for as before. Not
+        cached: it is not the model's reading of the question.
+        """
+        if not first_attempt.may_answer_alone(state):
+            return None
+        from orchestrator.services.routing_contract import apply_contract
+
+        stand_in = {
+            "intent": "sensor_data",
+            "explanation": "answered by direct lookup before the question was classified",
+        }
+        result = self._parse_llm_response(json.dumps(stand_in), user_query, state=state)
+        if "parse" not in (result.get("routing_stages_run") or []):
+            apply_contract(user_query, result, stage="parse")
+        apply_contract(user_query, result, stage="post")
+        if not first_attempt.keeps_its_answer(
+            str(result.get("intent") or ""), user_query, state.intermediate_results
+        ):
+            logger.info(
+                f"[dialogue] a rule claims the question for '{result.get('intent')}'; "
+                "it is classified before the loop's answer is used"
+            )
+            return None
+        result["classified_by"] = "rules, after the loop answered"
+        return result
 
     @staticmethod
     def _intent_schema(building_id: Optional[str] = None) -> Dict[str, Any]:

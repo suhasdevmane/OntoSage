@@ -24,6 +24,16 @@ def test_the_guard_blocks_a_non_loopback_connection():
     s.close()
 
 
+async def test_the_guard_blocks_an_asynchronous_client_too():
+    """On Windows asyncio does not go through socket.connect, and the guard let it past."""
+    import asyncio
+
+    from tests.conftest import UnitTestNetworkAccess
+
+    with pytest.raises(UnitTestNetworkAccess):
+        await asyncio.wait_for(asyncio.open_connection("93.184.216.34", 80), timeout=5)
+
+
 def test_loopback_is_still_allowed():
     """Blocking loopback would conflate 'reaches the internet' with 'talks to a local
     service' — a different problem, also worth fixing, and not this guard's job."""

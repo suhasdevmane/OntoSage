@@ -30,8 +30,8 @@ class _FakeCursor:
         if sql.strip().upper().startswith("SELECT"):
             self._last_select = self.select_rows.pop(0) if self.select_rows else None
 
-    async def fetchone(self):
-        return self._last_select
+    async def fetchall(self):
+        return self._last_select or []
 
     async def __aenter__(self):
         return self
@@ -44,12 +44,17 @@ class _FakeConn:
     def __init__(self, cursor):
         self._cursor = cursor
         self.committed = False
+        self.begun = self.commits = 0
+
+    async def begin(self):
+        self.begun += 1
 
     def cursor(self):
         return self._cursor
 
     async def commit(self):
         self.committed = True
+        self.commits += 1
 
     async def __aenter__(self):
         return self
@@ -122,26 +127,74 @@ def test_persist_inserts_then_extends_with_stable_id():
     assert findings
 
     # first scan: no existing episode → INSERT
-    cur1 = _FakeCursor(select_rows=[None])
+    cur1 = _FakeCursor(select_rows=[[]])
     asyncio.run(_scanner(cur1).persist(findings, NOW))
     kinds1 = [k for k, _, _ in cur1.executed]
     assert kinds1 == ["SELECT", "INSERT"]
     insert_params = cur1.executed[1][2]
     episode_id = insert_params[0]
 
-    # second scan: same episode still present → UPDATE the same row, no new id
-    cur2 = _FakeCursor(select_rows=[(episode_id, findings[0].end)])
+    # second scan: the episode has gone on → UPDATE the same row, no new id
+    f = findings[0]
+    logged = (f"anomaly:{f.detector}", f.subject_uuid, f.end - timedelta(hours=1), episode_id)
+    cur2 = _FakeCursor(select_rows=[[(*logged, "open")]])
     asyncio.run(_scanner(cur2).persist(findings, NOW))
     kinds2 = [k for k, _, _ in cur2.executed]
     assert kinds2 == ["SELECT", "UPDATE"]
     assert cur2.executed[1][2][-1] == episode_id  # WHERE event_id = the ORIGINAL id
 
 
+def _found(subject, start_h, end_h, detector="spike"):
+    from orchestrator.services.anomaly.detectors import AnomalyFinding
+
+    return AnomalyFinding(
+        detector=detector,
+        subject_uuid=subject,
+        start=T0 + timedelta(hours=start_h),
+        end=T0 + timedelta(hours=end_h),
+        score=1.0,
+        baseline=None,
+        modality="co2",
+    )
+
+
+def test_a_sweep_that_finds_what_is_logged_writes_nothing():
+    """Fifty thousand findings were looked up and written again every hour (BUG-1934)."""
+    findings = [_found("u-1", h, h) for h in (1, 10, 20)] + [_found("u-2", 5, 5)]
+    logged = [
+        ("anomaly:spike", f.subject_uuid, f.end, f"e{n}", "done") for n, f in enumerate(findings)
+    ]
+    cur = _FakeCursor(select_rows=[logged])
+    assert asyncio.run(_scanner(cur).persist(findings, NOW)) == (0, 4)
+    assert [k for k, _, _ in cur.executed] == ["SELECT"]
+
+
+def test_an_earlier_episode_is_closed_by_its_own_finding():
+    """Each earlier episode was matched to the latest of its sensor and stayed open for ever."""
+    findings = [_found("u-1", 1, 1), _found("u-1", 71.5, 71.5)]
+    logged = [
+        ("anomaly:spike", "u-1", findings[0].end, "first", "open"),
+        ("anomaly:spike", "u-1", findings[1].end, "last", "open"),
+    ]
+    cur = _FakeCursor(select_rows=[logged])
+    asyncio.run(_scanner(cur).persist(findings, NOW))
+    written = [params for kind, _, params in cur.executed if kind == "UPDATE"]
+    assert [(p[1], p[3]) for p in written] == [("done", "first")]
+
+
+def test_two_findings_close_together_are_one_new_episode():
+    findings = [_found("u-1", 1, 1), _found("u-1", 2.5, 2.5), _found("u-1", 30, 30)]
+    cur = _FakeCursor(select_rows=[[]])
+    assert asyncio.run(_scanner(cur).persist(findings, NOW)) == (2, 1)
+    ends = [params[4] for kind, _, params in cur.executed if kind == "INSERT"]
+    assert ends == [findings[1].end, findings[2].end]
+
+
 def test_persist_marks_stale_episodes_done():
     from orchestrator.services.anomaly.detectors import stuck
 
     findings = stuck(_stuck_series(), "u-1", "co2")
-    cur = _FakeCursor(select_rows=[None])
+    cur = _FakeCursor(select_rows=[[]])
     asyncio.run(_scanner(cur).persist(findings, NOW + timedelta(days=2)))
     params = cur.executed[1][2]
     assert params[5] == "done"  # status column
@@ -164,3 +217,49 @@ def test_join_complaints_matches_by_time_overlap():
     joined = join_complaints(anomalies, complaints)
     assert joined[0]["anomalies"] and not joined[0]["data_looks_fine"]
     assert not joined[1]["anomalies"] and joined[1]["data_looks_fine"]
+
+
+# ------------------------------------------------- a sweep reads each timestamp once (BUG-1814)
+
+
+def test_a_sweep_parses_each_timestamp_once_however_many_peers_there_are(monkeypatch):
+    from orchestrator.services.anomaly import detectors
+
+    parsed = {"n": 0}
+    parse = detectors._parse_ts
+
+    def counting(raw):
+        parsed["n"] += 1
+        return parse(raw)
+
+    monkeypatch.setattr(detectors, "_parse_ts", counting)
+    series, candidates = {}, []
+    for i in range(12):
+        rows = [
+            ((T0 + timedelta(minutes=10 * k)).strftime("%Y-%m-%d %H:%M:%S"), 20.0 + (k + i) % 5)
+            for k in range(60)
+        ]
+        series[f"u{i}"] = rows
+        candidates.append(
+            Candidate(
+                space_iri=f"b#r{i}",
+                label=f"R{i}",
+                floor=1,
+                sensors={"temperature": {"uuid": f"u{i}", "stored_at": "b:x"}},
+            )
+        )
+    AnomalyScanner("b", "b#")._detect(candidates, series)
+    assert parsed["n"] == 12 * 60
+
+
+def test_findings_are_written_in_groups_and_not_one_commit_each(monkeypatch):
+    """The pool commits every statement by itself: a sweep waited for the disk per finding."""
+    from orchestrator.services.anomaly import scanner as module
+
+    monkeypatch.setattr(module, "_FINDINGS_PER_COMMIT", 4)
+    findings = [_found(f"u-{n}", 1, 1) for n in range(10)]
+    adapter = _FakeEventsAdapter(_FakeCursor(select_rows=[[]]))
+    scanner = AnomalyScanner("tb", "http://example.org/tb#", adapter_getter=lambda key: adapter)
+    assert sum(asyncio.run(scanner.persist(findings, NOW))) == 10
+    conn = adapter._pool._conn
+    assert conn.begun == conn.commits == 3  # after 3, after 7, and at the end

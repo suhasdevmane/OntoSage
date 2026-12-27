@@ -343,7 +343,7 @@ If the code generates a plot with `plt.savefig("output.png")`, the response incl
 | **Port** | `6379` |
 | **Image** | `redis:7-alpine` |
 | **Health check** | `redis-cli ping` |
-| **Command** | `--appendonly yes --maxmemory 2gb --maxmemory-policy allkeys-lru` |
+| **Command** | `--appendonly yes --maxmemory 4gb --maxmemory-policy volatile-ttl` |
 
 ### Responsibilities
 

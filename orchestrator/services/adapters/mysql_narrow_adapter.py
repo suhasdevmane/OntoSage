@@ -17,22 +17,18 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 from orchestrator.services.adapters.mysql_adapter import MySQLAdapter
-from orchestrator.services.database_adapter import AdapterType, SchemaInfo
+from orchestrator.services.database_adapter import AdapterType, QueryResult, SchemaInfo
+from orchestrator.services.store_names import SENSOR_ID, Columns, mysql_prefix, under_usual_names
 from shared.utils import get_logger
 
 logger = get_logger(__name__)
 
-# Sensor identifiers from SPARQL (ref:hasTimeseriesId). These are NOT always hex
-# UUIDs — bldg1's synthetic ids use mnemonic segments (e.g. "...-oc01-..." for
-# occupancy, "...-nz01-..." for noise) whose letters are outside [a-f], so a
-# hex-only class silently rejects whole modalities and the adapter returns no
-# data for them. Accept [alnum + hyphen], 8–64 chars: still injection-safe (no
-# quote / backslash / whitespace / semicolon can appear) — guard before
-# interpolating into SQL.
-_UUID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{7,63}$")
+# Sensor identifiers from SPARQL (ref:hasTimeseriesId), which need not be UUIDs: see
+# ``store_names`` for what is let into a statement, and why it is no narrower than that.
+_UUID_RE = SENSOR_ID
 _TABLE_RE = re.compile(r"^[A-Za-z0-9_]+$")
 
 
@@ -47,11 +43,22 @@ class MySQLNarrowAdapter(MySQLAdapter):
 
     adapter_type = AdapterType.MYSQL
 
-    def __init__(self, table: str, **kwargs):
+    def __init__(self, table: str, columns: Optional[Columns] = None, **kwargs):
         super().__init__(**kwargs)
         if not _TABLE_RE.match(table or ""):
             raise ValueError(f"unsafe narrow table name: {table!r}")
         self._table = table
+        #: The clause that gives this table's columns the names used below; "" when it has them.
+        self._names = mysql_prefix(self._config.get("db"), table, columns or Columns())
+        self._own = columns or Columns()
+
+    async def execute_query(self, sql: str) -> QueryResult:
+        """Run a statement written for ``(uuid, datetime, value)``, whatever the columns are."""
+        result = await super().execute_query(under_usual_names(self._names, sql) if sql else sql)
+        for row in result.data or []:
+            if "uuid" in row and not isinstance(row["uuid"], str):
+                row["uuid"] = str(row["uuid"])  # a store may number its sensors
+        return result
 
     @property
     def table(self) -> str:
@@ -95,9 +102,9 @@ class MySQLNarrowAdapter(MySQLAdapter):
             pool = await self._ensure_pool()
             async with pool.acquire() as conn:
                 async with conn.cursor() as cursor:
-                    await cursor.execute(f"SELECT DISTINCT `uuid` FROM `{self._table}`")
+                    await cursor.execute(f"SELECT DISTINCT `{self._own.uuid}` FROM `{self._table}`")
                     rows = await cursor.fetchall()
-                    cols = {r[0] for r in rows if r and r[0]}
+                    cols = {str(r[0]) for r in rows if r and r[0]}
         except Exception as e:
             logger.error(f"MySQLNarrowAdapter[{self._table}].get_columns failed: {e}")
         self._columns_cache = cols
@@ -176,6 +183,33 @@ class MySQLNarrowAdapter(MySQLAdapter):
         column is a statement of that contract rather than a building literal.
         """
         return "datetime"
+
+    async def write_records(self, records: List[Any]) -> int:
+        """Keep a feed's readings here, a row for each, and return how many were kept."""
+        rows = [
+            (str(r.uuid), r.timestamp, r.value)
+            for r in records or []
+            if getattr(r, "uuid", None)
+            and getattr(r, "timestamp", None) is not None
+            and getattr(r, "value", None) is not None
+        ]
+        if not rows:
+            return 0
+        c = self._own
+        try:
+            pool = await self._ensure_pool()
+            async with pool.acquire() as conn:
+                async with conn.cursor() as cursor:
+                    await cursor.executemany(
+                        f"INSERT INTO `{self._table}` (`{c.uuid}`, `{c.timestamp}`, `{c.value}`) "
+                        f"VALUES (%s, %s, %s) ON DUPLICATE KEY UPDATE `{c.value}` = "
+                        f"VALUES(`{c.value}`)",
+                        rows,
+                    )
+        except Exception as e:
+            logger.error(f"MySQLNarrowAdapter[{self._table}].write_records: {e}", exc_info=True)
+            return 0
+        return len(rows)
 
     def get_dialect_hints(self) -> str:
         return (

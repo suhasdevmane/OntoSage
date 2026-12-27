@@ -3,9 +3,10 @@ Shared configuration for OntoSage 2.0
 Supports both local (Ollama) and cloud (OpenAI) model providers
 """
 
+import logging
 import os
 from pathlib import Path
-from typing import List, Literal, Optional
+from typing import Any, List, Literal, Optional
 
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
@@ -206,6 +207,43 @@ class Settings(BaseSettings):
         default="",
         description="reasoning_effort for MODEL_PROVIDER=cloud: ''|low|medium|high",
     )
+    # Reading a question (its lane, and a follow-up's full wording) took a median of 31 s of a
+    # 49 s answer on the hosted gateway (25 Dec 2026, 65 turns), nearly all of it the model's
+    # hidden reasoning before a 300-character reply. Empty = the provider default, as studied.
+    INTENT_REASONING_EFFORT: str = Field(
+        default="",
+        description=(
+            "Reasoning effort of the classification, rewrite and title calls only, on "
+            "MODEL_PROVIDER=hosted, cloud or local: ''|low|medium|high. '' leaves the provider "
+            "default. A local model that does not reason refuses the parameter: leave it empty."
+        ),
+    )
+    AGENT_REASONING_EFFORT: str = Field(
+        default="",
+        description=(
+            "Reasoning effort of the tool-calling loop's model calls only, on "
+            "MODEL_PROVIDER=hosted, cloud or local: ''|low|medium|high. '' leaves the provider "
+            "default."
+        ),
+    )
+    AGENT_FIRST_CALL_EFFORT: str = Field(
+        default="",
+        description=(
+            "The same, for the loop's calls made before anything has been looked up: what to "
+            "look up needs less thought than what the results say. '' uses "
+            "AGENT_REASONING_EFFORT."
+        ),
+    )
+    AGENT_CALL_TOKEN_LIMIT: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Tokens one of the loop's calls may write before it is stopped and asked again at low "
+            "effort with the provider's full budget. Nearly every call writes 50 to 400; one in "
+            "twenty thinks for 1,500 to 3,000, which is a minute or two. 0 leaves only the "
+            "provider's own limit."
+        ),
+    )
 
     # Cloud (OpenAI)
     OPENAI_API_KEY: str = Field(
@@ -376,6 +414,10 @@ class Settings(BaseSettings):
     MYSQL_USER: str = Field(default="root", description="MySQL username")
     MYSQL_PASSWORD: str = Field(default="mysql", description="MySQL password", repr=False)
     MYSQL_DATABASE: str = Field(default="sensordb", description="MySQL database name")
+    MYSQL_POOL_MAX: int = Field(
+        default=24,
+        description="Most connections one process opens to one MySQL schema, shared by its stores",
+    )
 
     RAG_SERVICE_URL: str = Field(default="http://rag-service:8001", description="RAG service URL")
     CODE_EXECUTOR_URL: str = Field(
@@ -825,6 +867,17 @@ class Settings(BaseSettings):
             "Postgres `messages` holds the full history; Redis trimming is not data loss."
         ),
     )
+    # A finished turn's readings were kept in the stored chat for good: 988 MB in 2,065 chats, 73%
+    # of it rows and the largest chat 22 MB, against a Redis limit of 4 GB (CAVEAT-1769). A part
+    # over this size is left out whole and never cut, so a later turn fetches it again and cannot
+    # take a piece of it for all of it.
+    CONVERSATION_PART_MAX_KB: int = Field(
+        default=256,
+        description=(
+            "Largest single part of a finished turn (its readings, an export) kept in the Redis "
+            "copy of a chat, in KB. A larger part is fetched again when needed. 0 keeps everything."
+        ),
+    )
     # The /v1 request-side cap and the Redis `messages:` list cap. Same reasoning as above:
     # it bounds what is carried per turn, and was 20 (10 turns) before 2026-10-06.
     MAX_CONVERSATION_HISTORY: int = Field(
@@ -887,6 +940,146 @@ class Settings(BaseSettings):
             "the response is validated against it, one retry carries the validation error "
             "back, and a second failure is a typed error rather than a silent repair. "
             "OFF restores the current text parse byte-for-byte."
+        ),
+    )
+
+    RECORD_LABEL_SELECTS_REGISTER: bool = Field(
+        default=False,
+        description=(
+            "A record named in full in a question selects the register that holds it, "
+            "before any word of the question is scored (plan of 24 December 2026, W1). "
+            "'When was the atrium amplifier last completed?' selected the service "
+            "schedule on 'last completed' and was refused, while another register held "
+            "a record of exactly that name. The names are read from the records "
+            "themselves; one shared by two registers, or by a room, a piece of "
+            "equipment or a point, decides nothing. OFF leaves register selection as "
+            "the study measured it."
+        ),
+    )
+
+    COMPARISON_CLOCK_WINDOWS_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "Two clock windows written out on one day are compared as two periods "
+            "(plan of 24 December 2026, W1). 'On 4 August, was it warmer in the morning "
+            "(09:00 to 12:00) or the afternoon (13:00 to 17:00)?' was read as one window, "
+            "and the answer said it held a single average and could not compare. With "
+            "this on, the two-period comparison lane fetches each window from the store "
+            "and states both figures and which is higher. OFF leaves such a question to "
+            "the single-window path, as the study measured it."
+        ),
+    )
+
+    SECOND_ATTEMPT_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "When a turn did not answer and nothing on record establishes why, make a "
+            "second attempt by direct lookups with tool calls (plan of 24 December 2026, "
+            "W2; services/agent/). Its answer replaces the first only if every figure it "
+            "states is in a lookup's result; otherwise the first answer stands, with one "
+            "sentence saying what else was looked at. Never made on an established "
+            "refusal, a cache hit, or with too little of REQUEST_TIMEOUT_SECS left. OFF "
+            "leaves every turn with its first answer, as the study measured it."
+        ),
+    )
+
+    AGENT_FIRST_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "The tool-calling loop (services/agent/) answers first in the lanes named by "
+            "AGENT_FIRST_LANES, and the lane answers when the loop does not (plan of "
+            "24 December 2026, S5). Its answer is sent only if at least one lookup ran and "
+            "every figure is in a lookup's result. The referent gate, the privacy and control "
+            "lanes and the access policy still decide before it. OFF leaves every question to "
+            "its lane, as the study measured it."
+        ),
+    )
+
+    AGENT_FIRST_TIME_LIMIT_S: float = Field(
+        default=90.0,
+        description=(
+            "Seconds the loop may take before its lane is asked instead. A model that writes 25 "
+            "tokens a second needs about 140; keep it under half of REQUEST_TIMEOUT_SECS, or the "
+            "lane has no time left."
+        ),
+    )
+
+    AGENT_FIRST_EARLY: bool = Field(
+        default=False,
+        description=(
+            "With AGENT_FIRST_ENABLED: start the tool loop beside the dialogue step instead of "
+            "after it, and use its answer only if the lane turns out to be one it answers first "
+            "for. Shortens an answer by about the shorter of the two; costs the model calls of "
+            "an unused attempt on turns that go elsewhere."
+        ),
+    )
+    USUAL_PLACE_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "Keep the place a person asks to be remembered as theirs ('remember that my office is "
+            "...') and read 'my office', 'in here' and 'the nearest' as that place in their later "
+            "conversations. Kept per identified person; they can list it and remove it."
+        ),
+    )
+    AGENT_EXAMPLES_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "Show the tool loop the few solved examples of config/agent_lookups.yaml that are "
+            "most like the question, before it chooses its first lookup. The examples are about "
+            "no building. Costs one embedding a turn."
+        ),
+    )
+    AGENT_SEARCH_BY_MEANING: bool = Field(
+        default=False,
+        description=(
+            "Search every topic, facility, register row and live log of the building by meaning, "
+            "and put the nearest few before the tool loop as a lookup already made. The index is "
+            "made in the background at the first start and kept in volumes/artifacts."
+        ),
+    )
+    AGENT_FOLLOW_UPS_IN_FULL: bool = Field(
+        default=False,
+        description=(
+            "Before the tool loop looks anything up for a short follow-up, have it said in full "
+            "('is there another one close by?' as 'is there another toilet close to floor 2?'). "
+            "The lookups are chosen from the words in full and the model sees both. One short "
+            "model call, about three seconds, for follow-ups that lean on the turns before."
+        ),
+    )
+    AGENT_REREADS_ITS_ANSWER: bool = Field(
+        default=False,
+        description=(
+            "Before the tool loop sends an answer, have it read once beside the question: is it "
+            "the thing, the place, the period and the kind of answer that was asked for? When "
+            "not, the loop is told what is missing and may look again. One short model call, "
+            "about three seconds, for answers that are no question back and no 'not recorded'."
+        ),
+    )
+    SHOW_LOOKUPS_LIVE: bool = Field(
+        default=False,
+        description=(
+            "In a streamed chat, show each lookup of the tool loop in the progress panel as it "
+            "starts ('Reading the latest CO2 in Room 3.08'), not only that the question is read."
+        ),
+    )
+    AGENT_FIRST_NO_WAIT: bool = Field(
+        default=False,
+        description=(
+            "Answer as soon as the loop has an accepted answer, without waiting for the question "
+            "to be classified, when no routing rule claims it for another lane. Needs "
+            "AGENT_FIRST_EARLY."
+        ),
+    )
+
+    AGENT_FIRST_LANES: str = Field(
+        default=(
+            "sensor_data,analytics,compare,anomaly,metadata,discovery,register,events,"
+            "capability,spatial_query,observability,asset_state"
+        ),
+        description=(
+            "The lanes AGENT_FIRST_ENABLED applies to, comma separated. Only lanes that answer "
+            "by lookup are honoured. A lane belongs here when the keyed benchmark shows the "
+            "loop at least as often right on its questions and no more often wrong."
         ),
     )
 
@@ -1394,8 +1587,36 @@ def _load_per_building_yaml(s: "Settings") -> None:
         if "BUILDING_PREFIX" not in env and data.get("ontology_prefix"):
             # The short SPARQL prefix label (e.g. 'bldg') the namespace binds to.
             s.BUILDING_PREFIX = data["ontology_prefix"]
+        _take_the_timezone(s, data.get("timezone") or data.get("building_timezone"))
     except Exception:
         pass
+
+
+def _take_the_timezone(s: "Settings", stated: Any) -> None:
+    """The building's own timezone, which wins over the environment's.
+
+    The one exception to "env vars always win": every ``.env`` is a copy of ``.env.example`` and
+    says Europe/London, so a building that wrote ``timezone: America/New_York`` in its own file
+    had "today" and "at nine" read in London's (BUG-2178). `building_context` already took the
+    file's first, and the two disagreed.
+    """
+    if not stated or str(stated) == s.BUILDING_TIMEZONE:
+        return
+    from zoneinfo import ZoneInfo
+
+    try:
+        ZoneInfo(str(stated))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            f"building.yaml: '{stated}' is no IANA timezone; {s.BUILDING_TIMEZONE} is used"
+        )
+        return
+    if "BUILDING_TIMEZONE" in os.environ:
+        logging.getLogger(__name__).warning(
+            f"BUILDING_TIMEZONE={s.BUILDING_TIMEZONE} in the environment and timezone: {stated} "
+            "in building.yaml differ; the building's own file is used"
+        )
+    s.BUILDING_TIMEZONE = str(stated)
 
 
 # Apply YAML overrides after env-based init

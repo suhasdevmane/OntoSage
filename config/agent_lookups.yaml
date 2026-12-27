@@ -1,0 +1,196 @@
+# Solved examples for the tool loop (AGENT_EXAMPLES_ENABLED).
+#
+# Each is a question somebody might ask of any building, and the lookup that answers it. The few
+# that are most like the question asked are shown to the model before it chooses its first lookup
+# (orchestrator/services/agent/examples.py). Nothing here is about one building: no room, floor,
+# name or figure of any, and <...> stands for what the model takes from the question or the clock.
+#
+# Add an example when a KIND of question goes to the wrong lookup, never a question from a test
+# set, and never a second one of a kind that is here. `tests/test_agent_examples.py` checks that
+# every tool and argument exists.
+
+# --- readings now -------------------------------------------------------------------------------
+- ask: How warm is it in this room at the moment?
+  use: {read_now: {place: <the room>, quantity: temperature}}
+- ask: Is the air in the meeting room OK right now?
+  use: {read_now: {place: <the room>, quantity: air quality}}
+- ask: How many people are on this floor now?
+  use: {read_now: {place: <the floor>, quantity: people}}
+- ask: What is the weather like outside?
+  use: {read_now: {place: outside, quantity: temperature}}
+- ask: Which room is the quietest at the moment?
+  use: {rank_places: {quantity: noise, order: lowest first}}
+- ask: Where are there still places to sit?
+  use: {rank_places: {quantity: people, of: floors, order: lowest first}}
+  note: gives how full each is and the places left
+
+# --- readings over a period ---------------------------------------------------------------------
+- ask: What was the average humidity in the laboratory last week?
+  use: {read_period: {place: <the room>, quantity: humidity, start: <Monday of last week>, end: <Sunday of last week>}}
+- ask: How long was this room above the limit yesterday?
+  use: {read_period: {place: <the room>, quantity: <what is measured>, start: <yesterday 00:00>, end: <yesterday 23:59>, above: <the limit>}}
+- ask: What was the temperature on every floor in November?
+  use: {rank_places: {quantity: temperature, of: floors, order: highest first, start: <first day>, end: <last day>}}
+  note: one lookup for all floors, never one for each
+- ask: Did any room get too hot this week?
+  use: {rank_places: {quantity: temperature, statistic: highest, order: highest first, start: <Monday>, end: <now>}}
+- ask: Which floor used the most water last month?
+  use: {rank_places: {quantity: water, of: floors, order: highest first, start: <first day>, end: <last day>}}
+- ask: Which room has the largest change in temperature between day and night?
+  use: {rank_places: {quantity: temperature, statistic: swing, order: highest first, start: <a day ago>, end: <now>}}
+- ask: Which room has the steadiest humidity?
+  use: {rank_places: {quantity: humidity, statistic: swing, order: lowest first, start: <a week ago>, end: <now>}}
+- ask: On which day did we use the most energy this month?
+  use: {read_over_time: {place: the building, quantity: electricity, start: <first of the month>, end: <now>, every: day}}
+- ask: Is the CO2 in here going up?
+  use: {read_over_time: {place: <the room>, quantity: CO2, start: <six hours ago>, end: <now>, every: hour}}
+- ask: Was this Monday warmer than last Monday?
+  use: {compare: {quantity: temperature, sides: [{place: the building, start: <this Monday 00:00>, end: <this Monday 23:59>}, {place: the building, start: <last Monday 00:00>, end: <last Monday 23:59>}]}}
+- ask: How does this month's energy compare with the same month last year?
+  use: {compare: {quantity: electricity, sides: [{place: the building, start: <first of this month>, end: <now>}, {place: the building, start: <the same day last year>, end: <the same time last year>}]}}
+- ask: Is the north side colder than the south side?
+  use: {compare: {quantity: temperature, sides: [{place: <the first>}, {place: <the second>}]}}
+- ask: Which floor wastes the most energy for its area?
+  use: {rank_places: {quantity: electricity, of: floors, order: highest first, start: <four weeks ago>, end: <yesterday>}}
+  note: gives the amount for each square metre as well
+- ask: How much energy do we use at night when nobody is here?
+  use: {what_is_usual: {quantity: electricity, days: weekdays, from_time: "00:00", to_time: "05:00", place: the building}}
+- ask: How much did our electricity cost in October?
+  use: {read_period: {place: the building, quantity: electricity, start: <first day>, end: <last day>}}
+  note: the result gives the cost when a tariff is recorded
+
+# --- what is usual ------------------------------------------------------------------------------
+- ask: Is it normally this loud on a Friday?
+  use: {compare_with_usual: {place: <the room>, quantity: noise}}
+- ask: When is the common room busiest?
+  use: {what_is_usual: {quantity: people, days: weekdays, place: <the room>}}
+- ask: How many people come in on a normal Monday?
+  use: {what_is_usual: {quantity: people, days: Mondays, place: the building}}
+- ask: Which rooms get stuffy when they are taught in?
+  use: {what_is_usual: {quantity: CO2, days: weekdays, from_time: "10:00", to_time: "16:00", of: rooms, kind: teaching rooms}}
+- ask: Do any floors use more at weekends than they should?
+  use: {what_is_usual: {quantity: electricity, days: weekends, of: floors}}
+  then: {what_is_usual: {quantity: electricity, days: weekdays, of: floors}}
+- ask: Is it cold in the mornings on the top floor?
+  use: {what_is_usual: {quantity: temperature, days: weekdays, from_time: "07:00", to_time: "10:00", place: <the floor>}}
+
+# --- two things together ------------------------------------------------------------------------
+- ask: Does the CO2 go up when more people come in?
+  use: {do_they_move_together: {place: <the place>, quantity: CO2, other_quantity: people, start: <two weeks ago>, end: <now>}}
+- ask: Why was it so warm in there yesterday afternoon?
+  use: {what_else_changed: {place: <the room>, quantity: temperature, start: <yesterday 12:00>, end: <yesterday 18:00>}}
+
+# --- finding a room or a facility ---------------------------------------------------------------
+- ask: I need a quiet room for six people tomorrow at two
+  use: {find_rooms: {seats: 6, free_from: <tomorrow 14:00>, free_to: <tomorrow 15:00>, readings: [{quantity: noise, below: 45}]}}
+- ask: Which rooms are free this afternoon?
+  use: {find_rooms: {free_from: <today 13:00>, free_to: <today 17:00>}}
+- ask: Which lecture rooms have a projector and more than fifty seats?
+  use: {find_rooms: {kind: lecture room, seats: 50, features: [projector]}}
+- ask: How many laboratories are there on each floor?
+  use: {query_tables: {sql: "SELECT floor, COUNT(*) AS rooms FROM rooms WHERE kind LIKE '%laboratory%' GROUP BY floor"}}
+- ask: What is the biggest room in the building?
+  use: {query_tables: {sql: "SELECT name, floor, area_m2 FROM rooms ORDER BY area_m2 DESC LIMIT 5"}}
+- ask: Where are the toilets?
+  use: {find_facility_or_topic: {text: toilets}}
+- ask: Where can I leave my coat?
+  use: {find_facility_or_topic: {text: cloakroom or lockers}}
+- ask: Who do I call when something is broken?
+  use: {find_facility_or_topic: {text: report a fault}}
+- ask: Am I allowed to bring food into the lab?
+  use: {find_facility_or_topic: {text: food and drink policy}}
+  then: {search_documents: {query: food and drink in laboratories}}
+- ask: What must I do when the alarm goes off?
+  use: {find_facility_or_topic: {text: fire alarm evacuation}}
+- ask: Who is responsible for the windows?
+  use: {query_records: {register: Department, where: {looks_after: windows}}}
+
+# --- jobs, faults, outages ----------------------------------------------------------------------
+- ask: Which trade has the most work waiting?
+  use: {query_tables: {sql: "SELECT trade, COUNT(*) AS jobs FROM work_order_log WHERE finished = 0 GROUP BY trade ORDER BY jobs DESC"}}
+  note: "finished = 0 is everything not done yet, whether open or assigned"
+- ask: Which jobs have been waiting longer than a month?
+  use: {query_tables: {sql: "SELECT place, trade, priority, started FROM work_order_log WHERE finished = 0 AND started < '<a month ago>' ORDER BY started"}}
+- ask: How long do repairs usually take?
+  use: {query_tables: {sql: "SELECT trade, COUNT(*) AS jobs, ROUND(AVG(hours) / 24, 1) AS average_days FROM work_order_log WHERE finished = 1 GROUP BY trade"}}
+- ask: How many jobs did we finish last month?
+  use: {query_events: {kind: work order, start: <first day>, end: <last day>, where: {status: closed}}}
+- ask: Has somebody reported the broken door on the second floor?
+  use: {query_tables: {sql: "SELECT place, trade, status, started FROM work_order_log WHERE floor = 2 AND finished = 0 ORDER BY started DESC"}}
+- ask: Which equipment breaks down most often?
+  use: {query_tables: {sql: "SELECT asset, COUNT(*) AS times, ROUND(SUM(hours)) AS hours_out FROM outage_log GROUP BY asset ORDER BY times DESC LIMIT 10"}}
+- ask: How long was the lift out of order this autumn?
+  use: {query_tables: {sql: "SELECT asset, place, started, ended, hours, reason FROM outage_log WHERE asset LIKE '%lift%' AND started >= '<first day>' ORDER BY started"}}
+  then: {find_record: {name: <the lift as it was called>}}
+- ask: Is the lift working?
+  use: {what_is_wrong_now: {}}
+- ask: What broke down or went wrong last week?
+  use: {what_changed: {since: <Monday of last week>, until: <Sunday of last week>}}
+  then: {query_records: {register: Incident record, date_from: <Monday of last week>, date_to: <Sunday of last week>}}
+- ask: Anything urgent I should know about this morning?
+  use: {what_is_wrong_now: {}}
+- ask: Which sensors cannot be trusted?
+  use: {what_is_wrong_now: {about: sensors}}
+- ask: What happened while I was away?
+  use: {what_changed: {since: <the day the person left>}}
+
+# --- registers ----------------------------------------------------------------------------------
+- ask: What has to be inspected next month?
+  use: {what_is_due: {days_ahead: 31}}
+- ask: Is the fire equipment being checked on time?
+  use: {what_is_due: {about: fire, days_ahead: 366}}
+- ask: Which plant is near the end of its life?
+  use: {what_is_due: {days_ahead: 1826}}
+- ask: Which service contracts are about to end?
+  use: {query_records: {register: Contract, date_field: effectiveTo, date_from: <today>, date_to: <six months ahead>}}
+- ask: Who are our contractors?
+  use: {query_records: {register: Contract}}
+- ask: Which spare parts are running low?
+  use: {query_records: {register: Stock item, where: {quantityOnHand: "< minimumLevel"}}}
+  note: a value may be compared with another field of the same row
+- ask: Is this machine still under warranty?
+  use: {query_records: {register: Warranty}}
+- ask: How far are we from our carbon goal?
+  use: {query_records: {register: Sustainability target}}
+- ask: What did we pay for repairs this year?
+  use: {query_records: {register: Cost line}}
+- ask: Were there any accidents last month?
+  use: {query_records: {register: Incident record, date_from: <first day>, date_to: <last day>}}
+- ask: Which risks are not under control?
+  use: {query_records: {register: Hazard control}}
+- ask: Which checks are late?
+  use: {what_is_due: {days_ahead: 0}}
+- ask: Who was trained as a fire warden?
+  use: {query_records: {register: Competency record}}
+- ask: When is the boiler serviced?
+  use: {find_record: {name: boiler}}
+
+# --- bookings, teaching, opening ----------------------------------------------------------------
+- ask: What is on in the lecture room tomorrow?
+  use: {query_events: {kind: booking, place: <the room>, start: <tomorrow 00:00>, end: <tomorrow 23:59>}}
+  then: {query_records: {register: Timetabled session, where: {place: <the room>}, date_from: <tomorrow>, date_to: <tomorrow>}}
+- ask: Do people turn up to the meetings they book?
+  use: {query_events: {kind: booking, start: <a week ago>, end: <now>}}
+  then: {what_is_usual: {quantity: people, days: weekdays, of: rooms, kind: meeting rooms}}
+  note: "a booking shows a plan; the people counted show use"
+- ask: Which rooms are booked the most?
+  use: {query_events: {kind: booking, start: <four weeks ago>, end: <now>, count_by: place}}
+- ask: Are there any public events next week?
+  use: {query_records: {register: Public event, date_from: <next Monday>, date_to: <next Sunday>}}
+- ask: Are you open on Sunday?
+  use: {query_records: {register: Closure period}}
+  then: {find_facility_or_topic: {text: opening hours}}
+
+# --- the building and its data ------------------------------------------------------------------
+- ask: How large is the building and when was it built?
+  use: {about_this_building: {}}
+- ask: What is the highest number of persons allowed inside?
+  use: {about_this_building: {}}
+- ask: What do you measure in here and since when?
+  use: {what_is_measured: {}}
+- ask: How often do the sensors record?
+  use: {what_is_measured: {about: <the quantity>}}
+- ask: Are there gaps in the readings?
+  use: {rank_places: {quantity: <the quantity>, statistic: number of readings, order: lowest first, start: <first day>, end: <last day>}}
+- ask: Which rooms have no temperature sensor?
+  use: {find_places: {text: temperature sensor}}

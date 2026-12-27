@@ -23,6 +23,8 @@ referent_resolver pattern, so unit tests run fully offline.
 
 from __future__ import annotations
 
+import os
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
@@ -119,6 +121,18 @@ def load_modalities(
     Overlay entries replace same-named base entries; new names are appended.
     """
     base_path = config_path or _DEFAULT_CONFIG
+    # Asked once per sensor. Finding out on a mounted folder that nothing has changed took two
+    # milliseconds, seven seconds for a building of 3,500 sensors (BUG-2181).
+    _recent = ("recent", str(base_path), building_id, resolve_building_file, os.getcwd())
+    _seen = _MODALITY_CACHE.get(_recent)
+    if _seen is not None and time.monotonic() - _seen[0] < LOOKS_AGAIN_AFTER_S:
+        return list(_seen[1])
+    specs = _modalities_on_file(base_path, building_id)
+    _MODALITY_CACHE[_recent] = (time.monotonic(), specs)
+    return list(specs)
+
+
+def _modalities_on_file(base_path: Path, building_id: Optional[str]) -> List[ModalitySpec]:
     # WB-15: cached on the config files' modification times. The unit lookup calls this once
     # per sensor, so a building-wide question re-read and re-parsed the YAML 287 times; an
     # edited file still takes effect on the next call because its mtime changes the key.
@@ -155,7 +169,9 @@ def load_modalities(
     return specs
 
 
-_MODALITY_CACHE: Dict[tuple, List["ModalitySpec"]] = {}
+_MODALITY_CACHE: Dict[tuple, Any] = {}
+#: An edited settings file takes effect within this many seconds.
+LOOKS_AGAIN_AFTER_S = 2.0
 
 
 def load_modality_raw(

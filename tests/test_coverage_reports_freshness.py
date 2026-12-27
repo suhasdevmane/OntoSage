@@ -189,3 +189,15 @@ def test_the_window_is_named_once():
     """A window that drifts between surfaces makes two honest numbers disagree."""
     assert "_FRESHNESS_WINDOW_H = 24" in MAIN
     assert MAIN.count("_FRESHNESS_WINDOW_H") >= 6
+
+
+def test_a_store_is_not_read_through_to_learn_which_series_are_fresh():
+    """Each series' newest row answers it; the rows of the window took 41 s for one table."""
+    import inspect
+
+    from orchestrator.services import building_metrics as bm
+
+    source = inspect.getsource(bm.reporting_uuids_by_store)
+    narrow = source.split("if table:")[1].split("else:")[0]
+    assert "GROUP BY `uuid`" in narrow and "HAVING MAX(`datetime`)" in narrow
+    assert "WHERE" not in narrow, "a filter on the time alone reads every row of the window"

@@ -78,6 +78,13 @@ def _slugify(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
+def _made_by(cfg: BuildingConfig) -> str:
+    """The version of the reading: this file and the building's settings for it."""
+    held = hashlib.sha256(Path(__file__).read_bytes())
+    held.update(cfg.model_dump_json().encode("utf-8"))
+    return f"2.0.0+{held.hexdigest()[:12]}"
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -240,7 +247,8 @@ class DWGPipeline:
         floor = int(m.group("floor"))
         cfg = self._load_config(building_id)
 
-        manifest_path = self._manifest_path(building_id, floor)
+        manifest_path = self._manifest_path(building_id, floor, dwg_path.suffix)
+        made_by = _made_by(cfg)
 
         logger.info(
             f"[dwg_pipeline] Ingesting {dwg_path.name} → building={building_id}, floor={floor}"
@@ -251,8 +259,16 @@ class DWGPipeline:
         if manifest_path.exists():
             try:
                 existing = FloorPlanManifest.model_validate_json(manifest_path.read_text("utf-8"))
-                if existing.source_dwg_sha256 == sha:
+                # Not a drawing that gave no room, nor one read by an earlier version of this
+                # file: a fix to the reading must reach the drawings already read.
+                if (
+                    existing.source_dwg_sha256 == sha
+                    and existing.generator_version == made_by
+                    and existing.spaces
+                ):
                     logger.info(f"[dwg_pipeline] {dwg_path.name} unchanged — skipping.")
+                    # The graph may have been filled since: its sensors are matched again.
+                    await self._link_sensor_blocks(existing.blocks, existing.spaces, building_id)
                     return existing
             except Exception:
                 pass
@@ -321,7 +337,7 @@ class DWGPipeline:
             dwg_units=units,
             data_sources=["dwg"],
             generated_at=datetime.utcnow(),
-            generator_version="2.0.0",
+            generator_version=made_by,
             rendered_image=rendered_image,
             pdf_url="",
             bounding_box=bounding_box,
@@ -344,21 +360,31 @@ class DWGPipeline:
 
     # ── Manifest I/O ──────────────────────────────────────────────────────────
 
-    def _manifest_path(self, building_id: str, floor: int) -> Path:
+    def _manifest_path(self, building_id: str, floor: int, suffix: str = ".dwg") -> Path:
+        """One file for each kind of source. A floor drawn as .dwg and as .dxf wrote both to
+        one, so each found the other's fingerprint there and both were read again on every
+        start: twelve drawings, two minutes (BUG-1885)."""
         d = self._manifest_dir / building_id
         d.mkdir(parents=True, exist_ok=True)
-        return d / f"floor_{floor}.dwg_manifest.json"
+        return d / f"floor_{floor}.{suffix.lower().lstrip('.')}_manifest.json"
 
     def load_manifest(self, building_id: str, floor: int) -> Optional[FloorPlanManifest]:
-        """Load a DWG intermediate manifest from disk (synchronous)."""
-        p = self._manifest_path(building_id, floor)
-        if not p.exists():
-            return None
-        try:
-            return FloorPlanManifest.model_validate_json(p.read_text("utf-8"))
-        except Exception as e:
-            logger.warning(f"[dwg_pipeline] Could not load manifest {p}: {e}")
-            return None
+        """Load a DWG intermediate manifest from disk (synchronous).
+
+        A floor's .dxf comes before its .dwg, as in ``ingest_all``, whose last result stands.
+        """
+        for suffix in (".dxf", ".dwg"):
+            p = self._manifest_path(building_id, floor, suffix)
+            if not p.exists():
+                continue
+            try:
+                manifest = FloorPlanManifest.model_validate_json(p.read_text("utf-8"))
+            except Exception as e:
+                logger.warning(f"[dwg_pipeline] Could not load manifest {p}: {e}")
+                continue
+            if suffix == ".dwg" or (self._input_dir / manifest.source_dwg).exists():
+                return manifest
+        return None
 
     # ── Config ────────────────────────────────────────────────────────────────
 

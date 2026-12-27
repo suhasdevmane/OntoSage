@@ -35,7 +35,7 @@ Pure and building-agnostic: English only, no building, room or register names.
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Optional, Sequence, Tuple
 
 # ── 1. hedged, or a verdict on the whole building ───────────────────────────
 
@@ -94,7 +94,9 @@ def _is_information_question(message: str) -> bool:
     return "?" in message or bool(_WH_RE.search(message))
 
 
-_SAFETY_WORD_RE =re.compile(r"\b(?:safe|safety|unsafe|dangerous|secure|security|hazard\w*)\b", re.I)
+_SAFETY_WORD_RE = re.compile(
+    r"\b(?:safe|safety|unsafe|dangerous|secure|security|hazard\w*)\b", re.I
+)
 
 
 def is_hedged_or_verdict(message: str) -> bool:
@@ -168,6 +170,140 @@ def is_question_not_a_fault(message: str) -> bool:
     )
 
 
+# ── 4. an order to log something ────────────────────────────────────────────
+
+#: "Log a fault for it then", "can you report this for me", "file a complaint about the noise".
+#: Not "can I report a fault?", which asks, and not "report on energy", which wants a document.
+_ORDER_TO_LOG_RE = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|and|so|then|now|please|yes|just|(?:can|could|would|will)\s+you|"
+    r"i(?:'d|\s+would)?\s+(?:want|need|like)\s+(?:you\s+)?to|i\s+want\s+to)\W+)*"
+    r"(?:(?:log|raise|file|open|submit|lodge|report|record|put\s+in)\s+(?:an?\s+|another\s+)?(?:new\s+)?"
+    r"(?P<what>fault|ticket|issue|job|problem|defect|complaint|incident|work\s+order|"
+    r"(?:maintenance|repair)\s+request)\b"
+    r"|(?:log|file|submit|lodge|report|record)\s+(?:it|this|that|them)\b"
+    r"(?=\W*(?:$|then\b|for\s+me\b|please\b|now\b|to\s|as\s)))",
+    re.IGNORECASE,
+)
+#: What an order says besides what is wrong.
+_ORDER_FILLING_RE = re.compile(
+    r"\b(?:a|an|the|as|it|this|that|them|there|here|then|please|now|for|about|in|on|at|with|to|of|me|my|"
+    r"us|so|same|one|again|team|estates|facilities|maintenance|fault|ticket|issue|job|problem|"
+    r"defect|complaint|incident|request|work|order|floor|room|zone|lab|office)\b|[\W\d_]+",
+    re.IGNORECASE,
+)
+
+
+#: "For the coldest room", "in that lab": where, and not what is wrong there.
+_ORDER_WHERE_RE = re.compile(
+    r"\b(?:for|in|on|at|about|with)\s+(?:(?:the|that|this|an?)\s+)?(?:[\w-]+\s+){0,2}?(?:room|floor|zone|"
+    r"lab|office|building|lift|area|space|corridor)\b(?!\s+[a-z])",
+    re.IGNORECASE,
+)
+
+
+def order_to_log(message: str) -> str:
+    """The kind of report an order asks to have logged ("maintenance", "complaint"), or ""."""
+    found = _ORDER_TO_LOG_RE.match(message or "")
+    if not found:
+        return ""
+    return "complaint" if (found.group("what") or "").lower() == "complaint" else "maintenance"
+
+
+def orders_and_says_nothing(message: str) -> bool:
+    """Whether an order to log a report leaves out what is wrong.
+
+    "Log a fault for it then" was looked for in five registers and answered "I cannot log a
+    fault". Filed as it stands, it would send somebody to look for a fault nobody described.
+    """
+    found = _ORDER_TO_LOG_RE.match(message or "")
+    if not found or states_a_fault_or_hazard(message):
+        return False
+    rest = _ORDER_WHERE_RE.sub(" ", message[found.end() :])
+    return not _ORDER_FILLING_RE.sub(" ", rest).split()
+
+
+# ── 5. an order that rests on what was said before ──────────────────────────
+
+#: "OK, can someone come and have a look?", "send somebody up", "can you get that fixed?"
+_FOR_SOMEBODY_RE = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|and|so|then|well|right|now|please|yes)\W+)*(?:"
+    r"(?:can|could|will|would)\s+(?:someone|somebody|anyone|anybody|they|the\s+team|estates|facilities)"
+    r"\s+(?:please\s+|just\s+)?(?:(?:come|pop|go)\b[\w\s]{0,40}|(?:have|take)\s+a\s+look\b"
+    r"(?:\s+(?:at\s+)?(?:it|this|that|them))?|(?:fix|check|repair|sort(?:\s+out)?|see\s+to|look\s+(?:at|into)|"
+    r"deal\s+with)\s+(?:it|this|that|them)(?:\s+out)?)"
+    r"|(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?(?:send\s+(?:someone|somebody|an?\s+engineer)\b"
+    r"[\w\s]{0,30}|(?:get|have)\s+(?:it|this|that|them)\s+(?:fixed|sorted|repaired|looked\s+at|checked|"
+    r"seen\s+to))"
+    r")(?:\s+(?:please|then|now|today|soon|for\s+me))*\W*$",
+    re.IGNORECASE,
+)
+#: What people say of a thing that is not as it should be, beside the words for faults.
+_TROUBLE_RE = re.compile(
+    r"\bkeeps?\s+(?:on\s+)?\w+ing\b"
+    r"|\b(?:too|really|very|so|(?:a\s+)?bit|quite)\s+(?:hot|cold|warm|chilly|stuffy|noisy|loud|dark|bright|"
+    r"damp|dirty|smelly|draughty|humid|dry)\b"
+    r"|\b(?:damp|dirty|filthy|stuffy|draughty|mouldy|flickering|overflowing|unusable)\b"
+    r"|\b(?:is|are|it's|has\s+gone|have\s+gone|went)\s+(?:down|dead|off|missing|loose|empty)\b"
+    r"|\bout\s+of\s+(?:action|use|service|order)\b"
+    r"|\b(?:not|never|n't)\s+(?:been\s+|be\s+)?(?:work|clean|empt|clos|open|lock|flush|cool|heat|charg|connect)\w*"
+    r"|\bcan(?:no|'|\u2019)t\s+(?:connect|open|close|lock|hear|see|log|print)\b",
+    re.IGNORECASE,
+)
+_REPORT_ID_RE = re.compile(r"\bREP-[A-Z0-9]{6}\b")
+#: Messages gone back over for what was said to be wrong.
+_LOOK_BACK = 12
+
+
+def asks_for_somebody(message: str) -> bool:
+    """Whether a message only asks that somebody comes or puts it right, and not what."""
+    return bool(_FOR_SOMEBODY_RE.match(message or ""))
+
+
+def says_something_is_wrong(message: str) -> bool:
+    """Whether a message tells of something that is not as it should be, and asks nothing."""
+    said = (message or "").strip()
+    if not said or "?" in said or _QUESTION_OPENER_RE.search(said):
+        return False
+    return states_a_fault_or_hazard(said) or bool(_TROUBLE_RE.search(said))
+
+
+def order_in_full(latest: str, before: Sequence[Tuple[str, str]]) -> Optional[str]:
+    """An order that leaves out what is wrong, with what the person said of it, or None.
+
+    "The wifi keeps dropping on four", and three turns later "can you report it for me", was
+    answered "What is wrong, and where is it?". "Can someone come and have a look?", after a
+    complaint that had been logged, was told about a leak alarm of August (BUG-2154).
+
+    ``before`` is the conversation up to this message, as (role, text). What was logged since it
+    was said is not logged a second time: the person is told how that report stands.
+    """
+    if not (orders_and_says_nothing(latest) or asks_for_somebody(latest)):
+        return None
+    turns = list(before)[-_LOOK_BACK:]
+    for i in range(len(turns) - 1, -1, -1):
+        role, text = turns[i]
+        if role != "user" or not says_something_is_wrong(text):
+            continue
+        logged = [
+            r for who, said in turns[i:] if who != "user" for r in _REPORT_ID_RE.findall(said)
+        ]
+        if logged:
+            return f"What is the status of {logged[0]}?"
+        from orchestrator.services.referent_resolver import floor_in_short
+
+        floor = floor_in_short(text)
+        where = f" (floor {floor})" if floor is not None else ""
+        return f"Log a fault: {text.strip().rstrip('.!')}{where}"
+    return None
+
+
+NOTHING_SAID_REPLY = (
+    "I can record that for the building team. **What is wrong, and where is it?** One sentence is "
+    "enough, for example *the radiator in the meeting room on floor 3 is cold*. Nothing has been "
+    "filed yet; you will get a reference number when it is."
+)
+
+
 QUESTION_REPLY = (
     "**I read that as a question, so nothing has been filed.** If something is broken or unsafe, "
     "tell me what it is and where and I will log it; otherwise ask again as a question about the "
@@ -214,4 +350,6 @@ def reply_for(message: str) -> str:
 
 def clarification_for(message: str) -> Optional[str]:
     """The clarification text when ``message`` is not a report, else None."""
+    if orders_and_says_nothing(message):
+        return NOTHING_SAID_REPLY
     return reply_for(message) if is_not_a_report(message) else None

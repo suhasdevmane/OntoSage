@@ -278,7 +278,37 @@ async def collect_status(answerability: Optional[Dict[str, Any]] = None) -> Dict
         "steps_total": len(steps),
         "steps": steps,
         "capabilities": await _capability_report(),
+        "read_back": await read_back_report(),
     }
+
+
+async def read_back_report() -> Dict[str, Any]:
+    """What the lookups found in this building's model, and what to put right in it.
+
+    The steps say that a file was loaded. This says what was understood of it: sensors in no
+    place, stores that are not registered, and what a sensor without a unit is taken to read in.
+    Degrades to an empty report, like the capabilities above.
+    """
+    try:
+        from orchestrator.services import admin_config
+        from orchestrator.services.agent import catalogue, read_back
+        from orchestrator.services.deliberation.live import sparql_exec
+
+        stores = {
+            str(d.get("key") or d.get("name") or ""): d for d in admin_config.read_databases()
+        }
+        namespace = getattr(settings, "BUILDING_NAMESPACE", "") or ""
+        return await read_back.read_back(
+            sparql_exec,
+            namespace,
+            {key: d for key, d in stores.items() if key} or None,
+            getattr(settings, "BUILDING_ID", ""),
+            sum(1 for p in _input_root().rglob("*") if p.suffix.lower() in (".dwg", ".dxf")),
+            await catalogue.current(sparql_exec, namespace),
+        )
+    except Exception as exc:
+        logger.warning(f"[onboarding] read-back unavailable: {type(exc).__name__}: {exc}")
+        return {}
 
 
 async def _capability_report() -> List[Dict[str, Any]]:

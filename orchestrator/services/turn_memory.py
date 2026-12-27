@@ -34,6 +34,10 @@ _CARRY_FORWARD_KEYS = {
     # this carry-forward the token set by dialogue_agent.rewrite_to_standalone would
     # never survive past the one turn that stated it.
     "remembered_location",
+    # Plan of 24 December 2026, S5: what the turn's lookups were (tool and arguments, never a
+    # result), so the next turn's "and the day before?" keeps its place and hours. Read from the
+    # most recent turn only, and handed on once (``agent.first_attempt.start_turn``).
+    "agent_focus",
 }
 _SUMMARY_MAX_CHARS = 300
 # How many older rows the rolling summary may scan in one turn. Above the Postgres

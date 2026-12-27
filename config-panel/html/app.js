@@ -631,9 +631,11 @@ async function showDataPreview(key, table) {
     open("preview-modal");
   } catch (e) { toast(e.message, "err"); }
 }
+const usualPort = (type) => (type.startsWith("mysql") ? "3306" : "5432");
 async function testNewConnection() {
   const spec = {
-    type: $("db-type").value, host: $("db-host").value.trim(), port: $("db-port").value.trim() || "3306",
+    type: $("db-type").value, host: $("db-host").value.trim(),
+    port: $("db-port").value.trim() || usualPort($("db-type").value),
     user: $("db-user").value.trim(), password: $("db-pass").value, database: $("db-name").value.trim(),
   };
   if (!spec.host) return err("db-err", "Enter a host to test.");
@@ -745,12 +747,12 @@ async function wizStep1Next() {
   } else {
     const spec = {
       key: $("wiz-nkey").value.trim(), type: $("wiz-ntype").value, host: $("wiz-nhost").value.trim(),
-      port: $("wiz-nport").value.trim() || "3306", user: $("wiz-nuser").value.trim(),
+      port: $("wiz-nport").value.trim() || usualPort($("wiz-ntype").value), user: $("wiz-nuser").value.trim(),
       password: $("wiz-npass").value, database: $("wiz-ndb").value.trim(),
-      table: $("wiz-ntable").value.trim(),
+      table: $("wiz-ntable").value.trim(), columns: $("wiz-ncols").value.trim(),
     };
     if (!spec.key || !spec.host) return err("wiz-err-1", "Key and Host are required.");
-    if (spec.type === "mysql_narrow" && !spec.table) return err("wiz-err-1", "mysql_narrow needs a Narrow table.");
+    if (spec.type === "mysql_narrow" && !spec.table) return err("wiz-err-1", "Name the table with the readings.");
     try {
       const { body } = await api("/api/v1/admin/databases", { method: "POST", body: JSON.stringify(spec) });
       if (!body.success) return err("wiz-err-1", body.error || "failed");
@@ -840,7 +842,8 @@ async function loadDemoDatabase() {
     $("db-user").value = c.user || "";
     $("db-pass").value = c.password || "";
     $("db-name").value = c.database || "";
-    if ($("db-table")) $("db-table").value = c.table || "";
+    $("db-table").value = c.table || "";
+    $("db-cols").value = "";
     $("db-err").hidden = true;
     $("db-test-status").innerHTML = "";
     open("db-modal");
@@ -888,12 +891,12 @@ async function submitSensors() {
 async function createDatabase() {
   const spec = {
     key: $("db-key").value.trim(), type: $("db-type").value, host: $("db-host").value.trim(),
-    port: $("db-port").value.trim() || "3306", user: $("db-user").value.trim(),
+    port: $("db-port").value.trim() || usualPort($("db-type").value), user: $("db-user").value.trim(),
     password: $("db-pass").value, database: $("db-name").value.trim(),
-    table: $("db-table") ? $("db-table").value.trim() : "",
+    table: $("db-table").value.trim(), columns: $("db-cols").value.trim(),
   };
   if (!spec.key || !spec.host) return err("db-err", "Key and Host are required.");
-  if (spec.type === "mysql_narrow" && !spec.table) return err("db-err", "mysql_narrow needs a Narrow table.");
+  if (spec.type === "mysql_narrow" && !spec.table) return err("db-err", "Name the table with the readings.");
   try {
     const { body } = await api("/api/v1/admin/databases", { method: "POST", body: JSON.stringify(spec) });
     if (body.success) {
@@ -1651,6 +1654,33 @@ async function rebuildSim() {
   } catch (e) { toast(e.message, "err"); }
 }
 
+// ── What was read in the building's files ───────────────────────────────────────
+const READ_BACK_EFFECT = {
+  stops: "Nothing can be answered", misleads: "Answers may be wrong", narrows: "Fewer questions can be answered",
+};
+async function loadReadBack() {
+  const out = $("read-back-out");
+  if (!state.token) { out.innerHTML = '<p class="hint">Sign in as admin to view.</p>'; return; }
+  const btn = $("read-back");
+  btn.disabled = true;
+  out.innerHTML = '<p class="hint">Reading the model…</p>';
+  try {
+    const { body } = await api("/api/v1/admin/onboarding/read-back");
+    const r = body.data || {};
+    if (r.rooms === undefined) { out.innerHTML = '<p class="err">The model could not be read.</p>'; return; }
+    const rows = (r.to_put_right || []).map((f) => `<tr>
+        <td>${esc(READ_BACK_EFFECT[f.weight] || f.weight)}</td>
+        <td>${esc(f.what)}${f.for_example ? ` <span class="hint">(such as ${esc(f.for_example.join(", "))})</span>` : ""}</td>
+        <td>${esc(f.do)}</td></tr>`).join("");
+    out.innerHTML = `<p><b>${esc(r.building || "No building found")}</b>: ${r.floors} floors, ${r.rooms} rooms
+        (${r.rooms_with_a_reading} with a reading), ${r.equipment} pieces of equipment,
+        ${r.sensors_with_readings} sensors with stored readings and ${r.sensors_without} without.</p>` +
+      (rows ? `<div class="audit-scroll"><table class="audit-table"><thead><tr><th>Effect</th><th>What was found</th><th>What to do</th></tr></thead><tbody>${rows}</tbody></table></div>`
+            : '<p class="hint">Nothing to put right.</p>');
+  } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+  finally { btn.disabled = false; }
+}
+
 async function loadCapabilities() {
   if (!state.token) { $("cap-list").innerHTML = '<p class="hint">Sign in as admin to view capabilities.</p>'; return; }
   try {
@@ -2008,6 +2038,7 @@ $("fp-upload")?.addEventListener("click", uploadFloorPlan);
 $("bldg-save").addEventListener("click", saveBuildingConfig);
 $("sim-rebuild").addEventListener("click", rebuildSim);
 $("sim-refresh").addEventListener("click", loadSimStatus);
+$("read-back").addEventListener("click", loadReadBack);
 $("refresh-health").addEventListener("click", loadHealth);
 $("health-auto").addEventListener("change", (e) => toggleHealthAuto(e.target.checked));
 $("theme-btn").addEventListener("click", toggleTheme);

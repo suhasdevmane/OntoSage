@@ -393,7 +393,7 @@ services:
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/redis:/data
     command: >
       redis-server --appendonly yes --appendfsync everysec --save 900 1 --save
-      300 10 --save 60 10000 --maxmemory 4gb --maxmemory-policy allkeys-lru --hz
+      300 10 --save 60 10000 --maxmemory 4gb --maxmemory-policy volatile-ttl --hz
       20
     networks:
       - ontobot-agentic

@@ -204,3 +204,19 @@ def test_plurals_of_class_names_are_english():
     """ "survey" -> "surveys", not "surveies" — the y/ies rule needs a consonant."""
     assert "condition surveys" in _terms_for("ConditionSurvey", "Condition survey")
     assert "warranties" in _terms_for("Warranty", "Warranty")
+
+
+def test_a_graph_that_infers_does_not_make_the_parent_class_a_register():
+    """BUG-1807: "what peak did Room 2.67 record?" matched a register called "Record"."""
+    import asyncio
+
+    from orchestrator.services import record_registry as rr
+
+    async def inferring(_query, limit=200):
+        names = ("Record", "IntervalRecord", "Warranty", "Booking")
+        return {
+            "ok": True,
+            "rows": [{"cls": f"http://ontosage.org/capabilities#{n}"} for n in names],
+        }
+
+    assert asyncio.run(rr._discover_record_classes(inferring)) == ("Booking", "Warranty")

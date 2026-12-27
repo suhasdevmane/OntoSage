@@ -51,8 +51,23 @@ MAX_IDS_LISTED = 15
 _OVERDUE_RE = re.compile(
     r"\b(overdue|past\s+due|late|behind\s+schedule|out\s+of\s+date|lapsed)\b", re.I
 )
-_DUE_COLUMN_RE = re.compile(r"(due|deadline)$", re.I)
-_CLOSED_STATUSES = {"completed", "closed", "void", "cancelled", "canceled", "withdrawn", "retired"}
+#: `dueDate` too: ten inspections with dates in September were listed and none called overdue,
+#: because only a column ENDING in "due" was read (BUG-1944).
+_DUE_COLUMN_RE = re.compile(r"(?:due|deadline)(?:date|on|by)?$", re.I)
+_CLOSED_STATUSES = {
+    "completed",
+    "done",
+    "closed",
+    "void",
+    "cancelled",
+    "canceled",
+    "withdrawn",
+    "retired",
+}
+#: A narration that says nothing is late, however it lists the dates.
+_DENIES_OVERDUE_RE = re.compile(
+    r"\b(?:no|none|not|nothing|never|neither)\b[^.\n]{0,80}\boverdue\b", re.I
+)
 
 #: Fields the lifter stamps on every record — provenance, not content anyone asks about.
 _PROVENANCE_FIELDS = frozenset(
@@ -1608,7 +1623,15 @@ def passed_end_line(narration: str, rows: List[Dict], today: Optional[date]) -> 
 
 
 def completeness_line(narration: str, missing: List[str]) -> str:
-    """A system-written line naming past-due records the narration did not mention, or ""."""
+    """A system-written line naming past-due records the narration did not mention, or "".
+
+    All of them when it lists them and says that none is overdue (BUG-1944).
+    """
+    if missing and _DENIES_OVERDUE_RE.search(narration or ""):
+        return (
+            "\n\n**Their due date has passed**, though the register does not mark them overdue "
+            "(stated by the system from the register): " + "; ".join(missing[:MAX_IDS_LISTED]) + "."
+        )
     unmentioned = [m for m in missing if m.split(" (")[0] not in (narration or "")]
     if not unmentioned:
         return ""

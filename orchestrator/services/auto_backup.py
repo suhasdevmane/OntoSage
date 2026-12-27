@@ -16,6 +16,13 @@ What one archive holds (the orchestrator container's view; the host script is se
                               in that .env, so this member adds nothing a holder of the .env does
                               not already have; it is kept so that a restore has the whole config.
 
+The config/ members change rarely and are most of the archive (253 MB of files on bldg1). They
+are written when they have changed since the last archive that holds them, and in the first run
+of each process. Between those, an archive holds the user data only: its name ends in
+``-data.enc`` and its manifest names the archive to take the configuration from. Writing the
+whole tree every ten minutes took one to three minutes each time, and the answers given
+meanwhile took half as long again (BUG-1823).
+
 Not included, by design: the sensor store (MySQL sensordb, ~9 GB), Redis, Qdrant, Ollama,
 Open WebUI / Mongo transcripts, and the GraphDB raw store (the TTL files in input/ rebuild it).
 
@@ -44,6 +51,8 @@ FORMAT_NAME = "ontosage-encrypted-backup"
 FORMAT_VERSION = 1
 ARCHIVE_PREFIX = "ontosage-auto-"
 ARCHIVE_SUFFIX = ".enc"
+#: Ends the name of an archive that holds the user data only.
+DATA_ONLY_SUFFIX = "-data" + ARCHIVE_SUFFIX
 #: Pause between a request and its run, so the answer's own writes (the assistant message is
 #: saved after the turn-memory hook) land before the dump reads the database.
 SETTLE_S = 20.0
@@ -120,15 +129,28 @@ def config_members(app_root: Path) -> Tuple[List[Member], List[dict]]:
     return members, skipped
 
 
+def fingerprint(members: List[Member]) -> Tuple[Tuple[str, int, int], ...]:
+    """What tells one state of the configuration from another: names, sizes and change times."""
+    found = []
+    for name, path in members:
+        stat = path.stat()
+        found.append((name, stat.st_size, stat.st_mtime_ns))
+    return tuple(found)
+
+
 def prune_auto(out_dir: Path, keep: int) -> List[Path]:
     """Delete the oldest ontosage-auto-*.enc archives beyond the newest `keep`.
 
     Touches nothing else in the folder. `keep` is floored at 1: a misconfigured zero must not
-    delete the only good backup.
+    delete the only good backup. The configuration the oldest kept archive goes with is kept
+    too: an archive of user data alone is restored with the whole archive before it.
     """
     keep = max(1, int(keep))
     archives = sorted(out_dir.glob(f"{ARCHIVE_PREFIX}*{ARCHIVE_SUFFIX}"))
     doomed = archives[:-keep] if len(archives) > keep else []
+    if doomed and archives[-keep].name.endswith(DATA_ONLY_SUFFIX):
+        whole = [p for p in doomed if not p.name.endswith(DATA_ONLY_SUFFIX)]
+        doomed = [p for p in doomed if p not in whole[-1:]]
     for path in doomed:
         path.unlink()
     return doomed
@@ -167,6 +189,9 @@ class AutoBackupService:
         self._worker: Optional[asyncio.Task] = None
         self._last_start: Optional[float] = None
         self._last_success_mono: Optional[float] = None
+        #: The newest archive that holds the configuration, and the state it holds.
+        self._config_in: Optional[Path] = None
+        self._config_state: Optional[Tuple[Tuple[str, int, int], ...]] = None
 
         self.successes = 0
         self.failures = 0
@@ -238,7 +263,6 @@ class AutoBackupService:
         now = _utc_now()
         self.last_attempt_utc = now.isoformat()
         stamp = now.strftime("%Y%m%dT%H%M%SZ")
-        out_path = self._out_dir / f"{ARCHIVE_PREFIX}{stamp}{ARCHIVE_SUFFIX}"
         staging = Path(tempfile.mkdtemp(prefix="ontosage-auto-stage-"))
         try:
             pool = self._pool_getter()
@@ -248,7 +272,16 @@ class AutoBackupService:
 
             db_members = await export_postgres(pool, staging)
             cfg_members, skipped = config_members(self._app_root)
-            members = db_members + cfg_members
+            state = fingerprint(cfg_members)
+            held = self._config_in
+            whole = held is None or state != self._config_state or not held.is_file()
+            if not whole:
+                skipped.append(
+                    {"source": "config", "reason": f"unchanged since {held.name}, which holds it"}
+                )
+            members = db_members + (cfg_members if whole else [])
+            suffix = ARCHIVE_SUFFIX if whole else DATA_ONLY_SUFFIX
+            out_path = self._out_dir / f"{ARCHIVE_PREFIX}{stamp}{suffix}"
             header = {
                 "format": FORMAT_NAME,
                 "format_version": FORMAT_VERSION,
@@ -262,6 +295,8 @@ class AutoBackupService:
             await loop.run_in_executor(
                 None, write_archive, out_path, self._passphrase, members, header
             )
+            if whole:
+                self._config_in, self._config_state = out_path, state
             pruned = await loop.run_in_executor(None, prune_auto, self._out_dir, self._keep)
             size = out_path.stat().st_size
             self.successes += 1

@@ -719,6 +719,68 @@ def explicit_date_bounds(
     )
 
 
+def clock_windows_of_one_day(
+    text: str, tz_name: Optional[str] = None, now: Optional[datetime] = None
+) -> Optional[List[Tuple[str, str, int, int]]]:
+    """TWO clock windows written out on ONE day, in the order written, or None.
+
+    "On 4 August 2026, was it warmer in the morning (09:00 to 12:00) or the afternoon (13:00 to
+    17:00)?" names one day and two windows inside it. ``explicit_date_bounds`` reads one window a
+    question and takes the first clock span it meets, so a lane given this question fetched a
+    single window and then said, truthfully, that it had no second figure to compare (keyed
+    benchmark, 24 December 2026: 0 of 9 across three runs).
+
+    Each item is ``(start, end, start_minute, end_minute)``: store-clock ``STAMP`` bounds, end
+    inclusive, and the minutes after local midnight as the reader wrote them, for a label.
+
+    The DAY is read by the functions that already own that reading, from the text with the two
+    clock spans set aside, and must come back as exactly one local day. Refused, because each
+    would be a guess: one clock span or three; a span that runs backwards or past midnight; two
+    spans that overlap; and a period that is not one whole day (two dates, a week, a month, no
+    date at all). ``now`` is building-local wall time, as for ``explicit_date_bounds``.
+    """
+    low = (text or "").lower()
+    spans = list(_TIME_SPAN.finditer(low))
+    if len(spans) != 2:
+        return None
+    rest = low
+    for m in reversed(spans):
+        rest = rest[: m.start()] + " " * (m.end() - m.start()) + rest[m.end() :]
+    day = calendar_day_bounds(rest, tz_name, now=now) or explicit_date_bounds(
+        rest, tz_name, now=now
+    )
+    if not day:
+        return None
+    try:
+        first = to_local(datetime.strptime(day[0], STAMP), tz_name)
+        last = to_local(datetime.strptime(day[1], STAMP), tz_name)
+    except ValueError:  # pragma: no cover - both owners return STAMP strings
+        return None
+    if (first.hour, first.minute, first.second) != (0, 0, 0):
+        return None
+    if last != first + timedelta(days=1) - timedelta(seconds=1):
+        return None  # a week, a month or a part of a day: not one whole local day
+    minutes: List[Tuple[int, int]] = []
+    for m in spans:
+        t0 = _clock_minutes(m.group(1), is_end=False)
+        t1 = _clock_minutes(m.group(2), is_end=True)
+        if t0 is None or t1 is None or t1 <= t0:
+            return None
+        minutes.append((t0, t1))
+    (a0, a1), (b0, b1) = minutes
+    if a0 < b1 and b0 < a1:
+        return None  # overlapping windows share readings; which is "higher" is then not clean
+    return [
+        (
+            to_store(first + timedelta(minutes=t0), tz_name).strftime(STAMP),
+            to_store(first + timedelta(minutes=t1) - timedelta(seconds=1), tz_name).strftime(STAMP),
+            t0,
+            t1,
+        )
+        for t0, t1 in minutes
+    ]
+
+
 # ── A DAY NAMED WITHOUT A YEAR (CAVEAT-1616) ────────────────────────────────────────────────
 #
 # "How much energy did the solar panels produce on Wednesday?" read ten days of readings and said

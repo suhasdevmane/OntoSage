@@ -174,6 +174,24 @@ def _building_namespace_from_graph(graph, building_prefix: str) -> Optional[str]
     return None
 
 
+def _names_something_in(graph, namespace: str) -> bool:
+    """Whether the file describes anything of this namespace, under whatever prefix."""
+    return bool(namespace) and any(str(s).startswith(namespace) for s in graph.subjects())
+
+
+def _namespaces_described(graph) -> List[str]:
+    """The namespaces of the things a file describes, the most used first."""
+    from collections import Counter
+
+    held: Counter = Counter()
+    for s in set(graph.subjects()):
+        iri = str(s)
+        cut = max(iri.rfind("#"), iri.rfind("/"))
+        if "://" in iri and cut > iri.index("://") + 2:
+            held[iri[: cut + 1]] += 1
+    return [ns for ns, _ in held.most_common()]
+
+
 def _count_triples_in_namespace(graph, namespace: str) -> int:
     """Count triples whose subject lives under `namespace`.
 
@@ -339,7 +357,19 @@ def validate_building_ttls(
 
         ttl_ns = _building_namespace_from_graph(graph, building_prefix)
 
+        if ttl_ns is None and _names_something_in(graph, report.declared_namespace):
+            # The author wrote another label for the same namespace. A label is local to its file
+            # and gone once it is read, so a sound model was refused for its spelling (BUG-2180).
+            continue
+
         if ttl_ns is None:
+            held = _namespaces_described(graph)
+            instead = (
+                f" What it describes is in <{held[0]}>: if that is the building's, write it as "
+                "ontology_namespace in building.yaml."
+                if held
+                else ""
+            )
             report.issues.append(
                 TTLValidationIssue(
                     severity="HARD_FAIL",
@@ -347,7 +377,7 @@ def validate_building_ttls(
                     message=(
                         f"@prefix {building_prefix}: declaration is MISSING. "
                         f"Add `@prefix {building_prefix}: <{report.declared_namespace}> .` "
-                        f"to the top of this file."
+                        f"to the top of this file.{instead}"
                     ),
                 )
             )

@@ -191,7 +191,12 @@ def test_to_dict_keys():
     # `semantic` distinguishes a lay term the ontology knows from a concept the model reasoned out
     # when no term matched, so the two can be counted apart when the vocabulary is reviewed.
     assert set(d.keys()) == {
-        "concept_id", "lay_term", "brick_classes", "recipe_id", "confidence", "semantic",
+        "concept_id",
+        "lay_term",
+        "brick_classes",
+        "recipe_id",
+        "confidence",
+        "semantic",
     }
     assert d["brick_classes"] == ["brick:CO2_Level_Sensor"]
     assert d["semantic"] is False
@@ -253,3 +258,21 @@ def test_parse_bindings_groups_by_concept():
     assert "brick:CO2_Level_Sensor" in entry["brick_classes"]
     assert entry["recipe_id"] == "co2_threshold"
     assert entry["confidence"] == "high"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_the_model_is_not_asked_when_the_caller_says_so(monkeypatch):
+    """A turn the tool loop has answered needs the declared terms only (BUG-1815)."""
+    resolver = _resolver_with_map(_SAMPLE_MAP)
+    asked = []
+
+    async def fallback(text, concept_map, exclude=()):
+        asked.append(text)
+        return []
+
+    monkeypatch.setattr(resolver, "_semantic_fallback", fallback)
+    assert [m.concept_id for m in await resolver.resolve("Is it stuffy?", ask_model=False)]
+    assert await resolver.resolve("Which one hums?", ask_model=False) == [] and asked == []
+    await resolver.resolve("Which one hums?")
+    assert asked == ["Which one hums?"]

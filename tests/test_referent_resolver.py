@@ -31,8 +31,10 @@ def _exec_factory(exists_uris, suggest_uris):
     """Return an async SPARQL exec that answers existence vs suggestion queries."""
 
     async def _exec(query: str) -> dict:
-        # The suggestion query is the only one using the dotted-id REGEX filter.
-        if "REGEX" in query:
+        # The suggestion query is the only one that reads every triple; the labels are read by "?l".
+        if "rdfs:label ?l" in query:
+            return {"results": {"bindings": [{"l": {"value": u}} for u in exists_uris]}}
+        if "?s ?p ?o" in query:
             return _sparql_json(*suggest_uris)
         return _sparql_json(*exists_uris)
 

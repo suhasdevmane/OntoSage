@@ -43,7 +43,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 
 import yaml
 from pydantic import BaseModel, Field
@@ -220,6 +220,8 @@ class RulesEngine:
         #: rule_id -> what that rule watched on its most recent resolution (TODO-528).
         self._coverage: Dict[str, RuleCoverage] = {}
         self._notifier = notifier or self._default_notifier
+        #: The ids of the rules that came from people and not from the building's file.
+        self._personal: Set[str] = set()
 
     # ── Coverage: what a rule actually watches ───────────────────────────────
 
@@ -337,12 +339,24 @@ class RulesEngine:
         return list(self._rules)
 
     async def load_user_rules(self) -> int:
-        """Append user-tier alert rules (from Redis) to the evaluation cycle. Returns count added."""
+        """Take up people's own alert rules (from Redis), and drop those deleted since.
+
+        Returns the count added. A rule that names its sensors is checked by ``agent/watch.py``.
+        """
         try:
             from orchestrator.services.user_alert_store import get_user_alert_store
 
             store = get_user_alert_store()
-            docs = await store.get_all_building_alerts(self._building_id)
+            docs = [
+                d
+                for d in await store.get_all_building_alerts(self._building_id)
+                if not d.get("watch")
+            ]
+            # A deleted one went on firing until the orchestrator was restarted.
+            gone = self._personal - {str(d.get("id")) for d in docs}
+            if gone:
+                self._rules = [r for r in self._rules if r.id not in gone]
+                self._personal -= gone
             added = 0
             existing_ids = {r.id for r in self._rules}
             for doc in docs:
@@ -351,6 +365,7 @@ class RulesEngine:
                 try:
                     rule = EcaRule(**{k: v for k, v in doc.items() if k != "user_id"})
                     self._rules.append(rule)
+                    self._personal.add(rule.id)
                     added += 1
                 except Exception as e:
                     logger.debug(f"[rules_engine] user rule parse error: {e}")

@@ -1,0 +1,113 @@
+{
+  "_note": "Development-half phrasings of part B. The sealed half uses a different file that is not in the repository. Slots are filled by part_b.py.",
+  "which_records": [
+    "Which {records} have the {field} '{value}'?",
+    "List the {records} whose {field} is '{value}'.",
+    "Which of the building's {records} are recorded with {field} '{value}'?"
+  ],
+  "which_rooms": [
+    "Which rooms on {floor} had an average {q} above {thr} {unit} between {t1} and {t2} on {date}?",
+    "On {date}, {t1} to {t2}, which {floor} rooms averaged more than {thr} {unit} for {q}?",
+    "List the rooms on {floor} where the average {q} was over {thr} {unit} on {date} from {t1} to {t2}."
+  ],
+  "rank_rooms": [
+    "Which room on {floor} had the {order} average {q} between {t1} and {t2} on {date}?",
+    "On {date} from {t1} to {t2}, which {floor} room was {order} for average {q}?",
+    "Of the rooms on {floor}, which one had the {order} average {q} on {date}, {t1} to {t2}?"
+  ],
+  "compare_days": [
+    "In {place}, was the average {q} between {t1} and {t2} higher on {date_a} or on {date_b}?",
+    "Compare {place} on {date_a} and {date_b}: on which day was the average {q} from {t1} to {t2} higher?",
+    "Which day had the higher average {q} in {place} from {t1} to {t2}, {date_a} or {date_b}?"
+  ],
+  "events_count": [
+    "How many {events} {verb} {when}?",
+    "What was the number of {events} that {verb} {when}?",
+    "Tell me how many {events} {verb} {when}."
+  ],
+  "events_in_room": [
+    "How many {events} did {place} have {when}?",
+    "{when}, how many {events} were there in {place}?",
+    "Count the {events} for {place} {when}."
+  ],
+  "timetable_count": [
+    "How many {records} are there in {place} on {date}?",
+    "On {date}, how many {records} does {place} have?",
+    "Count the {records} in {place} on {date}."
+  ],
+  "timetable_start": [
+    "What time does the first timetabled session in {place} start on {date}?",
+    "On {date}, when does teaching first start in {place} according to the timetable?",
+    "When is the earliest timetabled session in {place} on {date}?"
+  ],
+  "timetable_what": [
+    "What is timetabled in {place} on {date}?",
+    "Which sessions are timetabled in {place} on {date}?",
+    "Show me the timetable for {place} on {date}."
+  ],
+  "where_is": [
+    "Where can I find {a_thing}?",
+    "I'm looking for {a_thing}. Where is the nearest one?",
+    "Where in the building is there {a_thing}?"
+  ],
+  "who_contact": [
+    "Who should I contact about this: {topic}?",
+    "I need to report something ({topic}). Who do I get in touch with?",
+    "What are the contact details for {topic}?"
+  ],
+  "no_facility": [
+    "Where can I find {a_thing}?",
+    "Is there {a_thing} in the building, and where?",
+    "I'm looking for {a_thing}. Where is it?"
+  ],
+  "no_asset": [
+    "When was the {thing} last serviced?",
+    "When was the building's {thing} last inspected?",
+    "What date was the {thing} last serviced?"
+  ],
+  "talk_first": [
+    "What was the {stat} {q} in {place} between {t1} and {t2} on {date}?",
+    "On {date}, from {t1} to {t2}, what {stat} {q} did {place} record?",
+    "Give me the {stat} {q} for {place} on {date}, {t1} to {t2}."
+  ],
+  "talk_day_before": [
+    "And the day before?",
+    "What about the previous day, same hours?",
+    "How was it one day earlier?"
+  ],
+  "talk_which_day": [
+    "Which of the two days was higher?",
+    "So on which day was it higher?",
+    "Which day had the higher average, then?"
+  ],
+  "talk_correction": [
+    "Sorry, I meant {place_b}.",
+    "I should have said {place_b}, not that room.",
+    "Wrong room, it's {place_b} I need."
+  ],
+  "talk_highest": [
+    "And what was the highest it reached there?",
+    "What was the peak there in that period?",
+    "And the maximum?"
+  ],
+  "register_last": [
+    "When was the {label} last {done}?",
+    "On what date was the {label} last {done}?",
+    "The {label}: when did it last get {done}?"
+  ],
+  "talk_next_due": [
+    "And when is it next due?",
+    "When does that need doing again?",
+    "What's the next due date?"
+  ],
+  "amenity_on_floor": [
+    "Is there {a_amenity} on {floor}?",
+    "Does {floor} have {a_amenity}?",
+    "Can I find {a_amenity} on {floor}?"
+  ],
+  "talk_other_floor": [
+    "And on {floor}?",
+    "What about {floor}?",
+    "How about {floor}, is there one there?"
+  ]
+}

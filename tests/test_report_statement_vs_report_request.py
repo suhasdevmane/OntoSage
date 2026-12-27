@@ -69,3 +69,41 @@ class TestUnrelatedIntentsAreStillExcluded:
     def test_widening_did_not_open_the_gate_generally(self, intent):
         """A data or control question is never re-routed to intake."""
         assert _r_report_intake(_Ctx(intent, "The toilet on floor 1 is leaking.")) is None
+
+
+@pytest.mark.parametrize(
+    "said, kind, asks_what",
+    [
+        ("log a fault for it then", "maintenance", True),
+        ("Log a fault for Room 5.01.", "maintenance", True),
+        ("can you report this for me?", "maintenance", True),
+        ("Could you log a fault for the coldest room?", "maintenance", True),
+        ("log a fault for the radiator in the meeting room", "maintenance", False),
+        ("ok, file a complaint", "complaint", True),
+        ("file a complaint about the noise in 3.08", "complaint", False),
+        ("log a fault: the radiator in 4.53 is cold", "maintenance", False),
+        ("raise a ticket, the lift is stuck", "maintenance", False),
+        ("I want to report a problem with the projector in 0.01", "maintenance", False),
+    ],
+)
+def test_an_order_to_log_a_report_is_one(said, kind, asks_what):
+    """It was answered "I cannot log a fault", by an assistant that records them."""
+    from orchestrator.services import report_statement as rs
+
+    assert rs.order_to_log(said) == kind
+    assert SemanticRouter.report_intake_intent(said) == kind
+    assert (rs.clarification_for(said) == rs.NOTHING_SAID_REPLY) is asks_what
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "can I report a fault?", "How do I report a fault?", "report on energy", "open a window",
+        "report this week's energy", "log in to the portal", "which faults were reported?",
+        "open it", "record temperatures in 5.01",
+    ],
+)  # fmt: skip
+def test_what_only_sounds_like_an_order_to_log_is_not(said):
+    from orchestrator.services import report_statement as rs
+
+    assert rs.order_to_log(said) == "" and rs.clarification_for(said) is None

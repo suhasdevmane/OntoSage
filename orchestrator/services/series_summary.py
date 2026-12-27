@@ -55,6 +55,16 @@ def _is_additive(meta: Dict[str, Any]) -> bool:
     return _is_energy(meta) or _KIND.get(normalise(unit)) == "volume"
 
 
+def _all_in(unit: str, values: List[float], meta: Optional[Dict[str, Any]]) -> List[float]:
+    """One series' readings in the unit the figures are stated in (BUG-2182)."""
+    from orchestrator.services.units import in_unit, normalise
+
+    own = str((meta or {}).get("unit") or "")
+    if not own or normalise(own) == normalise(unit):
+        return values
+    return [in_unit(v, own, unit) for v in values]
+
+
 def _interval_noun(unit: str) -> str:
     """'energy of' / 'volume drawn in' -- what each reading of an additive series measures."""
     from orchestrator.services.units import _KIND, normalise
@@ -112,6 +122,9 @@ def summarise_groups(
         return f"Per-{key} aggregates were NOT computed: {decision.reason}."
     unit = decision.target
     is_energy = _KIND.get(normalise(unit)) in _ADDITIVE_KINDS
+    for held in per_group.values():
+        for u in held:
+            held[u] = _all_in(unit, held[u], metadata.get(u))
 
     def _order(g: str) -> Tuple[int, str]:
         return (int(g), g) if g.lstrip("-").isdigit() else (10**9, g)
@@ -321,6 +334,9 @@ def summarise_energy_totals(
     if not decision.ok or _KIND.get(normalise(decision.target)) not in _ADDITIVE_KINDS:
         return None
     unit = decision.target
+    for k, pts in per.items():
+        got = _all_in(unit, [v for _, v in pts], metadata.get(k))
+        per[k] = [(t, v) for (t, _), v in zip(pts, got)]
 
     def _label(k: str) -> str:
         return str((metadata.get(k) or {}).get("label") or "unlabelled series")
@@ -639,6 +655,7 @@ def summarise_periods(
         return f"Per-period aggregates were NOT computed: {decision.reason}."
     unit = decision.target
     is_energy = _KIND.get(normalise(unit)) in _ADDITIVE_KINDS
+    stamped = [(t, u, _all_in(unit, [v], metadata.get(u))[0]) for t, u, v in stamped]
 
     per_bucket: Dict[str, List[float]] = {}
     stamps_by: Dict[str, List[datetime]] = {}

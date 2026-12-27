@@ -357,6 +357,19 @@ class DocumentIndexer:
         """
         if not await self._graph_has_triples(result.graph_iri):
             return False
+        # The mapping ships with the ontology and may change while the document does not: a
+        # column given a property of its own would reach no building that is already lifted.
+        from orchestrator.services.record_documents import expand_predicate
+
+        writes = {expand_predicate(p) for _s, p, _o in getattr(result, "triples", None) or []}
+        holds = await self._graph_predicates(result.graph_iri) if writes else None
+        if holds is not None and not writes <= holds:
+            logger.info(
+                f"[document_indexer] {result.document}: this lift writes "
+                f"{', '.join(sorted(p.rsplit('#', 1)[-1] for p in writes - holds))}, which the "
+                "graph does not hold — re-lifting"
+            )
+            return False
         if not getattr(result, "links_attempted", False):
             return True
         expected = result.link_triples
@@ -368,6 +381,22 @@ class DocumentIndexer:
             f"this lift writes {len(expected)} — re-lifting"
         )
         return False
+
+    @staticmethod
+    async def _graph_predicates(graph_iri: str) -> Optional[set]:
+        """The properties a document's named graph uses, or None if unreadable."""
+        try:
+            from orchestrator.services.ontology_manager import run_sparql_select
+
+            result = await run_sparql_select(
+                f"SELECT DISTINCT ?p WHERE {{ GRAPH <{graph_iri}> {{ ?s ?p ?o }} }}", limit=200
+            )
+            if not result.get("ok"):
+                return None
+            return {str(r.get("p")) for r in result.get("rows") or []} or None
+        except Exception as exc:
+            logger.debug(f"[document_indexer] property check failed for {graph_iri}: {exc}")
+            return None
 
     @staticmethod
     async def _graph_link_triples(graph_iri: str, limit: int) -> Optional[set]:

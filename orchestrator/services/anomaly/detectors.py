@@ -58,9 +58,21 @@ class AnomalyFinding:
         return "low"
 
 
+class Samples(list):
+    """A series already parsed, cleaned and sorted, so that no detector does it again."""
+
+
 def _clean(series: Sequence[Tuple[object, object]]) -> List[Sample]:
-    """Parse, drop junk, sort oldest-first."""
-    out: List[Sample] = []
+    """Parse, drop junk, sort oldest-first. A series cleaned before is returned as it is.
+
+    A sweep passes every series to six detectors and to each of its peers. Parsed anew every
+    time, the timestamps of one floor were read once for every pair of its sensors: a sweep held
+    the interpreter for more than thirteen minutes of every hour, and every question asked in
+    that time shared one processor with it (BUG-1814).
+    """
+    if isinstance(series, Samples):
+        return series
+    out = Samples()
     for raw_ts, raw_v in series:
         ts = _parse_ts(raw_ts)
         if ts is None:
@@ -180,12 +192,28 @@ def stuck(
     stuck — a sensor pinned exactly at its usual resting level goes
     undetected by design; the seasonal/cross-modality detectors own that
     case. A freeze at any NON-modal level (613 ppm mid-scale, a door held
-    open for hours) still flags.
+    open for more than a day) still flags.
+
+    A STATE IS HELD FOR HOURS AS A MATTER OF COURSE. Two people at their desks from nine to
+    five, a room empty all night, a closed door: each is one value for a working day or a night.
+    On one day 247 sensors were logged as stuck, and all of them were head counts of 0 to 2,
+    occupancy flags and door contacts (BUG-1903). A signal of so few levels has to hold one of
+    them for longer than a day before that says anything about the sensor.
     """
     samples = _clean(series)
     if len(samples) < 12:
         return []
     hist_values = [v for _, v in samples]
+    levels = set(hist_values)
+    if hist_values[-1] == 0 and all(v == int(v) and v >= 0 for v in levels):
+        # A count at nought is an empty room, and a closed building has 115 of them: they were
+        # named as "sensors that have stopped sending" on Boxing Day (BUG-2027). So is a flag of
+        # an empty room, and the count of one that never holds more than two people.
+        min_hours = max(min_hours, _EMPTY_HELD_HOURS)
+    elif len(levels) <= _STATE_SIGNAL_MAX_LEVELS and all(
+        v == int(v) and abs(v) <= _STATE_SIGNAL_MAX_LEVELS for v in levels
+    ):
+        min_hours = max(min_hours, _STATE_HELD_HOURS)
     hist_range = max(hist_values) - min(hist_values)
     epsilon = max(1e-9, rel_epsilon * hist_range)
     if hist_range <= 10 * epsilon:
@@ -295,7 +323,12 @@ def drift_vs_peers(
     cutoff = samples[-1][0] - timedelta(hours=window_hours)
 
     def _recent_mean(raw) -> Optional[float]:
-        pts = [v for t, v in _clean(raw) if t >= cutoff]
+        pts: List[float] = []
+        for t, v in reversed(_clean(raw)):  # sorted, so only the recent end is read
+            if t < cutoff:
+                break
+            pts.append(v)
+        pts.reverse()
         return (sum(pts) / len(pts)) if pts else None
 
     target = _recent_mean(samples)
@@ -403,6 +436,10 @@ def schedule_violation(
 #: detectors are meaningless on one, because the median IS one of the states. Three rather
 #: than two so a tri-state (open / closed / fault) is covered as well.
 _STATE_SIGNAL_MAX_LEVELS = 3
+#: How long such a signal has to hold one state before ``stuck`` reports it.
+_STATE_HELD_HOURS = 24.0
+#: How long a count or a flag has to stay at nought: longer than a weekend and a holiday.
+_EMPTY_HELD_HOURS = 24.0 * 14
 
 
 def spike(

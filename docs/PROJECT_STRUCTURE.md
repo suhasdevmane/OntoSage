@@ -249,7 +249,11 @@ pytest -m integration               # requires Docker services
 
 ```
 scripts/
-├── onboard_building.py     # Interactive CLI to register a new building (6-step wizard)
+├── new_building.py         # A folder, .env and compose file for a new building
+├── read_back.py            # What is read in a building's files, and what cannot be used
+├── load_readings.py        # Exported readings into the building's database
+├── use_building.py         # Which building is active
+├── onboard_building.py     # Earlier interactive CLI to register a new building (6-step wizard)
 ├── evaluate_survey_questions.py  # Evaluate OntoSage against survey question dataset
 └── switch-model.ps1        # PowerShell script to switch Ollama models
 ```

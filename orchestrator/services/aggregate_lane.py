@@ -54,6 +54,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from orchestrator.services.store_names import SENSOR_ID
 from shared.utils import get_logger
 
 logger = get_logger(__name__)
@@ -84,7 +85,7 @@ GAP_FACTOR = 3.0
 MAX_BRIDGED_SHARE = 0.10
 MIN_COVERAGE = 0.5
 
-_SAFE_ID = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{7,63}$")
+_SAFE_ID = SENSOR_ID
 _SAFE_IDENT = re.compile(r"^[A-Za-z0-9_]+$")
 _SAFE_STAMP = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
 
@@ -1625,6 +1626,52 @@ def peak_statement(
     else:
         return None
     return Statement(sql, "peak", (uuid,))
+
+
+def beside_statement(
+    layout: str, adapter: Any, uuid: str, at: str, after: bool
+) -> Optional[Statement]:
+    """A sensor's last reading before a moment, or its first after it: one step in the index."""
+    if not _SAFE_ID.match(str(uuid)):
+        return None
+    at = _clean_stamp(at)
+    side, way = (">", "ASC") if after else ("<", "DESC")
+    if layout == "mysql_narrow":
+        table = _ident(getattr(adapter, "table", ""))
+        sql = (
+            f"SELECT `datetime` AS ts FROM `{table}` WHERE `uuid` = '{uuid}' AND `value` IS NOT NULL "
+            f"AND `datetime` {side} '{at}' ORDER BY `datetime` {way} LIMIT 1"
+        )
+    elif layout == "mysql_wide":
+        table, ts = _wide_table_of(adapter), _wide_ts_of(adapter)
+        sql = (
+            f"SELECT `{ts}` AS ts FROM `{table}` WHERE `{uuid}` IS NOT NULL "
+            f"AND `{ts}` {side} '{at}' ORDER BY `{ts}` {way} LIMIT 1"
+        )
+    elif layout == "pg_narrow":
+        nb = getattr(adapter, "_narrow") or {}
+        t, u_, ts, v = (_ident(nb.get(k, "")) for k in ("table", "uuid", "ts", "value"))
+        sql = (
+            f'SELECT "{ts}" AS ts FROM "{t}" WHERE "{u_}" = \'{uuid}\' AND "{v}" IS NOT NULL '
+            f'AND "{ts}" {side} \'{at}\' ORDER BY "{ts}" {way} LIMIT 1'
+        )
+    else:
+        return None
+    return Statement(sql, "beside", (uuid,))
+
+
+async def readings_beside(
+    adapter: Any, uuid: str, window: Window
+) -> Tuple[Optional[datetime], Optional[datetime]]:
+    """The last reading before a window and the first after it, each None when there is none."""
+    layout = layout_of(adapter)
+    found: List[Optional[datetime]] = []
+    for at, after in ((window.start, False), (window.end, True)):
+        st = beside_statement(layout, adapter, uuid, at, after)
+        done, _failed = await _execute(adapter, [st] if st else [])
+        rows = done[0][1] if done else []
+        found.append(_t(rows[0].get("ts")) if rows else None)
+    return found[0], found[1]
 
 
 def _ident(name: Any) -> str:
@@ -4044,7 +4091,14 @@ async def try_answer(
         )
     if extra:
         text = f"{text}\n\n" + " ".join(extra)
-    return _result(text, intent, window, len(answered), figures)
+    out = _result(text, intent, window, len(answered), figures)
+    # What the figures measure and in what unit, for a caller that states them itself (the
+    # named-periods answer, plan of 24 December 2026, W1). Under their own keys and NOT as
+    # `unit`: the two-period answer reads `unit` and would start printing it, which would change
+    # an answer no flag had been switched on for.
+    out["aggregate"]["figure_unit"] = unit or ""
+    out["aggregate"]["quantity"] = str(common.get("quantity") or "")
+    return out
 
 
 def _means_inside_ranges(groups: Sequence[GroupStat]) -> bool:
@@ -4425,7 +4479,7 @@ async def _answer_energy(
     noun: str = "energy",
 ) -> Optional[Dict[str, Any]]:
     """Interval energy (or volume) summed in the store; a reading is its own interval's amount."""
-    from orchestrator.services.units import aggregation_decision
+    from orchestrator.services.units import aggregation_decision, in_unit
 
     decision = aggregation_decision({facts[u].unit for u in energy})
     if not decision.ok:
@@ -4438,6 +4492,8 @@ async def _answer_energy(
         aggs.extend(got)
     if not aggs:
         return None
+    for a in aggs:  # a meter in Wh beside meters in kWh (BUG-2182)
+        a.total = in_unit(a.total, facts[a.uuid].unit, unit) if a.uuid in facts else a.total
     total = sum(a.total for a in aggs)
     groups, _ = combine_windowed(aggs, facts, AggregateIntent("total", "floor"))
     table = ""

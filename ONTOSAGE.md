@@ -194,7 +194,11 @@ input/
 └── bldg1_*.ttl                     # legacy root-level TTL layout (still supported)
 
 scripts/
-├── swap_building.py                # Phase 12C — safe building swap CLI; V3 validates all optional configs
+├── new_building.py                 # A folder, .env and compose file for a building of your own
+├── read_back.py                    # What OntoSage reads in a building's files, and what it cannot use
+├── load_readings.py                # Exported readings (CSV, Excel) into the building's own database
+├── use_building.py                 # Which building is active: puts one away, takes another out
+├── swap_building.py                # Phase 12C — earlier swap CLI; validates all optional configs
 ├── onboard_building.py             # Legacy onboarding + V3 --scaffold flag (copies input/_templates)
 ├── corpus_replay.py                # V3 — stratified 240q replay (40/level); LLM-graded pass rate
 └── survey_live_test.py             # 95-query regression survey
@@ -215,7 +219,7 @@ tests/                              # the automated test suite and its gates; se
 | **GraphDB** | 7200 | RDF ontology (Brick/BACnet TTL). Used by SPARQL agent. |
 | **MySQL** | 3306 | Time-series sensor readings, keyed by UUID. Wide `sensor_data` (UUID-per-column) for the original sensors; **narrow per-modality tables** `(uuid, datetime, value)` for energy/occupancy/water/noise/IAQ/light/equipment (`type: mysql_narrow` in `input/database_registry.yaml`). |
 | **PostgreSQL** | 5433 | User accounts + Argon2id hashes + RBAC; `turn_memory` (per-turn conversation summaries, Phase 21); `user_reports` (fault/complaint intake, Phase 19). |
-| **Redis** | 6379 | Conversation state (`conversation:<id>` — **no time-expiry by default**, count-bounded to `CONVERSATION_MAX_MESSAGES`; Phase 21), response cache (`resp_cache:*`), session salt (see §10.3). |
+| **Redis** | 6379 | Conversation state (`conversation:<id>` — **no time-expiry by default**, count-bounded to `CONVERSATION_MAX_MESSAGES`; Phase 21), response cache (`resp_cache:*`: `RESPONSE_CACHE_TTL`, an hour; `RESPONSE_CACHE_READINGS_TTL`, a minute, for an answer that rests on readings or asks about now; an alert, a report or a saved preference is never answered from it), session salt (see §10.3). |
 | **Qdrant** | 6333 | `floor_plans` (room vectors + geometry payload), `documents_<bldg>` (uploaded-manual chunks), `user_memory`. (Capabilities are ontology triples, not vectors.) |
 | **MongoDB** | 27017 | Full chat-history transcripts (OpenWebUI). |
 | **rag-service** | 8001 | Semantic fallback for empty SPARQL results. |
@@ -647,7 +651,9 @@ Grounding (§4.2b–c) stops a wrong answer from being produced. This section is
 
 **Spatial adequacy.** Whether a reading really describes the space asked about is graded, and "not yet graded" is kept distinct from "graded, and there is none". Conflating the two had labelled every record as graded-and-empty.
 
-**Typed absence.** The response envelope reports whether the turn's machinery ran, and the lanes that know why they came back empty say which of four kinds of nothing it was: the building has no such thing; it has it but not for the period asked; the system could not retrieve it just now; or the asker is not permitted to see it. The generic decline wording does not yet carry a typed outcome, so for those a reader or a script still has to read the prose.
+**Typed absence.** The response envelope reports whether the turn's machinery ran, and the lanes that know why they came back empty say which of four kinds of nothing it was: the building has no such thing; it has it but not for the period asked; the system could not retrieve it just now; or the asker is not permitted to see it. A decline no lane typed is marked as such by the turn's kind (below): `did_not_answer`, not established.
+
+**The kind of answer.** Each finished turn is also given one kind, decided once from facts the turn already recorded (`services/answer_kind.py`): `answered`, `answered_in_part`, `needs_a_choice`, `not_permitted`, `not_in_model`, `no_rows_in_window` or `did_not_answer`, with a flag saying whether a refusal is **established**. A refusal is established when a recorded fact stands behind it: the referent gate did not find the place, a lane classified the nothing, a policy refused. A refusal with none of those is a lookup that came back empty, which is not the same as the building not holding the thing. The kind is returned as `ontosage_answer_kind` on `/v1` and as `answer_kind` on `/chat` and the websocket; it changes no answer text, and it is absent on a cache hit.
 
 **Provenance questions.** "How do you know that?" is answered from the evidence record of the previous answer. In a conversation with no previous answer it says so, rather than inventing one.
 
@@ -665,6 +671,170 @@ Follow-ups that *supply* a value ("room 5.01", "last week") were always easy. Th
 - and, when the reply named several candidates, a question asking which.
 
 Questions about the assistant's own previous answer — "what did you just say?", "how do you know that?" — go to session recall. A co-reference rewrite is checked so that it cannot replace a room the user named with a different one.
+
+### 4.6 Answering by tool calls (`AGENT_FIRST_ENABLED`, `SECOND_ATTEMPT_ENABLED`, both off by default)
+
+A model that calls lookup tools until it can answer, in two places. **First:** for the lanes named in `AGENT_FIRST_LANES` it is asked before the lane, and the lane answers when it does not. **Second:** when a turn's kind (§4.4) is `did_not_answer` and not established, the response step makes one more attempt with it. Code: `orchestrator/services/agent/`.
+
+| Part | What it does |
+|---|---|
+| `catalogue.py` | The building's places and points, read from the graph once and kept: names as people write them, part-of links whichever way they were modelled, a room and its twin zone as one place, each store's authority, and the physical range of what each point measures |
+| `registers.py` | Every record of every register, read once, so a record is found by its name before anyone guesses a register |
+| `readings.py` | Averages, highs, lows, counts and slices computed in the store, never by loading rows |
+| `metered.py` | What a meter counted: energy and volume are summed, power and flow multiplied by the time between readings, a running total read as last less first |
+| `toolbox.py` | The lookups (23 on 26 December 2026; `TOOL_SPECS` is the list). Readings: `read_now`, `read_period`, `compare`, `compare_with_usual`, `what_is_usual`, `rank_places`, `read_over_time`, `do_they_move_together`, `what_else_changed`. Places and facilities: `about_this_building`, `find_places`, `find_rooms`, `find_facility_or_topic`, `what_is_measured`. The assistant itself: `what_can_be_done`. Records: `find_record`, `query_records`, `query_events`, `query_tables`; the registers the building keeps are named to the model in its instructions (`outline`). Across records: `what_is_wrong_now`, `what_is_due`, `what_changed`. Documents: `search_documents`. They take names and local times; the model never copies an id. Every result carries a status (`ok`, `nothing_matched`, `not_found`, `no_rows_in_window`, `ambiguous`, `lookup_failed`, `bad_arguments`, `not_permitted`), so "not in the building model" is never reported as "no data" |
+| `loop.py` | The model calls tools until it can answer: at most six calls, then it must answer from what it holds; a time cap; the same call is not run twice. A tool call the gateway cannot parse gets one corrective message. The last two lookups that said something are returned as `focus` (tool and arguments) and given to the next turn, so "and the day before?" keeps its room, quantity and hours |
+| `second_attempt.py` | Decides when a second attempt is made, and whether an answer from the loop may be sent |
+| `first_attempt.py` | Decides which turns the loop is asked first, and carries what a turn looked up to the next one |
+| `llm_manager.generate_with_tools` | One chat-completions request with a `tools` parameter for every provider (OpenAI, the hosted gateway, Ollama cloud, local Ollama under `/v1`). Verified live on the hosted gateway only |
+
+**Asked first.** The dialogue step, the referent gate and every routing rule run as before and pick the lane. If the lane is in `AGENT_FIRST_LANES`, was reached as a lookup and no rule has decided the turn, the graph goes to the node `agent_first` instead. The loop is given the question as typed, the last turns, and the lookups of the turn before (`agent_focus`, kept with the turn memory, handed on once). The setting names every lane that answers by lookup, because the lane a question is given is itself the least reliable step: "how many people are in Room X right now" was read as geometry. Two kinds of question that a rule sends to the deliberation lane are asked of the loop first too: a plain ranking of rooms on one measured quantity, and a room that must meet needs one lookup can check (limits on readings, seats, features, free in a period). "Which room is best for me?" stays with that lane. An answer that declines although its last lookup returned something is not used, since the lane may hold what the lookups do not (an area from the floor plans). An answer that passes the check below goes to a short response path (`_respond_from_loop`): its own evidence record, kind, claim binding and panel, and none of the guards that judge what a lane left behind. Otherwise the turn goes to its lane. Charts, files, reports, forecasts and floor plans always go to the lane that makes them. With `AGENT_FIRST_EARLY` the loop starts beside the dialogue step, because reading the question took longer than answering it; the lane is still decided first, and a turn that goes elsewhere drops the attempt unread. With `AGENT_FIRST_NO_WAIT` as well, the loop has the model to itself for its first 20 s, and an accepted answer is sent without the question ever being classified. A served model shares its speed between the calls it is running, so the classifier's long prompt beside the loop made each of the loop's calls two to three times slower. The routing rules still run, on a stand-in lane. The question is classified as before when a rule claims it for another lane, when the text states something, asks for something to be done or asks where a place is, and when the loop has no answer by then. A follow-up to a turn the loop answered is not rewritten first, and the conversation title is generated after the attempt.
+
+**The second attempt.** Only for the lanes that answer by lookup (readings, analytics, comparison, anomaly, building model, registers, events, facilities, geometry, observability, asset state), only inside what is left of `REQUEST_TIMEOUT_SECS`, and never on a cache hit, an established refusal, or a turn that a privacy class, an access policy or an action rule decided.
+
+**When its answer is used.** Only if at least one lookup ran and the claim binder finds every figure of the answer in a lookup's result. A date is compared whole, never by its day, month and year apart. A count of the rows the answer lists and the number of days between two dates given are accepted. A limit in a lookup's arguments counts only when the person gave it or the building's recommended range holds it, so the model cannot choose a limit and report it as the person's. Otherwise the first answer is sent, followed by one sentence naming what else was looked at. This check fails closed: if it cannot run, the first answer stands. Before an answer is refused for an unsupported figure or name, the model is told once what the check found and may look it up or leave it out; the corrected answer passes the same check or is refused as before. The counts `told_to_correct` and `corrected` say how often.
+
+Two more answers are not used: one that declines although its last lookup returned something, and one that speaks of a named thing the lookups looked for and did not find, unless it says so.
+
+**Bookings and work orders** are held twice, as a short register document and as the live event log. A question about a period is answered from the log when the log holds more of them than the register, whichever of the two the model asked. With no period the register answers and says how many the log holds as not finished now. Bookings of one named room also say whether it is free for the whole period, by the check `find_rooms` uses.
+
+**Meters.** A meter is usually placed by the floor it serves (`ontosage:meterServes`) or by `brick:isPartOf`, not by a location. Such points are used when a place has no sensor of its own and none in its rooms. The building is read as its floors when only the floors are metered, and amounts are added up. A total says how it was reached and how much of the period the readings cover. When the question asks for cost or emissions, they come from the registered tariff and the declared grid carbon intensity (`services/utility_cost.py`).
+
+**Floors, zones and the outdoors.** A floor is read from its own sensor, then as its rooms. Air in the ducts is a floor's temperature only when it is asked for by name. A place typed only as a space whose name ends in "zone" is a zone and not a room. "Outside" is the one outdoor place with readings, and outdoor places are in no average or ranking of rooms.
+
+**How many sensors.** `find_places` reads "CO2 sensors" as the quantity: the rooms that have one, how many sensors there are, and both per floor.
+
+**Local models.** With `MODEL_PROVIDER=local` the loop's tool calls go to Ollama's own chat endpoint with `OLLAMA_NUM_CTX`, because the OpenAI-compatible one ignores the context size and cut the tool list off. When a conversation outgrows the window, the oldest lookup results are shortened first.
+
+**Access.** A readings lookup consults the same policy decision point as the pipeline's own readings lane before any store is read, with the reader's role from the RBAC session. A lookup the policy refuses ends the attempt with a refusal written by the code, never by the model.
+
+A source that `input/role_datasource_access.yaml` closes to a role is refused where it is read (`services/source_access.py`), whatever words the question used.
+
+**Periods in words.** "Last week", "yesterday" and the like are resolved by `requested_interval`, as everywhere else, and the two dates are given to the model beside the question. "And the day before?" is given the period of the last lookup, moved. A register record that holds a date and an interval shows the date on which it runs out. The model adds up no dates.
+
+**Who is asking.** Besides the last turns the loop is given the reader's persona, the session summary, and the comfort ranges the person has saved ("I prefer 21 to 23 °C"). It may repeat those ranges in its answer, and the names of the places the turn before was about; every other figure must come from a lookup. A single moment ("an hour ago") is read as the half hour around it, and the result says so. An answer judged by a saved range is not put in the response cache.
+
+**Judging a reading** (`services/agent/judgement.py`). A room reading carries the recommended range of the system's standards table, the one the other lanes use, and says whether the figure lies inside it. `compare_with_usual` answers "is that normal?": the period's average beside the same hours on the same weekday of the four weeks before. With fewer than two earlier periods nothing is called usual, and a quantity the table does not hold has no limit. Noise and light are judged by the ranges in `config/recipes.yaml` (quiet study, an office, a lively space).
+
+**Long results.** A limit asked of the whole building lists ten rooms, the number per floor and the number not listed. For one room it gives the hours above or below the limit. When every room past the limit was listed, the result was cut for length and the model made up the rest.
+
+**Totals over periods that differ.** Two totals are compared only when their hours with readings are within 5 % of each other. Otherwise the comparison is made per day with readings and the result says not to compare the totals. A period that is not over is compared up to the present moment, and "compared with usual" leaves out earlier periods that were read in part. A gap inside a period is not detected (CAVEAT-1884).
+
+**A comparison its own figures contradict.** "922 ppm, just above the limit of 1000 ppm" has two correct figures and a false statement. The check reads a comparison whose two figures are in the same unit and sends a contradicted one back. A percentage or a difference the model worked out itself is accepted only when both of its figures were looked up and the arithmetic holds.
+
+**What is open now.** A record that is open now may have begun long ago. For a period that includes the present, `query_events` gives everything not finished, whenever it began, with one line for each asset that is out of service. `query_records` names the records still open from before a period that holds none. `query_events` also gives unfinished records by priority.
+
+**Rooms and names.** `find_rooms` lists the rooms that miss one need when fewer than three meet all of them, and adds "bookable" when the question speaks of booking. `find_record` names other registers that hold a newer entry about the same thing, and returns a room as a room when it is asked for as a record. An argument a tool does not know is refused by name.
+
+**Questions no single lookup can put** (`services/agent/tables.py`). "What stock do I need to reorder?" compares two fields of a row; "the oldest open job", "the same fault again" and "under warranty and still paid for" are no filter either. `query_tables` runs one SQL `SELECT` over copies in memory (SQLite): one table for each register, one for each live log (`work_order_log`, `booking_log`, `outage_log`, `arrivals_log`, from 400 days back to 60 ahead, in local time) and `rooms` with kind, floor, seats and drawn area. The copies hold only what the other lookups already return to every role. Anything but one `SELECT` is refused by SQLite's own authorizer, and a query is stopped after about a second. A wrong table or column is answered with the right ones, and a text no row holds (`status = 'closed'` of a log that says `done`) with the values the column does hold, because a count of none would be read as an answer.
+
+**Conditions.** `query_records` and `query_events` take a value, a list, or a comparison (`<`, `<=`, `>`, `>=`, `!=`) with a value or with another field of the same row. One that cannot be read is refused, never passed over. "Closed" means whichever finished state the log uses, and asked for over a period it returns the jobs that ended in it (`closed_in_the_period`), not those that began in it.
+
+**Rows that hold the question's words.** Beside the registers whose names fit, the model is told which registers have rows with two of the question's rarer words, or with a word that names three rows or more (a pump, an extinguisher), and one such row of each. An evacuation drill is a row of the fire-safety assets, whose name says nothing of drills.
+
+**Places with one name.** Six rooms called "Telecommunications Room" are given the rest of their label or their floor when the catalogue is loaded, so no count takes them for one room and every name given in an answer finds its room again. "Teaching rooms" are those the timetable names when no room has such a type.
+
+**What is not started early.** An order, a control command and a fault report have their own lanes, and no lookup runs beside them. A question about the state of the whole building is the loop's, whichever lane the classifier chose.
+
+**What is wrong now.** `what_is_wrong_now` (`agent/wrong_now.py`) reads every record that says something is wrong at this moment: alarms not cleared, outages not closed, asset status, open incidents, unfinished work orders and sensor faults. It gives counts and the most urgent of each. A status record that is later than an outage and says otherwise is put beside it.
+
+**Lookups known beforehand.** Some questions settle their own first lookups: an overview of the building, what is due, the way to a place, what fails again and again, the floors for their size, and "why?", "how sure?", "how long for?" or "which of those?" after an answer. `first_attempt.lookups_known` names them, and the loop makes them before the model is asked anything (`begin_with`). If the model then says that something is not recorded, without a lookup of its own, it is told once to look.
+
+**Before "not recorded".** The model stops at the first source that lacks the thing. So when it says that something is not recorded, the facilities and the documents are searched once for the words of the question (`last_look`), unless it has used those tools itself. If they hold the answer, it answers from them. If not, the turn stands as it was.
+
+**Why a reading changed.** `what_else_changed` (`agent/reasons.py`) reads the people, the outside temperature and the bookings of a period beside another one, or beside what is usual, and sorts them into what differs and what does not. What differs is given as a possible reason. If nothing differs, the answer says that the records do not give the reason.
+
+**How full a place is** (`agent/full.py`). A reading of people carries the places the room or floor is recorded to have, those left and the per cent full. A ranking of rooms or floors by people also says which has most places left. Without a recorded number of places nothing is said about it.
+
+**What is measured.** The quantities the question's words mean are named to the model with the number of sensors that read them (`held.measured`). An answer that says such a quantity is not recorded, without a reading looked up, is sent back once.
+
+**Time limits.** The loop stops at `AGENT_FIRST_TIME_LIMIT_S`. The weighing lane, when the loop hands it a question, has 100 s (`lane_limit_s`), because the request as a whole ends at 300 s.
+
+**Two quantities beside each other.** `do_they_move_together` (`agent/together.py`) works out from hourly averages how closely two quantities of a place rise and fall together. It uses the deliberation lane's own arithmetic.
+
+**A word that covers several readings.** "Air quality" is a family: CO2, particulates and gases, each with its own unit. `read_now` and `read_period` read each of them; a comparison or a ranking asks for one. A sensor that is also another quantity gives way to one that is only the quantity asked for, so PM2.5 is not read from a PM1 sensor.
+
+**A thing no register was asked for by name.** "Which fire doors failed?" opened the asset status register, which has no fire door, and "none" was the answer. A search for a kind of thing that a register does not hold now returns the registers that do, with their row counts and states (`Registers.holding`). An answer that says a room has no reading is sent back when no lookup asked for one.
+
+**What is usual.** `what_is_usual` (`agent/usual.py`) reads the last few days of the kind a question names: four of one weekday, five weekdays, four weekend days, or seven days. Days on which the whole building was closed are passed over, and the days read are named. It gives one place's usual figure and its hours, or the rooms or floors in order. An answer to such a question whose figures all come from one night or one week is sent back once.
+
+**The building itself.** `about_this_building` (`agent/about.py`) returns what the building's own node states (size, age, owner, purpose, capacity) with its floors, rooms and mapped area counted. Asking back "which building do you mean?" is sent back.
+
+**Which registers fit.** The registers and topics that match a question's words are named to the model with their fields before its first call (`agent/held.py`). Where a register lists only some of what a live log holds, the log is named instead.
+
+**Lists that are known are written by the code.** When a question asks which rooms and a lookup gave them all, the rooms or the floors the answer left out are added after it. Asked to write thirty-four rooms, the model wrote one of them twenty-nine times. A line repeated four times running is kept once.
+
+**Dates, parts and form.** A date that has passed is not sent as the next one. The total of a part of a period is not sent as the period's. A period still to come is refused by the reading lookups, with a pointer to what is usual then. When an answer is asked for in one paragraph, a list is sent back. A later sentence with a figure no lookup gave is left out, and the rest is checked again.
+
+**Next door.** The rooms beside a room come from the floor plans and from `rec:adjacentElement` in the graph (`agent/next_to.py`), never from their numbers.
+
+**Long lists.** More than 24 logged events are given as the 12 most urgent, with the number of all and of the rest. A list of records comes with the count of each state, and names the few rows that are not in the usual one, before the rows (`Registers.states_of`). A search of the documents names the registers made from them, with their states.
+
+**Dates nobody asked for.** The model fills in dates it was not given. When the first question of a conversation has no word that could say when, a register of up to 40 rows is given whole. When a period that reaches now holds no row, the latest states recorded before it are given and said to hold still: a lift marked out of service in August is out of service until a later record says otherwise.
+
+**Due dates.** To a question that depends on it, a register lookup says which rows are past their due date with nothing recorded as done since (`Registers.past_due`). No register needs to hold the word "overdue".
+
+**What holds now.** A register whose rows run from one date to another (closures, permits, contracts, warranties, tariffs) comes with the rows in force now, the ones still to come and the number that are over (`Registers.in_force`). A row that began before the period asked for and runs into it is given beside the count, which it does not change.
+
+**Closures override hours.** The closures in force, or due within 30 days, are given to the model when the question is about being open, being there or having a place for a time (`agent/closures.py`, `change_the_answer`), and they come with a free-room search or an overview of the building that they touch. "Is it open?" begins with the `ontosage:ClosurePeriod` register and the opening hours. Somebody who asks where to print while the building is closed gets the answer and one last sentence about the closure, written by the system. A building with no such record has no such line.
+
+**What is due, what changed, what is measured.** Three lookups read across everything the building holds. `what_is_due` (`agent/due.py`) gives the rows past their due date and those due in the next days, over every register with a due date or an inspection interval, with the unfinished work orders. `what_changed` (`agent/changed.py`) gives what began, ended, was raised or fell due between two moments, over every log and register. `what_is_measured` (`agent/measured.py`) gives each quantity with stored readings: its sensors, rooms, floors and first day.
+
+**Sums.** A register lookup returns the total of each field that may be added up (amounts, cost, tonnes, hours worked), and per group when rows are counted by a field (`Registers.totals`). Rates, limits and stock of unlike things are not added.
+
+**Dates without a year.** The dates of a weekday or a month that a question names are worked out and given with it (`agent/question_notes.py`): "in January", asked on 26 December, is next January for what is to come. The same file holds what the answer to some shapes of question must not claim: a route no record holds, the name of a person on duty, a number of staff taken from the people counted now.
+
+**The daily swing, each floor, and outstanding work.** `rank_places` ranks by `swing`: the highest less the lowest reading of each room. A reading asked for "on each floor" comes with every floor at once. A `SELECT` for work still to be done that counts finished rows, or leaves out assigned ones, is refused with the condition to use (`tables.finished_too`).
+
+**What wears out.** `what_is_due` adds the assets whose recorded remaining life, counted from the date of its survey, ends in the period asked about (`due._worn_out`), up to ten years ahead.
+
+**Is it tested?** A question whether a kind of thing is tested or checked begins with what is due about it and with its records, so that one old approval is not read as "yes". A denied usual figure is sent back to `what_is_usual`.
+
+**Solved examples** (`AGENT_EXAMPLES_ENABLED`, off by default; `services/agent/examples.py`). `config/agent_lookups.yaml` holds everyday questions, written without any building's names, each with the lookup that answers it. The three nearest to the question by embedding are shown to the model, when none of the lookups above is known beforehand and the question does not follow from the turn before.
+
+**Search by meaning** (`AGENT_SEARCH_BY_MEANING`, off by default; `services/agent/by_meaning.py`). One index holds everything the building's records can say in words: each topic and facility, each register and each of its rows, and the live logs of work orders and outages, grouped by asset and by trade. A question is compared with all of them, by the likeness of meaning (the configured embedding model) and by the words they share, a rare word counting for more. The nearest entries are read by the model before its first lookup, each with the lookup that opens it, so the model does not have to guess which of a hundred registers holds the answer. A question about readings, or one that goes on from the turn before, is given them only when they are nearly the same as what was asked. `search_everything` is also a lookup the model may call. Where the search lands in a register, the whole register is given beside the rows in a few lines: how many rows, how many in each state, the unfinished ones by name, and the newest. The index is built from the active building at start-up, its vectors are kept in the building's own artifacts folder, and only texts that changed are embedded again.
+
+**An alert of one's own** (`services/agent/watch.py`, with `AGENT_FIRST_ENABLED`). "Alert me when the CO2 in Room 12 goes above 1000 ppm for ten minutes" is read by one model call that can name only what was said: a quantity, places, a limit. A limit nobody gave is asked for, or it is the recommended one with its source when that is what was asked ("too humid"). The sensors are fixed when the alert is set, one for each place; a place without such a sensor gets none, and is told what it has. "Make it 900", "and for Room 13 too", "stop that one" go on from the turn before; an alert is never deleted when the message names another. Every minute the newest reading of each watched sensor is compared with the limit. The person is told once per crossing, under the next answer they get, and on the building's message channel when it has one; the confirmation says which. Something no sensor measures as a value (a reminder, a lift breaking down) is refused with the reason.
+
+**What a served model is shown of a tool** (`services/agent/spelled_out.py`). An open model behind a server is not given a tool's JSON schema: the server writes the tool out in the form the model was trained on. For `gpt-oss` that form drops the values a field may take, the names inside a list of objects, and which fields may be left out. The descriptions do arrive, so what is dropped is written into them for the hosted and Ollama providers.
+
+**What the assistant can do** (`services/agent/abilities.py`, lookup `what_can_be_done`). About one survey question in six asks what the assistant or the building's systems can do, not what a sensor reads: *will I be warned if the CO₂ is too high?*, *can I change the temperature?*, *could you tell what a sound was?* The lookup reads the answer from the active building's own files: its alert rules (`rules.yaml`), whether a message channel reaches a person (`channels.yaml`), which settings may be changed and by whom (`building.yaml`, `actuation:`), and which quantities have sensors. Such a question begins with this lookup and with a search of the records, because what a record says the building does by itself is the other half of the answer. An order (*turn the lights off*, *alert me above 1,000 ppm*) keeps its own lane.
+
+**General questions are looked up first.** A question read as general, or as one for guidance, is asked of the loop before the lane that answers from general knowledge. The loop's answer is kept only when at least half of its telling words are in what was looked up; otherwise the lane answers, and labels its text as general knowledge. A question no building can answer (*what does a delta-T mean?*, *write a poem*) goes straight to the lane.
+
+**A choice among readings.** "Which hour today is best for quiet work?" is labelled as a wish for advice. If such a question asks which time, day or place, the loop is asked first and reads the sensors.
+
+**When neither finds the answer.** If the loop looked and found nothing, and the lane then has nothing either, the loop's own refusal is sent, because it says what was looked for.
+
+**Which one?** "This opening", "these permits": a thing that is pointed at and not named is asked for at once (`first_attempt._points_at`). Any other question back is accepted only after the loop was told to look first and still had nothing to look for. The question waits for the reply.
+
+**Sensors not to rely on.** `what_is_wrong_now(about="sensors")` names the sensors that are stuck or silent, with their place, quantity and first day, and says that this is read from their values and not from a test of the instrument.
+
+**Work nobody waits for.** `services/quiet_time.py` counts the turns under way. The hourly anomaly sweep waits for a quiet moment before each read, comparison and commit (at most 30 s a step), and its hour is counted from the end of the last sweep, across restarts. It reads the logged episodes of 50 sensors at a time and writes only those that are new or have changed.
+
+**Drawings.** Each drawing keeps one manifest per file type, with a fingerprint of the file, the code and the configuration. An unchanged drawing is not read again at start-up.
+
+**A room that meets several needs** (`find_rooms`, `services/agent/suitable.py`). "A quiet room for six with a projector, free at two" is one lookup: limits on the newest readings, how many people the room holds (the lower of its seats and its capacity), no booking and no timetabled session in the period, and features read from the words of the building's own records. Every need is checked for every room. A room with nothing recorded for a need is reported apart, as one that may meet it, and a need no record mentions is named in `could_not_check` and filters nothing. Registers of things that happen in a room (sessions, bookings, incidents) are not read as features. Plant rooms, stores, toilets, stairs and fire exits are left out unless the question names that kind of room, and an office or a laboratory is marked as belonging to its people. Two orders ("quiet and bright") are combined by adding each room's rank in both. When a feature is recorded in other words, the result shows the words the records use, and when it is recorded only for rooms of another kind, it names them.
+
+**A place that is not named.** "Is my office too warm?" with no office remembered is the one question answered without a lookup: the loop asks which room is meant, the turn's kind is `needs_a_choice`, and the question waits. The next message ("it's 3.08") is answered as that question for that room. The same holds after every question back, for example when a name fits several places. A short reply comes back to the loop whatever lane its few words were read as, and so does a bare "why?" after the loop's own answer; reports, controls and privacy refusals never do. When the turn before was answered by another lane and the question says "there" or "it", the rooms named in the last eight messages are given to the model, newest first. A bare number or code that is a room's name is given to the model as the room, so "3.08" is not read as a figure.
+
+**A statement of how a place feels.** "It feels stuffy in here, I'm in room 7.31" asks nothing, and the classifier sends it to report intake or to advice. As a complaint it is recorded as before. As advice it is answered by the loop: the reading, its recommended range, whether the two agree with the person, and an offer to find a better room or to record a report.
+
+**What is shown while a person waits** (`services/live_progress.py`). A streamed answer begins with a "Pipeline steps" panel. The loop runs inside one pipeline step, so with `SHOW_LOOKUPS_LIVE` each of its lookups is written into the panel as it starts, in plain words. The chat window sends the panel back at the head of every earlier answer; it is taken off where a request enters, so that an earlier answer reads as it was given.
+
+**Greetings** (`services/small_talk.py`, with `AGENT_FIRST_NO_WAIT`). A text that is only a greeting, a thank-you or a goodbye is answered without a model call, and the topic of the turn before is kept for the next one.
+
+**The person's usual place** (`USUAL_PLACE_ENABLED`, off by default; `services/usual_place.py`). "Remember that my office is Room 12" is kept for that person's later conversations, where "my office", "in here" and "the nearest" are read as it. It is kept only when they ask for it, only when the building's model has such a place, and never for a request that names nobody. They can ask "what do you remember about me?" and say "forget my office"; `/api/v1/me/memory` lists and erases it with the saved ranges. The loop is told the place, the lanes are given its name in the question, and the answer neither comes from nor goes to the shared response cache.
+
+**A record named in the question.** When a question holds a record's whole name (at least two telling words) and the register asked or the document passage found does not include that record, the record is added to the result as `records_the_question_names`.
+
+**How fresh the map is.** The building's places, points and records are read once. After 15 minutes the graph is asked for its statement count, and they are read again only if it changed, or after six hours. An edit through the console drops them at once.
+
+**Two sensors for one quantity.** `ontosage:seriesAuthorityRank` on a store says which series is quoted first; the others are named beside it. A series with nothing in the period asked about does not stop the next one from answering.
+
+**Readings that cannot be measurements.** A value outside the quantity's declared physical range (`ontosage:physicalMin`, `ontosage:physicalMax` in `ontology/measurand_kinds.ttl`) is in no figure, and the result says how many were left out. The range is not applied to a sensor whose stated unit differs from the range's.
+
+The comparison assistant used in the study (`scripts/instructed_baseline/`) is a measuring instrument and is not changed; the toolbox began as a copy of its tools.
 
 ---
 
@@ -1759,7 +1929,8 @@ Driven by 5,604-question corpus analysis. 37 implementation turns (T01–T37).
 | `MULTI_INTENT_MIN_LENGTH` | `50` | Phase 16A |
 | `COREFERENCE_REWRITE_ENABLED` | `true` | Phase 22 — gated follow-up query rewrite |
 | `CONVERSATION_TTL` | `0` | Phase 21 — Redis state TTL in seconds; `0` = no expiry (count-bounded) |
-| `CONVERSATION_MAX_MESSAGES` | `20` | Phase 21 — max messages kept in the Redis blob |
+| `CONVERSATION_MAX_MESSAGES` | `400` | Phase 21 — max messages kept in the Redis blob |
+| `CONVERSATION_PART_MAX_KB` | `256` | Largest part of a finished turn (its readings, an export) kept in the Redis blob. A larger one is left out whole and fetched again when needed; the messages, the evidence and the last analysis are always kept. `0` keeps everything |
 | `REPORT_INTAKE_ENABLED` | `true` | Phase 19 — user-report intake |
 | `STRICT_SECRETS` | `true` | Phase 21 — refuse boot if any password is still the default; set `false` only for local dev |
 | `TTL_VALIDATION_SHACL` | `false` | Phase 12B — needs brickschema |
@@ -1776,6 +1947,24 @@ Driven by 5,604-question corpus analysis. 37 implementation turns (T01–T37).
 | `OLLAMA_MODEL` | `gpt-oss:20b` | The model used when `MODEL_PROVIDER=local` |
 | `ARBITER_FACETS_ENABLED` | `true` | Compile deliberation plans against the facet catalogue (§5.8). Off, together with routing off, is the ablation arm |
 | `ARBITER_V2_ROUTING` | `shadow` | `off` / `shadow` / `live` — whether the compound-question escalation only logs what it would do, or acts (§5.8) |
+| `RECORD_LABEL_SELECTS_REGISTER` | `false` | A record named in full in a question selects the register that holds it, before the question's other words are scored (`record_registry.class_for_record_label`). Off is register selection as the study measured it |
+| `COMPARISON_CLOCK_WINDOWS_ENABLED` | `false` | Two clock windows written out on one day ("09:00 to 12:00 or 13:00 to 17:00 on 4 August") are fetched as two periods and compared (`comparison_windows.clock_pair`). Off, such a question takes the single-window path, as the study measured it |
+| `INTENT_REASONING_EFFORT` | *(empty)* | `low` / `medium` / `high` for the classification, rewrite and title calls only, on the hosted, cloud and local providers. Leave it empty for a local model that does not reason. Empty keeps the provider's default, as the study measured it |
+| `AGENT_REASONING_EFFORT` | *(empty)* | The same for the tool-calling loop's model calls (§4.6) |
+| `AGENT_FIRST_CALL_EFFORT` | *(empty)* | The same for the loop's calls made before anything has been looked up. Empty uses `AGENT_REASONING_EFFORT` |
+| `AGENT_CALL_TOKEN_LIMIT` | `0` | Tokens one of the loop's calls may write before it is stopped and asked again at low effort with the full budget. Nearly every call writes 50 to 400; about one in twenty thinks for 1,500 to 3,000. 0 sets no limit |
+| `AGENT_FIRST_TIME_LIMIT_S` | `90` | Seconds the loop may take before its lane is asked. A model that writes 25 tokens a second needs about 140 |
+| `AGENT_EXAMPLES_ENABLED` | `false` | The three solved examples nearest to a question are shown to the loop (§4.6) |
+| `AGENT_FOLLOW_UPS_IN_FULL` | `false` | A short follow-up ("is there another one close by?") is said in full by the model before the loop looks anything up (`services/agent/in_full.py`). The first lookups are chosen from the words in full and the model sees both; a reading with a number that stands nowhere in the conversation is not used. One short model call, for messages that lean on the turns before |
+| `AGENT_REREADS_ITS_ANSWER` | `false` | Before the loop sends an answer, the model reads it once beside the question: is it the thing, the place, the period and the kind of answer that was asked for? When not, the loop is told what is missing and may look again (`services/agent/reread.py`). It never writes or refuses an answer; a question back and a plain "not recorded" are not read |
+| `AGENT_SEARCH_BY_MEANING` | `false` | What the building's records hold is searched by meaning before the loop's first lookup (§4.6). The first start after it is switched on embeds every record once, about two minutes for 3,700 entries on a laptop's processor |
+| `SHOW_LOOKUPS_LIVE` | `false` | In a streamed chat, each lookup of the loop appears in the progress panel as it starts (§4.6) |
+| `MYSQL_POOL_MAX` | `24` | Most connections one process opens to one MySQL schema, shared by its stores |
+| `AGENT_FIRST_ENABLED` | `false` | The tool loop is asked before the lane, in the lanes `AGENT_FIRST_LANES` names (§4.6). Off is the configuration the study measured |
+| `AGENT_FIRST_EARLY` | `false` | The loop starts beside the dialogue step instead of after it; its answer is still used only when the lane is one it answers first for |
+| `AGENT_FIRST_NO_WAIT` | `false` | With both settings above: an accepted answer is sent without waiting for the classifier, unless a routing rule claims the question (§4.6) |
+| `AGENT_FIRST_LANES` | `sensor_data,analytics,compare,anomaly,metadata,discovery,register,events,capability,spatial_query,observability,asset_state` | The lanes it applies to; a lane that does not answer by lookup is ignored |
+| `SECOND_ATTEMPT_ENABLED` | `false` | When a turn did not answer and no recorded fact establishes why (`answer_kind`), a second attempt is made by direct lookups with tool calls (`services/agent/`). Its answer replaces the first only if every figure it states is in a lookup's result. Off, every turn keeps its first answer, as the study measured it |
 
 ### 8.2 `input/<bldg>/building.yaml` (per-building)
 
@@ -1873,7 +2062,7 @@ rules:
       message: "CO2 high in room 5.01"
 ```
 
-Evaluated by `rules_engine.py` on a polling loop. Duration windows (`duration_min`) and cooldown (`cooldown_min`) tracked in Redis. Users may also create personal alert rules via conversation (`alert_mgmt` intent); those are stored separately in Redis and merged at evaluation time.
+Evaluated by `rules_engine.py` on a polling loop. Duration windows (`duration_min`) and cooldown (`cooldown_min`) tracked in Redis. Personal alerts set in the chat are not rules of this engine: `services/agent/watch.py` checks them (section on the tool loop). Those set with the tool loop off are still evaluated here.
 
 ### 8.8 `input/<bldg>/channels.yaml` (V3 — notification dispatch)
 

@@ -115,6 +115,8 @@ def test_a_message_naming_nowhere_is_asked(text):
         ("office 204 has a flickering light", "office 204"),
         ("The heater in the gym is dead", "gym"),
         ("the light on the 3rd floor is out", "floor 3"),
+        ("There is a leak in the second floor toilet", "floor 2"),
+        ("a socket on the ground floor is loose", "floor 0"),
     ],
 )
 def test_the_place_the_reporter_named_is_kept(text, place):

@@ -24,13 +24,16 @@ from __future__ import annotations
 import inspect
 import json
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from orchestrator.services import quiet_time
 from orchestrator.services.anomaly import detectors as _detector_module
 from orchestrator.services.anomaly.detectors import (
     FLOW_MODALITIES,
     AnomalyFinding,
+    _clean,
     cross_modality_inconsistency,
     drift_vs_peers,
     dropout,
@@ -119,6 +122,38 @@ def _fastest_publish_cadence_s(default: float = 30.0) -> float:
 _FASTEST_CADENCE_S = _fastest_publish_cadence_s()
 _LONGEST_DETECTOR_WINDOW_H = 6.0
 _PER_UUID_LIMIT = int((_LONGEST_DETECTOR_WINDOW_H * 3600.0 / _FASTEST_CADENCE_S) * 2)
+
+
+#: A sweep reads this many series at a time and then leaves the event loop alone for this many
+#: times as long as the read took, so questions asked meanwhile keep most of the processor.
+_SERIES_AT_A_TIME = 50
+_REST = 2.0
+
+#: Two ends closer than this are one: the store keeps whole seconds.
+_SAME_TIME = timedelta(seconds=1)
+
+#: Findings written in one transaction: few enough that the rows are not held for long.
+_FINDINGS_PER_COMMIT = 500
+
+
+@dataclass
+class _Episode:
+    """One logged anomaly, and whether this sweep has to write it."""
+
+    event_id: str
+    kind: str
+    subject: str
+    start: Optional[datetime]
+    end: datetime
+    status: str
+    write: str = ""
+    attrs: str = ""
+
+
+def _attributes(f: AnomalyFinding) -> str:
+    """What is logged beside the time of a finding."""
+    kept = ("detector", "modality", "score", "severity", "baseline", "evidence")
+    return json.dumps({name: getattr(f, name) for name in kept}, default=str)
 
 
 def detectors_starved(series_by_uuid: Dict[str, Any]) -> Dict[str, str]:
@@ -237,6 +272,9 @@ class AnomalyScanner:
             # for contrast on either side, at the fastest cadence this system publishes at.
             per_uuid_limit=_PER_UUID_LIMIT,
             adapter_getter=self._adapter_getter,
+            # Nobody waits for a sweep, and people wait for everything else on this loop.
+            uuids_per_query=_SERIES_AT_A_TIME,
+            rest=_REST,
         )
         return candidates, series_by_uuid
 
@@ -244,9 +282,12 @@ class AnomalyScanner:
 
     def _detect(self, candidates, series_by_uuid) -> List[AnomalyFinding]:
         findings: List[AnomalyFinding] = []
+        # Parsed once here; every detector below takes a cleaned series as it is (BUG-1814).
+        series_by_uuid = {uid: _clean(raw or []) for uid, raw in series_by_uuid.items()}
         # per-point detectors + peer-group collection in one pass
         peer_groups: Dict[Tuple[str, str], Dict[str, Any]] = {}
         for cand in candidates:
+            quiet_time.wait_in_thread()  # it holds the interpreter while it compares
             for modality, handle in cand.sensors.items():
                 series = series_by_uuid.get(handle["uuid"]) or []
                 if not series:
@@ -268,6 +309,7 @@ class AnomalyScanner:
             if len(group) < 4:  # target + >=3 peers
                 continue
             for uid, series in group.items():
+                quiet_time.wait_in_thread()
                 peers = {u: s for u, s in group.items() if u != uid}
                 findings += drift_vs_peers(series, peers, uid, modality)
         # cross-modality pairs within each space
@@ -297,6 +339,61 @@ class AnomalyScanner:
             return None
         return await adapter._ensure_pool()
 
+    async def _episodes_held(
+        self, cur, findings: List[AnomalyFinding]
+    ) -> Dict[Any, List[_Episode]]:
+        """The logged episodes these findings may continue, by kind and sensor.
+
+        One read for a group of sensors. A read for each finding went through all that a sensor
+        had ever logged, fifty thousand times a sweep, for eight minutes of every hour (BUG-1934).
+        """
+        held: Dict[Any, List[_Episode]] = {}
+        if not findings:
+            return held
+        since = min(f.start for f in findings) - MERGE_GRACE
+        subjects = sorted({f.subject_uuid for f in findings})
+        for i in range(0, len(subjects), _SERIES_AT_A_TIME):
+            part = subjects[i : i + _SERIES_AT_A_TIME]
+            await quiet_time.wait()
+            marks = ", ".join(["%s"] * len(part))
+            await cur.execute(
+                "SELECT event_type, subject_uuid, end_dt, event_id, status FROM events "  # nosec B608
+                f"WHERE subject_uuid IN ({marks}) AND end_dt >= %s "
+                "AND event_type LIKE 'anomaly:%%'",
+                (*part, since),
+            )
+            for kind, subject, end, eid, status in await cur.fetchall():
+                held.setdefault((kind, subject), []).append(
+                    _Episode(eid, kind, subject, None, end, str(status))
+                )
+        return held
+
+    def _merge(self, findings: List[AnomalyFinding], held: Dict[Any, List[_Episode]], now) -> int:
+        """Join each finding to the episode it continues or begin one; the number continued."""
+        continued = 0
+        for f in findings:
+            kind = f"anomaly:{f.detector}"
+            status = "open" if f.end >= now - OPEN_GRACE else "done"
+            rows = held.setdefault((kind, f.subject_uuid), [])
+            near = [e for e in rows if e.end >= f.start - MERGE_GRACE]
+            if near:
+                continued += 1
+                # Its own row, and not the sensor's latest: every earlier episode was matched to
+                # the latest, so its own row was never closed.
+                e = min(near, key=lambda e: abs(e.end - f.end))
+                later = f.end - e.end
+                # An earlier fault of the same sensor, or one that is logged as it stands. The
+                # store keeps whole seconds.
+                if later < -_SAME_TIME or (abs(later) < _SAME_TIME and status == e.status):
+                    continue
+                e.end, e.write = max(e.end, f.end), e.write or "update"
+            else:
+                eid = event_id(self.building_id, kind, f.subject_uuid, f.start)
+                e = _Episode(eid, kind, f.subject_uuid, f.start, f.end, status, "insert")
+                rows.append(e)
+            e.status, e.attrs = status, _attributes(f)
+        return continued
+
     async def persist(self, findings: List[AnomalyFinding], now: datetime) -> Tuple[int, int]:
         """Merge findings into the events store; returns (inserted, extended)."""
         pool = await self._events_pool()
@@ -306,47 +403,58 @@ class AnomalyScanner:
         inserted = extended = 0
         async with pool.acquire() as conn:
             async with conn.cursor() as cur:
-                for f in findings:
-                    etype = f"anomaly:{f.detector}"
-                    status = "open" if f.end >= now - OPEN_GRACE else "done"
-                    attrs = json.dumps(
-                        {
-                            "detector": f.detector,
-                            "modality": f.modality,
-                            "score": f.score,
-                            "severity": f.severity,
-                            "baseline": f.baseline,
-                            "evidence": f.evidence,
-                        },
-                        default=str,
-                    )
-                    await cur.execute(
-                        "SELECT event_id, end_dt FROM events "
-                        "WHERE event_type=%s AND subject_uuid=%s AND end_dt >= %s "
-                        "ORDER BY end_dt DESC LIMIT 1",
-                        (etype, f.subject_uuid, f.start - MERGE_GRACE),
-                    )
-                    row = await cur.fetchone()
-                    if row:
-                        await cur.execute(
-                            "UPDATE events SET end_dt=GREATEST(end_dt, %s), status=%s, attrs=%s "
-                            "WHERE event_id=%s",
-                            (f.end, status, attrs, row[0]),
-                        )
-                        extended += 1
-                    else:
-                        eid = event_id(self.building_id, etype, f.subject_uuid, f.start)
+                held = await self._episodes_held(cur, findings)
+                extended = self._merge(findings, held, now)
+                changed = [e for rows in held.values() for e in rows if e.write]
+                # The pool commits every statement by itself. A sweep of thousands of findings
+                # then waits for the disk once per finding, for a quarter of an hour (BUG-1821).
+                await conn.begin()
+                for n, e in enumerate(changed, 1):
+                    if n % _FINDINGS_PER_COMMIT == 0:
+                        await conn.commit()
+                        await quiet_time.wait()
+                        await conn.begin()
+                    if e.write == "insert":
                         await cur.execute(
                             "INSERT IGNORE INTO events "
                             "(event_id, event_type, subject_uuid, start_dt, end_dt, status, attrs) "
                             "VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                            (eid, etype, f.subject_uuid, f.start, f.end, status, attrs),
+                            (e.event_id, e.kind, e.subject, e.start, e.end, e.status, e.attrs),
                         )
                         inserted += int(cur.rowcount or 0)
+                    else:
+                        await cur.execute(
+                            "UPDATE events SET end_dt=GREATEST(end_dt, %s), status=%s, attrs=%s "
+                            "WHERE event_id=%s",
+                            (e.end, e.status, e.attrs, e.event_id),
+                        )
             await conn.commit()
         return inserted, extended
 
     # ── the scan ───────────────────────────────────────────────────────────
+
+    async def due_in(self, every_s: float) -> float:
+        """Seconds until the next sweep is due, counted from the last one that ended.
+
+        A restart does not make the findings of ten minutes ago old, and began another sweep.
+        """
+        try:
+            from orchestrator.redis_manager import redis_manager
+
+            ended = float(await redis_manager.get_cache(f"anomaly_sweep:{self.building_id}") or 0)
+        except Exception as exc:
+            logger.debug(f"[anomaly-scan] last sweep unknown: {exc}")
+            return 0.0
+        return min(float(every_s), max(0.0, ended + every_s - time.time()))
+
+    async def _note_the_end(self) -> None:
+        try:
+            from orchestrator.redis_manager import redis_manager
+
+            key = f"anomaly_sweep:{self.building_id}"
+            await redis_manager.set_cache(key, time.time(), ttl=7 * 86400)
+        except Exception as exc:
+            logger.debug(f"[anomaly-scan] the end was not noted: {exc}")
 
     async def scan_once(
         self, window_hours: float = 72.0, now: Optional[datetime] = None
@@ -364,6 +472,7 @@ class AnomalyScanner:
 
         findings = await asyncio.to_thread(self._detect, candidates, series_by_uuid)
         inserted, extended = await self.persist(findings, now)
+        await self._note_the_end()
         # V5-T23 — standing "alert me if…" subscriptions fire on NEW episodes
         # only (persist() reports how many were inserted this sweep).
         alerts = 0

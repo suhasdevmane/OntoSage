@@ -1,0 +1,150 @@
+"""A draft that answers something else is sent back once (``agent.reread``).
+
+"How much rubbish do we produce?" was answered with how full the bins are: every figure right,
+and not what was asked. The model is scripted here; nothing reaches a provider.
+"""
+
+import asyncio
+
+import pytest
+
+from orchestrator.services.agent import loop, reread
+from orchestrator.services.agent import toolbox as tb
+from shared.config import Settings
+from tests.test_agent_loop import Model, Tools, call
+
+pytestmark = pytest.mark.unit
+
+FILL = {"status": tb.OK, "mean": 37.4, "unit": "%"}
+RETURNS = {"status": tb.OK, "rows": [{"month": "2031-08", "tonnes": 3.5}]}
+MISS = "The person asked how much waste is produced, but the draft says how full the bins are."
+NO = f"NO: {MISS}"
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setattr(reread, "on", lambda: True)
+
+
+def test_it_is_off_unless_it_is_switched_on():
+    assert Settings.model_fields["AGENT_REREADS_ITS_ANSWER"].default is False
+
+
+@pytest.mark.parametrize(
+    "said, found",
+    [
+        (NO, MISS),
+        (NO.replace("NO:", "**NO**:"), MISS),
+        ("YES: the amount is given", ""),
+        ("NO", ""),  # it cannot say what is missing
+        ("Nothing is wrong with it", ""),
+        ("", ""),
+    ],
+)
+def test_what_the_reader_says_is_read(said, found):
+    assert reread.missed(said) == found
+
+
+@pytest.mark.parametrize(
+    "answer, judged",
+    [
+        ("The bins are 37 % full on average.", True),
+        ("Which room do you mean?", False),
+        ("No, the lights cannot be dimmed from here.", False),
+        ("I can't open the vents, but the estates team can.", False),
+        ("Nobody was in Room 7.31 this morning; the last person left at 18:00.", True),
+        ("The building does not record how accurate its sensors are.", False),
+        ("", False),
+    ],
+)
+def test_a_question_back_and_a_plain_not_recorded_are_not_judged(answer, judged):
+    assert reread.is_for(answer) is judged
+
+
+def test_the_reader_sees_the_turn_before_and_the_words_in_full(on):
+    seen = []
+
+    async def generate(prompt):
+        seen.append(prompt)
+        return NO
+
+    history = [
+        {"role": "user", "content": "Tell me about the waste"},
+        {"role": "assistant", "content": "It is collected weekly."},
+    ]
+    found = run(reread.read("how much is it", "37 % full", history, "how much waste", generate))
+    assert found == MISS
+    assert "Tell me about the waste" in seen[0] and "collected weekly" in seen[0]
+    assert 'said in full: "how much waste"' in seen[0]
+
+
+def test_a_failure_of_the_reader_sends_the_draft(on):
+    async def generate(prompt):
+        raise RuntimeError("gateway")
+
+    assert run(reread.read("how much waste", "37 % full", generate=generate)) == ""
+
+
+def _model():
+    return Model(
+        {"tool_calls": [call("read_now", {"place": "the building", "quantity": "waste fill"})]},
+        {"content": "The bins are 37.4 % full."},
+        {"content": "3.5 tonnes in August 2031."},
+    )
+
+
+def test_a_draft_about_something_else_is_sent_back_once_with_the_search_beside_it():
+    asked = []
+
+    async def reader(text):
+        asked.append(text)
+        return MISS
+
+    tools = Tools(read_now=FILL, search_everything=RETURNS)
+    model = _model()
+    out = run(
+        loop.answer(
+            "How much rubbish do we produce?",
+            tools,
+            model,
+            "2031-09-11",
+            last_look=(("search_everything", {"text": "How much rubbish do we produce?"}),),
+            reread=reader,
+        )
+    )
+    assert out["answer"] == "3.5 tonnes in August 2031." and out["another_thing"] == MISS
+    assert asked == ["The bins are 37.4 % full."]  # once: the second answer is not judged again
+    assert [name for name, _ in tools.calls] == ["read_now", "search_everything"]
+
+
+def test_a_draft_that_answers_costs_no_further_model_call():
+    async def reader(text):
+        return ""
+
+    model = _model()
+    out = run(
+        loop.answer("How full are the bins?", Tools(read_now=FILL), model, "x", reread=reader)
+    )
+    assert out["answer"] == "The bins are 37.4 % full." and out["model_calls"] == 2
+
+
+def test_a_draft_already_corrected_is_not_read_again():
+    async def reader(text):  # pragma: no cover - must not be reached
+        raise AssertionError("read again")
+
+    model = _model()
+    out = run(
+        loop.answer(
+            "How much rubbish?",
+            Tools(read_now=FILL),
+            model,
+            "x",
+            check=lambda text, steps: "it states 37.4" if "37.4" in text else "",
+            reread=reader,
+        )
+    )
+    assert out["answer"] == "3.5 tonnes in August 2031." and out["told_to_correct"]

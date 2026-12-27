@@ -39,6 +39,7 @@ from typing import (
     Tuple,
 )
 
+from orchestrator.services.graph_snapshot import repository_fingerprint
 from shared.utils import describe_exception, get_logger
 
 logger = get_logger(__name__)
@@ -102,6 +103,12 @@ def _warm_patterns(terms) -> None:
 _TTL_SECONDS = 300
 
 _CACHE: Dict[str, Tuple[float, List["RecordClass"]]] = {}
+
+#: The graph's statement count when the classes were read, and when that was. A graph that holds
+#: as many statements as then is not read again until the longest age: reading it took 2.3 s on
+#: an idle server, and the first question after any five quiet minutes waited for it (BUG-1825).
+_READ_AT: Dict[str, Tuple[Optional[int], float]] = {}
+_LONGEST_SECONDS = 6 * 3600
 
 #: Every record class the ontology defines. Their LABELS are matched, so a building that
 #: types its records with these classes is understood without configuring anything.
@@ -191,6 +198,10 @@ async def _discover_record_classes(select: Optional[RunSelect] = None) -> tuple:
                         for row in (result.get("rows") or [])
                         if row.get("cls")
                     }
+                    # Under RDFS a class is a subclass of itself, so a graph that infers returns
+                    # the root as one of its own registers. It names none, and its label is the
+                    # word "record": "what peak did Room 2.67 record?" was a register question.
+                    - set(_RECORD_ROOTS)
                 )
             )
             if names:
@@ -407,6 +418,15 @@ async def record_classes(namespace: str = "") -> List[RecordClass]:
     hit = _CACHE.get(key)
     if hit and (time.monotonic() - hit[0]) < _TTL_SECONDS:
         return hit[1]
+    statements: Optional[int] = None
+    if hit:
+        # Whoever asks while this call looks uses the held copy, and does not read it as well.
+        _CACHE[key] = (time.monotonic(), hit[1])
+        statements = await repository_fingerprint()
+        read_with, read_at = _READ_AT.get(key, (None, 0.0))
+        unchanged = statements is not None and statements == read_with
+        if unchanged and time.monotonic() - read_at < _LONGEST_SECONDS:
+            return hit[1]
 
     try:
         found = await read_record_classes()
@@ -417,7 +437,12 @@ async def record_classes(namespace: str = "") -> List[RecordClass]:
         return hit[1] if hit else []
 
     _CACHE[key] = (time.monotonic(), found)
+    _READ_AT[key] = (statements, time.monotonic())
     await _load_id_prefixes(found)
+    if _label_rule_enabled():
+        await _load_record_labels(found)
+    else:
+        _LABEL_INDEX.clear()
     _warm_patterns(term for record in found for term in record.terms)
     logger.info(
         "[record_registry] %s",
@@ -672,12 +697,223 @@ def class_for_record_id(
     return None
 
 
+#: Which register holds a record of a given NAME: {normalised label: {class local names}}.
+#: Read from the records themselves, refreshed with the class cache. It stays empty while
+#: ``RECORD_LABEL_SELECTS_REGISTER`` is off, and selection is then exactly what it was before.
+_LABEL_INDEX: Dict[str, Set[str]] = {}
+
+#: How often the label rule decided a register, and how often it found a name two registers
+#: share and decided nothing. A rule that acts quietly needs a count of how often it acted.
+_LABEL_RULE_COUNTS: Dict[str, int] = {"selected": 0, "shared": 0}
+
+#: A label shorter than this, or of one word, is a common noun before it is a record's name
+#: ("Reception", "Atrium", "Lift"). It can still be reached by the class vocabulary.
+_MIN_LABEL_CHARS = 10
+_MIN_LABEL_WORDS = 2
+
+#: The label of every record of a held class. The NOT EXISTS is the one `_ID_PREFIX_QUERY`
+#: carries, for the same reason: the graph infers, so without it every record's name would
+#: also be listed under its parent class and every name would read as shared.
+_LABEL_QUERY = """
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX o: <http://ontosage.org/capabilities#>
+SELECT DISTINCT ?cls ?label WHERE {
+  VALUES ?cls { %(values)s }
+  FILTER NOT EXISTS { VALUES ?sub { %(values)s } ?sub rdfs:subClassOf+ ?cls . FILTER(?sub != ?cls) }
+  ?i a ?cls ; rdfs:label ?label .
+}
+"""
+
+#: The names of the building's physical things. A record that is named exactly as a room, a
+#: piece of equipment or a point is named after the thing, and a question using that name is
+#: more often about the thing ("how warm is the staff common room?") than about the record.
+_PHYSICAL_LABEL_QUERY = """
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX brick: <https://brickschema.org/schema/Brick#>
+SELECT DISTINCT ?label WHERE {
+  VALUES ?root { brick:Location brick:Equipment brick:Point }
+  ?thing a ?root ; rdfs:label ?label .
+}
+"""
+
+_LABEL_NOISE_RE = re.compile(r"[^a-z0-9]+")
+
+
+def normalise_label(text: str) -> str:
+    """A name as it is compared: lower case, with every run of punctuation or space as one space."""
+    return _LABEL_NOISE_RE.sub(" ", (text or "").lower()).strip()
+
+
+#: The words that can follow a record's name when the name is the thing being asked about:
+#: the end of the question, a function word, an auxiliary, or a word that asks for a date.
+#: Any other following word makes the name describe that word ("fire safety ASSETS"), which
+#: is the test `_qualifier_score` applies to a qualifier term.
+_AFTER_A_NAME = _FUNCTION_WORDS | frozenset(
+    "is are was were be been being has have had does do did will would should can could may "
+    "might must need needs needed get gets got last next due again".split()
+)
+
+
+def index_record_labels(
+    rows: Iterable[Tuple[str, str]], taken_names: Iterable[str] = ()
+) -> Dict[str, Set[str]]:
+    """{normalised label: {class local names}} from (class, label) pairs.
+
+    Left out: a label of one word or under ten characters, and a label that is, or sits whole
+    inside, one of ``taken_names``: the names of rooms, equipment and points, and the words
+    the registers themselves are called by. Measured before this was added (4,060-question
+    bank): a department labelled "Fire safety" took eight questions about fire safety assets,
+    approvals and competencies away from their own registers.
+    """
+    taken = " | ".join(f" {normalise_label(name)} " for name in taken_names)
+    index: Dict[str, Set[str]] = {}
+    for local_name, label in rows:
+        clean = normalise_label(label)
+        if len(clean) < _MIN_LABEL_CHARS or len(clean.split()) < _MIN_LABEL_WORDS:
+            continue
+        if not local_name or f" {clean} " in taken:
+            continue
+        index.setdefault(clean, set()).add(str(local_name))
+    return index
+
+
+async def build_record_label_index(found: List[RecordClass]) -> Optional[Dict[str, Set[str]]]:
+    """The name of every held record, by the register that holds it; None when the graph cannot say.
+
+    RETURNED, not installed. The pipeline's selector reads the module's own index, which is
+    filled only when ``RECORD_LABEL_SELECTS_REGISTER`` is on (`_load_record_labels`). A caller
+    with its own switch (the second attempt's records tool) passes this to
+    ``class_for_record_label(..., labels=...)`` and leaves the pipeline's selection untouched.
+    """
+    if not found:
+        return None
+    try:
+        from orchestrator.services.ontology_manager import run_sparql_select
+
+        values = " ".join(f"o:{r.local_name}" for r in found)
+        total = sum(r.instances for r in found)
+        result = await run_sparql_select(_LABEL_QUERY % {"values": values}, limit=total * 2 + 64)
+        if not result.get("ok"):
+            return None
+        things = await run_sparql_select(_PHYSICAL_LABEL_QUERY, limit=50000)
+        physical = [str(row.get("label") or "") for row in (things.get("rows") or [])]
+        vocabulary = [term for record in found for term in record.terms]
+        index = index_record_labels(
+            (
+                (str(row.get("cls") or "").rsplit("#", 1)[-1], str(row.get("label") or ""))
+                for row in (result.get("rows") or [])
+            ),
+            (physical if things.get("ok") else []) + vocabulary,
+        )
+        logger.info(
+            f"[record_registry] record names: {len(index)} usable of "
+            f"{len(result.get('rows') or [])} labels; {len(physical)} physical names and "
+            f"{len(vocabulary)} register words set aside"
+        )
+        return index
+    except Exception as exc:  # pragma: no cover - selection still works without the index
+        logger.debug(f"[record_registry] record names unavailable: {describe_exception(exc)}")
+        return None
+
+
+async def _load_record_labels(found: List[RecordClass]) -> None:
+    """Read the name of every held record, so a name in a question can select its register.
+
+    Best effort and non-fatal, like `_load_id_prefixes`: a graph that cannot answer leaves the
+    index as it was.
+    """
+    global _LABEL_INDEX
+    index = await build_record_label_index(found)
+    if index is not None:
+        _LABEL_INDEX = index
+
+
+def _label_rule_enabled() -> bool:
+    """Whether a record's name may select its register (``RECORD_LABEL_SELECTS_REGISTER``)."""
+    try:
+        from shared.config import settings
+
+        return bool(getattr(settings, "RECORD_LABEL_SELECTS_REGISTER", False))
+    except Exception:  # pragma: no cover - a module loaded without the settings keeps it off
+        return False
+
+
+def label_rule_counts() -> Dict[str, int]:
+    """How often the label rule selected a register, and how often a shared name decided nothing."""
+    return dict(_LABEL_RULE_COUNTS)
+
+
+def _names_the_subject(label: str, low: str) -> bool:
+    """Whether some occurrence of ``label`` in ``low`` is followed by nothing or by a word in
+    `_AFTER_A_NAME`. Both are normalised and ``low`` is padded with one space each side."""
+    needle = f" {label} "
+    start = low.find(needle)
+    while start != -1:
+        rest = low[start + len(needle) :].split(" ", 1)[0]
+        if not rest or rest in _AFTER_A_NAME:
+            return True
+        start = low.find(needle, start + 1)
+    return False
+
+
+def class_for_record_label(
+    query: str,
+    classes: List[RecordClass],
+    labels: Optional[Dict[str, Set[str]]] = None,
+) -> Optional[RecordClass]:
+    """The register that holds a record the question names in full.
+
+    Measured on the keyed benchmark (24 December 2026): of 24 questions naming a record and
+    asking for one of its dates, 9 were answered. "When was the atrium amplifier last
+    completed?" selected the service schedule on "last completed", which then said, truthfully
+    and uselessly, that it holds no atrium amplifier, while the AV register holds a record of
+    exactly that name with the date on it.
+
+    A name is DATA, as an id is (`class_for_record_id`): it comes from the records, so a
+    building that names its rows differently needs no configuration. The longest name in the
+    question decides. A name two registers share decides nothing and the ordinary scoring runs.
+
+    The name must be what is asked about, not a description of the next word: "the fire
+    safety ASSETS" does not name the department called Fire safety (`_AFTER_A_NAME`).
+    """
+    index = _LABEL_INDEX if labels is None else labels
+    if not index:
+        return None
+    by_name = {record.local_name: record for record in classes}
+    low = f" {normalise_label(query)} "
+    best_len, holders = 0, set()
+    for label, names in index.items():
+        if len(label) < best_len or f" {label} " not in low:
+            continue
+        if not _names_the_subject(label, low):
+            continue
+        held = {n for n in names if n in by_name}
+        if not held:
+            continue
+        if len(label) > best_len:
+            best_len, holders = len(label), set(held)
+        else:
+            holders |= held
+    if len(holders) > 1:
+        holders -= _ROOT_CLASSES  # a parent shares every name with its child, and names neither
+    if len(holders) == 1:
+        if labels is None:
+            _LABEL_RULE_COUNTS["selected"] += 1
+        return by_name[next(iter(holders))]
+    if holders and labels is None:
+        _LABEL_RULE_COUNTS["shared"] += 1
+    return None
+
+
 def held_record_class(query: str, classes: List[RecordClass]) -> Optional[RecordClass]:
     """The record class this question is about, when the building holds one.
 
     AN ID NAMED IN THE QUESTION WINS, before any word is scored: the register that holds
     CLN-0010 is the one that can answer a question about CLN-0010, whatever the other words
     happen to match (``class_for_record_id``).
+
+    A RECORD'S NAME DOES THE SAME when ``RECORD_LABEL_SELECTS_REGISTER`` is on
+    (``class_for_record_label``); with it off the name index is empty and nothing changes.
 
     SCORED, not first-match. This used to return the first class whose vocabulary matched,
     in whatever order SPARQL happened to return them -- so a question naming several
@@ -693,6 +929,9 @@ def held_record_class(query: str, classes: List[RecordClass]) -> Optional[Record
     by_id = class_for_record_id(query, classes)
     if by_id is not None:
         return by_id
+    by_label = class_for_record_label(query, classes)
+    if by_label is not None:
+        return by_label
     ranked = rank_record_classes(query, classes)
     return ranked[0][1] if ranked else None
 
@@ -768,9 +1007,7 @@ def rank_record_classes(query: str, classes: List[RecordClass]) -> List[Tuple[fl
     # "door events" and "access log", not "doors" -- so nothing was ranked, and the metadata lane
     # answered with the nearest record it could find (a refuge point). The shape is decided once,
     # in the routing contract, and the class it names is the TBox's own AccessEvent.
-    from orchestrator.services.routing_contract import (
-        door_records_question,  # local: no cycle
-    )
+    from orchestrator.services.routing_contract import door_records_question  # local: no cycle
 
     if door_records_question(query or ""):
         scored = _door_records_to_the_event_register(scored, classes)
@@ -1273,7 +1510,9 @@ def clear_cache() -> None:
     """Drop the cache — used by tests and after a re-ingest."""
     global _LAY_LOADED
     _ID_PREFIXES.clear()
+    _LABEL_INDEX.clear()
     _CACHE.clear()
+    _READ_AT.clear()
     _AMENITY_CACHE.clear()
     _TERM_PATTERNS.clear()
     _LAY_LOADED = False

@@ -99,7 +99,9 @@ never pretends a fresh building can forecast a week ahead.
 
 ## Onboarding sequence
 
-1. **Drop the TTL** into `input/` (`<id>_*.ttl`) — `ttl_uploader` ingests it
+0. **Make the folder** with `python scripts/new_building.py <id> …`, fill it in, and read what was
+   understood of it with `python scripts/read_back.py <id>`. Both work before anything is started.
+1. **Drop the TTL** into `input/` (any name) — `ttl_uploader` ingests it
    on restart (SHA-gated).
 2. **Register the databases** in `input/database_registry.yaml`; list the
    storage keys in `input/building.yaml`.

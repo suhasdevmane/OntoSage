@@ -140,6 +140,8 @@ modalities:
     label_excludes:
       - pm10
       - pm1_
+      # "Floor4 pm1 [ug/m3]": five floors were ranked by their PM1 for a PM2.5 question.
+      - "pm1 "
       - tvoc
     sat:
       brick_class: PM2.5_Level_Sensor
@@ -587,6 +589,7 @@ modalities:
       - PM10_Sensor
     label_excludes:
       - pm1_
+      - "pm1 "
       - pm2
     sat:
       brick_class: PM10_Level_Sensor

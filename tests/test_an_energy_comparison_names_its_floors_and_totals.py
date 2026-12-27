@@ -5,9 +5,12 @@ periods" and "**1 figure**: 2,409 kWh ..." -- bare floor numbers, and the mean o
 readings beside each floor's total. Figures here are synthetic.
 """
 
+from datetime import datetime
+
 import pytest
 
-from orchestrator.services.comparison_lane import _additive_view, _named
+from orchestrator.services import comparison_windows as cw
+from orchestrator.services.comparison_lane import _additive_view, _named, render
 
 pytestmark = pytest.mark.unit
 
@@ -38,3 +41,38 @@ def test_a_level_unit_is_left_alone():
         "Floor 0 mean": 21.5,
         "Floor 0 figure": 21.5,
     }
+
+
+def _answers(total_now, n_now, total_before, n_before):
+    def side(total, n):
+        return {
+            "aggregate": {"unit": "kWh", "group": "building"},
+            "figures": {"total": total, "0 figure": total, "0 readings": n, "0 sensors": 1},
+        }
+
+    return side(total_now, n_now), side(total_before, n_before)
+
+
+def _pair():
+    pair = cw.resolve_pair(
+        "electricity last week compared with the week before", now=datetime(2026, 8, 12, 9, 0)
+    )
+    assert pair is not None
+    return pair
+
+
+def test_a_week_with_half_its_readings_is_compared_per_reading():
+    """16,199 against 8,524 kWh was "up 90 %": the week before held half its readings."""
+    text = render(_pair(), *_answers(1600.0, 670, 840.0, 335), "how does that compare?")
+    assert "do not hold the same number of readings" in text
+    assert "down 4.8%" in text and "up 760" not in text and "90" not in text.split("Boundary")[0]
+
+
+def test_a_yes_or_no_is_not_judged_on_totals_that_cannot_be_compared():
+    text = render(_pair(), *_answers(1600.0, 670, 840.0, 335), "did we use more electricity?")
+    assert not text.startswith("**Yes")
+
+
+def test_weeks_with_as_many_readings_are_compared_by_their_totals():
+    text = render(_pair(), *_answers(1600.0, 672, 840.0, 670), "how does that compare?")
+    assert "up 760 kWh (90.5%)" in text and "per reading" not in text

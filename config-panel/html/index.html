@@ -282,6 +282,18 @@
             <label>Prefix <input id="bldg-prefix" placeholder="bldg" /></label>
           </div>
 
+          <!-- What the lookups found in the building's files, and what to put right in them -->
+          <div class="section-head" style="margin-top:26px">
+            <h2>What was read in this building's files</h2>
+            <div class="head-actions">
+              <button id="read-back" class="btn small">Read</button>
+            </div>
+          </div>
+          <p class="hint big">Which floors, rooms and sensors were found in the loaded model, and what
+            to put right, worst first. The same report is printed by
+            <code>python scripts/read_back.py input</code> before anything is started.</p>
+          <div id="read-back-out"></div>
+
           <!-- Semantic search index status + manual rebuild -->
           <div class="section-head" style="margin-top:26px">
             <h2>Semantic search index</h2>
@@ -534,19 +546,21 @@
     <div class="modal-backdrop" id="db-modal" hidden>
       <div class="modal">
         <h3>Add database connection</h3>
-        <p class="hint">Credentials are written to <code>.env</code>; the entry references them.
-          Used when a UUID routes to <code>bldg:&lt;key&gt;</code>.</p>
+        <p class="hint">The password is kept in <code>.env</code>. A sensor in the model names this entry:
+          <code>ref:storedAt bldg:&lt;key&gt;</code>. Narrow is a row for each reading, wide a column
+          for each sensor.</p>
         <div class="form-grid">
           <label>Key <input id="db-key" placeholder="warehouse1" /></label>
           <label>Type
-            <select id="db-type"><option>mysql</option><option>mysql_narrow</option><option>postgresql</option><option>timescaledb</option></select>
+            <select id="db-type"><option value="mysql_narrow">MySQL, narrow</option><option value="mysql">MySQL, wide</option><option value="postgresql">PostgreSQL</option><option value="timescaledb">TimescaleDB</option></select>
           </label>
           <label>Host <input id="db-host" placeholder="db.example.com" /></label>
-          <label>Port <input id="db-port" placeholder="3306" /></label>
+          <label>Port <input id="db-port" placeholder="the usual one" /></label>
           <label>User <input id="db-user" /></label>
           <label>Password <input id="db-pass" type="password" /></label>
           <label>Database <input id="db-name" /></label>
-          <label>Narrow table <input id="db-table" placeholder="demo_readings (mysql_narrow only)" /></label>
+          <label>Table <input id="db-table" placeholder="where the readings are" /></label>
+          <label>Its columns, if named otherwise <input id="db-cols" placeholder="sensor id, time, value" /></label>
         </div>
         <div class="modal-actions">
           <span class="restart-status" id="db-test-status"></span>
@@ -623,14 +637,15 @@
             <div class="form-grid">
               <label>Key <input id="wiz-nkey" placeholder="warehouse1" /></label>
               <label>Type
-                <select id="wiz-ntype"><option>mysql_narrow</option><option>mysql</option><option>postgresql</option><option>timescaledb</option></select>
+                <select id="wiz-ntype"><option value="mysql_narrow">MySQL, narrow</option><option value="mysql">MySQL, wide</option><option value="postgresql">PostgreSQL</option><option value="timescaledb">TimescaleDB</option></select>
               </label>
               <label>Host <input id="wiz-nhost" placeholder="db.example.com" /></label>
-              <label>Port <input id="wiz-nport" placeholder="3306" /></label>
+              <label>Port <input id="wiz-nport" placeholder="the usual one" /></label>
               <label>User <input id="wiz-nuser" /></label>
               <label>Password <input id="wiz-npass" type="password" /></label>
               <label>Database <input id="wiz-ndb" /></label>
-              <label>Narrow table <input id="wiz-ntable" placeholder="demo_readings (mysql_narrow only)" /></label>
+              <label>Table <input id="wiz-ntable" placeholder="where the readings are" /></label>
+              <label>Its columns, if named otherwise <input id="wiz-ncols" placeholder="sensor id, time, value" /></label>
             </div>
             <p class="hint">Credentials are written to <code>.env</code>; a new connection needs an
               orchestrator <b>recreate</b> before its data can be read (Step 3). Describing its

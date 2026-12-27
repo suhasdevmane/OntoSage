@@ -128,7 +128,7 @@ bldg:Topic_LostProperty a ontosage:KnowledgeTopic,
     ontosage:answerText "Lost property is handled at the ground-floor reception desk during staffed hours; if reception is unattended, email Estates with a description, date and location." ;
     ontosage:capabilityCategory "PROCEDURE" ;
     ontosage:contactEmail "estates@cardiff.ac.uk" ;
-    ontosage:layTerms "lost property, lost and found, found item, lost item, missing item, i lost my, left behind, report lost" ;
+    ontosage:layTerms "lost property, lost and found, found item, lost item, missing item, i lost my, i left my, left something, forgot my, left behind, report lost" ;
     ontosage:reportTo "Ground-floor reception desk (or estates@cardiff.ac.uk)" .
 
 bldg:Topic_MakeComplaint a ontosage:KnowledgeTopic,

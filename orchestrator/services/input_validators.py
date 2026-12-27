@@ -253,6 +253,33 @@ _INERT_BUILDING_KEYS = ("capability_routing",)
 _INERT_STORAGE_KEYS = ("routes", "primary", "fallback")
 
 
+def validate_units(path: Path) -> Tuple[bool, List[str]]:
+    """The units a building states for sensors that state none: each has to be one that is known.
+
+    A misspelt unit was printed after every reading, and the reading was judged by no range.
+    """
+    from orchestrator.services.units import is_known
+
+    if not path.exists():
+        return True, []
+    try:
+        said = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("units")
+    except Exception as exc:
+        return False, [f"{path.name}: unreadable: {exc}"]
+    if said in (None, {}):
+        return True, []
+    if not isinstance(said, dict):
+        return False, [f'{path.name}: write units: as one line for each, temperature: "°F"']
+    errors = []
+    for quantity, unit in said.items():
+        if not is_known(str(unit)):
+            errors.append(
+                f"{path.name}: units: '{unit}' for {quantity} is no unit known here "
+                '(write for example "°F", cfm, psi, kWh or gal; a cooling load in tons is TR)'
+            )
+    return not errors, errors
+
+
 def validate_inert_building_keys(path: Path) -> Tuple[bool, List[str]]:
     """Name building.yaml keys that do nothing, so an operator does not edit them in vain."""
     if not path.exists():
@@ -1031,6 +1058,31 @@ def validate_identity_collisions(path: Path) -> Tuple[bool, List[str]]:
     return (not issues), issues
 
 
+def validate_stores(path: Path) -> Tuple[bool, List[str]]:
+    """Validate database_registry.yaml: each store's kind, layout, table and column names.
+
+    An entry that could not be used was skipped with a line in the log, or read as another layout,
+    and its sensors then had no readings.
+    """
+    from orchestrator.services.store_names import problems
+
+    if not path.is_file():
+        return True, []
+    try:
+        said = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except Exception as exc:
+        return False, [f"database_registry.yaml cannot be read: {str(exc).splitlines()[0]}"]
+    stores = said.get("databases") if isinstance(said, dict) else None
+    if not isinstance(stores, dict) or not stores:
+        return False, ["database_registry.yaml has no databases: block"]
+    issues = [
+        f"database_registry.yaml: {line}"
+        for key, entry in stores.items()
+        for line in problems(str(key), entry)
+    ]
+    return not issues, issues
+
+
 def validate_building_input(building_id: str, input_root: Path) -> Tuple[bool, Dict[str, Any]]:
     """Run all optional-file validators for a building directory.
 
@@ -1055,8 +1107,7 @@ def validate_building_input(building_id: str, input_root: Path) -> Tuple[bool, D
                     f"neither input/{building_id}/ (nested) nor input/building.yaml "
                     f"(flat, for {building_id}) found — create one with at least "
                     f"building.yaml and one *.ttl topology file "
-                    f"(scaffold: python scripts/onboard_building.py --building-id "
-                    f"{building_id} --scaffold)"
+                    f"(python scripts/new_building.py {building_id} makes the folder)"
                 ],
                 "exists": False,
             }
@@ -1070,6 +1121,8 @@ def validate_building_input(building_id: str, input_root: Path) -> Tuple[bool, D
         ("channels.yaml", bldg_dir / "channels.yaml", validate_channels_yaml),
         ("benchmarks.csv", bldg_dir / "benchmarks.csv", validate_benchmarks_csv),
         ("building.yaml (inert keys)", bldg_dir / "building.yaml", validate_inert_building_keys),
+        ("building.yaml (units)", bldg_dir / "building.yaml", validate_units),
+        ("database_registry.yaml", bldg_dir / "database_registry.yaml", validate_stores),
         ("concepts.ttl", bldg_dir / "concepts.ttl", validate_concepts_ttl),
         ("documents/", bldg_dir / "documents", validate_documents_dir),
         (

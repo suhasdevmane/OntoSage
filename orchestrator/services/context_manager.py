@@ -9,7 +9,7 @@ sys.path.append("/app")
 
 from typing import List, Optional
 
-from orchestrator.llm_manager import LLMManager
+from orchestrator.llm_manager import LLMManager, TaskType
 from shared.models import Message
 from shared.utils import get_logger
 
@@ -66,7 +66,7 @@ class ContextManager:
         """
 
         try:
-            title = await self.llm.generate(prompt, temperature=0.7)
+            title = await self.llm.generate(prompt, temperature=0.7, task_type=TaskType.TITLE)
             return title.strip().strip('"')
         except Exception as e:
             logger.error(f"Failed to generate title: {e}")

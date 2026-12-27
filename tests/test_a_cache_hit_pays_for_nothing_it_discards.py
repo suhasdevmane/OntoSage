@@ -34,7 +34,10 @@ pytestmark = pytest.mark.unit
 
 
 def _src() -> str:
-    return inspect.getsource(DialogueAgent.detect_intent)
+    """The lookup and, after it, the work a hit must not pay for (`_name_the_lane`)."""
+    return inspect.getsource(DialogueAgent.detect_intent) + inspect.getsource(
+        DialogueAgent._name_the_lane
+    )
 
 
 def _at(needle: str) -> int:
@@ -42,6 +45,11 @@ def _at(needle: str) -> int:
 
 
 # ── the ordering, which is the whole fix ─────────────────────────────────────────────
+
+
+def test_the_lookup_returns_before_the_lane_is_named():
+    """The fetch, the summary and the prompt are one call, made only when the lookup misses."""
+    assert _at("return cached_result") < _at("self._name_the_lane(")
 
 
 def test_the_lookup_returns_before_the_rag_fetch():

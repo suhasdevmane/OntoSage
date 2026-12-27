@@ -97,8 +97,9 @@ services:
   open-webui:
     image: ghcr.io/open-webui/open-webui:0.8.3
     container_name: open-webui
+    # Loopback only (B2): reached from the host by the Cloudflare tunnel, never the LAN.
     ports:
-      - "3000:8080"
+      - "127.0.0.1:3000:8080"
     volumes:
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/open-webui:/app/backend/data
     environment:
@@ -113,6 +114,15 @@ services:
       - BYPASS_MODEL_ACCESS_CONTROL=true   # one shared model: every signed-in user must see it
       - DEFAULT_MODELS=ontobot-pipeline     # preselect the OntoSage pipeline in new chats
       - ENABLE_FORWARD_USER_INFO_HEADERS=true  # send X-OpenWebUI-User-* so OntoSage can apply per-user RBAC
+      # BUG-1484 / Paper 3 study: Open WebUI's background tasks (titles, follow-up suggestions,
+      # tags, autocomplete) were sent to the only model -- the OntoSage pipeline -- as if a person
+      # had asked them ("### Task: Suggest 3-5 relevant follow-up questions..."): a full pipeline
+      # turn between every answer, stored in turn_memory, and suggestion chips that could tell a
+      # participant what to ask. Off. A chat is then titled with its first message.
+      - ENABLE_TITLE_GENERATION=false
+      - ENABLE_FOLLOW_UP_GENERATION=false
+      - ENABLE_TAGS_GENERATION=false
+      - ENABLE_AUTOCOMPLETE_GENERATION=false
     networks:
       - ontobot-agentic
     restart: unless-stopped
@@ -134,8 +144,17 @@ services:
         GIT_SHA: "${GIT_SHA:-unknown}"
         BUILD_TIME: "${BUILD_TIME:-unknown}"
     container_name: ontosage-orchestrator
+    # Loopback only (B2): the orchestrator's /v1 trusts the forwarded-user header on the
+    # strength of this binding (see resolve_forwarded_user). Do not drop the 127.0.0.1.
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    # Logs (B5): json-file with a size bound so a long trial cannot fill the disk. The
+    # cap is 5 x 50 MB per container, 250 MB in all; `docker compose logs` still reads it.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     env_file:
       - .env
     volumes:
@@ -145,6 +164,7 @@ services:
       - ./input:/app/input # rw: GUI-created data sources persist to input/datasources.custom.yaml
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/floor-plans:/app/floor_plans # Writable — pipeline writes manifests + PNGs here
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/artifacts:/app/volumes/artifacts # rw: datasource toggle-state + ttl-upload cache
+      - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/backups:/app/volumes/backups # rw, ORCHESTRATOR ONLY: encrypted automatic backups (AUTO_BACKUP_DIR); gitignored via volumes/
       - ./outputs:/app/outputs # Mount shared outputs (data, plots, query results)
       - ./orchestrator/agents/.env:/app/agents/.env:ro # Mount OpenAI credentials
       - ./data:/app/data:ro
@@ -385,7 +405,7 @@ services:
       - ./volumes/${BUILDING_ID:?BUILDING_ID missing - set it in .env}/redis:/data
     command: >
       redis-server --appendonly yes --appendfsync everysec --save 900 1 --save
-      300 10 --save 60 10000 --maxmemory 2gb --maxmemory-policy allkeys-lru --hz
+      300 10 --save 60 10000 --maxmemory 4gb --maxmemory-policy volatile-ttl --hz
       20
     networks:
       - ontobot-agentic
@@ -668,6 +688,12 @@ services:
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-mysql}
       - MYSQL_DB=${MYSQL_DATABASE:-sensordb}
       - MYSQL_TABLE=sensor_data
+      # Which building's feeds.yaml to read. The publisher derives each live feed's UUID as
+      # md5("<BUILDING_ID>:<feed_id>") — exactly as FeedRegistry does — and holds those
+      # columns back from the wide table, so a REAL reading from a live feed is never
+      # overwritten by a generated one (BUG-888). The flat input/ layout carries the id
+      # nowhere in the path, so it has to be passed.
+      - BUILDING_ID=${BUILDING_ID}
       # DEV-MODE DESIGN (user-confirmed 2026-08-13, see BUG-144/NOTE-101): sensor_data
       # holds a manually-loaded REAL abacws snapshot; the physical sensors feed a
       # separate real DB this dev machine does not receive. This publisher deliberately
@@ -680,6 +706,12 @@ services:
       # Read-only: the publisher reads input/bldg1_timeseries_extension_uuids.json
       # to also publish live rows into the narrow per-modality tables.
       - ./input:/app/input:ro
+      # Read-only: the events generators, so the publisher continues the SAME event
+      # history the backfill wrote (access footfall, bookings, work orders, asset outages)
+      # instead of a second copy of the logic. Its build context holds only
+      # mysql-dummy-publish-dev, and importing from the orchestrator package would load the
+      # whole application, so the two generator modules are mounted, not copied (CAVEAT-672).
+      - ./orchestrator/services/deliberation:/app/generators:ro
     # depends_on:          # ← uncomment if using mysql container
     #   mysql:
     #     condition: service_healthy

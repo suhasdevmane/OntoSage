@@ -470,11 +470,12 @@ class ConceptResolver:
         logger.info(f"[concept_resolver] loaded {len(result)} concept(s) from GraphDB")
         return result
 
-    async def resolve(self, text: str) -> List[ConceptMatch]:
+    async def resolve(self, text: str, ask_model: bool = True) -> List[ConceptMatch]:
         """Find all HBCO concepts whose lay terms appear in the query text.
 
         Returns a list of ConceptMatch objects ordered by lay_term length
-        (longer, more specific matches first).
+        (longer, more specific matches first). With ``ask_model`` False only the terms the
+        building declares are matched, and the model is not asked which concept was meant.
         """
         if not text:
             return []
@@ -530,6 +531,8 @@ class ConceptResolver:
         # found fewer than two. The cost is one call on the questions that need it, and none on the
         # single-condition questions that are the ordinary case.
         _measurands = [m for m in matches if m.brick_classes]
+        if not ask_model:
+            return matches
         if matches and not (_coordinates_conditions(normalized) and len(_measurands) < 2):
             return matches
         if matches:

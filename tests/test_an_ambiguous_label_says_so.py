@@ -44,7 +44,7 @@ async def test_a_prefix_matching_several_rooms_is_ambiguous():
 
 @pytest.mark.asyncio
 async def test_an_exact_id_resolves_even_though_other_ids_contain_it():
-    """"5.01" matching {5.01} is one place however many sensors sit in it — and a room whose
+    """ "5.01" matching {5.01} is one place however many sensors sit in it — and a room whose
     id is a prefix of nothing must not be made ambiguous by its own neighbours."""
     subjects = [f"{_NS}Room5.01", f"{_NS}CO2_Level_Sensor_5.01", f"{_NS}Humidity_5.01"]
     res = await ReferentResolver(_exec_returning(subjects)).resolve(
@@ -55,7 +55,7 @@ async def test_an_exact_id_resolves_even_though_other_ids_contain_it():
 
 @pytest.mark.asyncio
 async def test_a_word_shaped_referent_is_not_checked_for_ambiguity():
-    """"kitchen" matching several rooms is ordinary language, not a typo — the lanes below
+    """ "kitchen" matching several rooms is ordinary language, not a typo — the lanes below
     already handle a set, and declining would cost a real answer."""
     subjects = [f"{_NS}Kitchen_Floor2", f"{_NS}Kitchen_Floor3"]
     res = await ReferentResolver(_exec_returning(subjects)).resolve(
@@ -105,7 +105,7 @@ def test_the_pipeline_acts_on_the_new_status():
 
     source = Path("orchestrator/workflow/_orchestrator.py").read_text(encoding="utf-8")
     assert "AMBIGUOUS," in source, "the status must be imported by the gate's caller"
-    assert '_resolution.status == AMBIGUOUS' in source
+    assert "_resolution.status == AMBIGUOUS" in source
     assert '"referent_ambiguous"' in source
     # And it must be checked BEFORE the not-found branch, or an ambiguous referent that
     # happens to exist would fall through to the lane that picks one.
@@ -127,3 +127,21 @@ async def test_only_the_ids_that_actually_matched_are_suggested():
     assert res.status == AMBIGUOUS
     assert set(res.suggestions) == {"5.10", "5.11", "5.12"}
     assert "2.5" not in res.suggestions
+
+
+@pytest.mark.asyncio
+async def test_the_ids_are_read_with_one_query_whatever_room_is_asked_about():
+    """The row cache is keyed on the query's text: with the room number in it, every room not
+    asked about in the last hour cost a scan of 7 to 11 s (BUG-1817)."""
+    asked = []
+    rows = _exec_returning([f"{_NS}Room5.10", f"{_NS}Room5.11", f"{_NS}CO2_Sensor_6.02"])
+
+    async def _exec(query: str):
+        asked.append(query)
+        return await rows(query)
+
+    resolver = ReferentResolver(_exec)
+    assert await resolver._matching_ids("5.1", _NS) == {"5.10", "5.11"}
+    assert await resolver._matching_ids("6.02", _NS) == {"6.02"}
+    assert await resolver._exists("5.11", _NS)
+    assert len(set(asked)) == 1

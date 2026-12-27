@@ -51,6 +51,15 @@ _SENSOR_FAULT_WORDS = {
     "anomaly:stuck": "stuck on one value",
     "anomaly:dropout": "stopped reporting",
 }
+#: No episode of a sensor fault is older than this. A sweep reads a few days of a series, and one
+#: that is flat or silent for all of them is no longer reported. 141,448 old episodes were read
+#: to find none of the last day, in 13 s (BUG-1904).
+_EPISODE_AT_MOST_DAYS = 30
+#: A sensor's fault stands when the last sweep still saw it. An episode's end is the newest
+#: reading of that sweep, which is a while before the sweep itself ends.
+_SEEN_BY_THE_LAST_SWEEP = timedelta(hours=2)
+#: The same when it is not known when that sweep was; they are an hour apart.
+_SEEN_LATELY = timedelta(hours=3)
 _PRIORITY_ORDER = {"URGENT": 0, "CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
 
 # ── which questions these are ──────────────────────────────────────────────────────────────
@@ -114,6 +123,12 @@ class Source:
     checked: bool = False
     items: List[Dict[str, Any]] = field(default_factory=list)
     note: str = ""
+    #: Of the asset status records: those that say the asset is doing its job.
+    working: List[Dict[str, Any]] = field(default_factory=list)
+    #: Of the sensors: how many had a fault in the day before and no longer do.
+    over: int = 0
+    #: When the source was last brought up to date (UTC), where that is known.
+    as_of: Optional[datetime] = None
 
 
 @dataclass
@@ -234,6 +249,8 @@ async def _outages(events: Any, now: datetime) -> Source:
                 "what": _asset_name(str(a.get("asset") or ""), str(a.get("asset_kind") or "")),
                 "reason": str(a.get("reason") or ""),
                 "since": _parse_dt(str(_col(row, 3, "start_dt") or "")),
+                "asset": str(a.get("asset") or ""),
+                "kind": str(a.get("asset_kind") or ""),
             }
         )
     return src
@@ -256,44 +273,84 @@ SELECT ?s ?asset ?label ?v ?reason ?at WHERE {{
         return src
     src.checked = True
     seen = set()
-    for r in rows:
-        if r["s"] in seen or not _FAULTY_STATE_RE.search(r.get("v") or ""):
+    # An asset's NEWEST record says how it is: a repaired lift is not still out of service.
+    for r in sorted(rows, key=lambda r: str(r.get("at") or ""), reverse=True):
+        if r["asset"] in seen:
             continue
-        seen.add(r["s"])
+        seen.add(r["asset"])
         local = r["asset"].rsplit("#", 1)[-1].rsplit("/", 1)[-1]
-        src.items.append(
-            {
-                "what": re.sub(r"@\w+$", "", r.get("label") or local.replace("_", " ")),
-                "state": (r.get("v") or "").replace("_", " "),
-                "reason": r.get("reason", ""),
-                "since": _parse_dt(r.get("at", "")),
-            }
-        )
+        one = {
+            "what": re.sub(r"@\w+$", "", r.get("label") or local.replace("_", " ")),
+            "state": (r.get("v") or "").replace("_", " "),
+            "reason": r.get("reason", ""),
+            "since": _parse_dt(r.get("at", "")),
+        }
+        if _FAULTY_STATE_RE.search(r.get("v") or ""):
+            src.items.append(one)
+        elif re.search(
+            r"operational|working|normal|in[_ ]service|available", r.get("v") or "", re.I
+        ):
+            src.working.append({**one, "id": local})
     return src
 
 
+async def _last_sweep() -> Optional[datetime]:
+    """When the detector last went through the sensors (UTC), or None when that is not known."""
+    try:
+        from orchestrator.redis_manager import redis_manager
+        from shared.config import settings
+
+        if not redis_manager.client:  # nothing connects to a store for the sake of a time
+            return None
+        ended = float(await redis_manager.get_cache(f"anomaly_sweep:{settings.BUILDING_ID}") or 0)
+    except Exception as exc:
+        logger.debug(f"[fault_overview] the last sweep is not known: {exc}")
+        return None
+    return datetime.fromtimestamp(ended, timezone.utc).replace(tzinfo=None) if ended else None
+
+
 async def _sensor_faults(events: Any, now: datetime) -> Source:
+    """The sensors at fault now, and how many were in the last day and no longer are.
+
+    An episode is never closed by the sweep that no longer finds it. On Boxing Day 101 sensors
+    were "broken" that way: 88 of the episodes had ended 17 hours before (BUG-2061).
+    """
     src = Source("the sensor fault detector")
     if events is None:
         src.note = "no events store is registered"
         return src
-    start = (now - timedelta(hours=24)).strftime("%Y-%m-%d %H:%M:%S")
+    swept = await _last_sweep()
+    if swept and swept <= now:
+        src.as_of, seen_since = swept, swept - _SEEN_BY_THE_LAST_SWEEP
+    else:
+        seen_since = now - _SEEN_LATELY
+    start = min(now - timedelta(hours=24), seen_since).strftime("%Y-%m-%d %H:%M:%S")
     end = now.strftime("%Y-%m-%d %H:%M:%S")
-    by_kind: Dict[str, set] = {}
+    began_after = (now - timedelta(days=_EPISODE_AT_MOST_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
+    by_kind: Dict[str, Dict[str, Any]] = {}
+    over = set()
     try:
         for kind in SENSOR_FAULT_TYPES:
-            sql = events.build_overlap_window(kind, start, end, limit=5000)
+            sql = events.build_overlap_window(kind, start, end, limit=5000, began_after=began_after)
             if not sql:
                 continue
             for row in _rows(await events.execute_query(sql)):
-                by_kind.setdefault(kind, set()).add(str(_col(row, 2, "subject_uuid") or ""))
+                since, uuid = _col(row, 3, "start_dt"), str(_col(row, 2, "subject_uuid") or "")
+                until = _parse_dt(str(_col(row, 4, "end_dt") or ""))
+                if until and until < seen_since:
+                    over.add(uuid)
+                    continue
+                held = by_kind.setdefault(kind, {})
+                held[uuid] = min((x for x in (held.get(uuid), since) if x), default=None, key=str)
     except Exception as exc:
         logger.warning(f"[fault_overview] sensor faults unread: {exc}")
         return src
     src.checked = True
     for kind, uuids in sorted(by_kind.items()):
         for u in sorted(uuids):
-            src.items.append({"what": _SENSOR_FAULT_WORDS.get(kind, kind), "uuid": u})
+            what = _SENSOR_FAULT_WORDS.get(kind, kind)
+            src.items.append({"what": what, "uuid": u, "since": uuids[u]})
+    src.over = len(over - {i["uuid"] for i in src.items})
     return src
 
 
@@ -376,7 +433,7 @@ def render(
         lines.append(
             f"**No fault is recorded as standing right now** in {name}'s records: no alarm left "
             "uncleared, no equipment outage in progress, no asset marked out of service or "
-            "degraded, and no sensor stuck or silent in the last 24 hours."
+            "degraded, and no sensor stuck or silent when their readings were last checked."
         )
     else:
         lines.append(
@@ -430,7 +487,7 @@ def render(
             kinds[it["what"]] = kinds.get(it["what"], 0) + 1
         lines.append("")
         lines.append(
-            f"**Sensors with an instrument fault in the last 24 hours: {len(ov.sensors.items)}** "
+            f"**Sensors with an instrument fault: {len(ov.sensors.items)}** "
             f"(from {ov.sensors.name}) — "
             + _and([f"{n} {w}" for w, n in sorted(kinds.items(), key=lambda kv: -kv[1])])
             + ". These are faults in the sensor, not unusual readings."

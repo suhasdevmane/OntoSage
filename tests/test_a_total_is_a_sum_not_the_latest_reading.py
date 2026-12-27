@@ -17,6 +17,8 @@ import pytest
 from orchestrator.services.series_summary import (
     asks_for_a_total,
     summarise_energy_totals,
+    summarise_groups,
+    summarise_periods,
 )
 
 pytestmark = pytest.mark.unit
@@ -75,10 +77,29 @@ def test_a_mixed_set_is_not_totalled():
 
 def test_mixed_energy_units_are_not_summed_blindly():
     """kWh and MWh are both energy but summing the raw numbers would be wrong."""
-    rows = [{"uuid": "a", "value": 1}, {"uuid": "b", "value": 1}]
+    rows = [{"uuid": "a", "value": 500}, {"uuid": "b", "value": 1}]
     meta = {"a": {"label": "Meter A", "unit": "kWh"}, "b": {"label": "Meter B", "unit": "MWh"}}
     out = summarise_energy_totals(rows, meta)
-    assert out is None or "MWh" not in out.split("across")[0], out
+    total = out.split("total): ")[1].split(" across")[0]
+    assert total in ("1.5 MWh", "1,500 kWh", "1500 kWh"), out
+
+
+def test_the_groups_and_the_days_of_mixed_units_are_in_one_unit():
+    """The pooled units were found convertible and then added as they stood (BUG-2182)."""
+    meta = {
+        "a": {"label": "A", "unit": "Wh", "floor": "1"},
+        "b": {"label": "B", "unit": "kWh", "floor": "2"},
+    }
+    rows = [
+        {"uuid": u, "value": v, "timestamp": f"2026-09-{d} 10:00:00"}
+        for d in (14, 15, 16)
+        for u, v in (("a", 2000), ("b", 2))
+    ]
+    by_floor = summarise_groups(rows, meta, key="floor")
+    one, two = (line for line in by_floor.split("\n") if line.startswith("- Floor"))
+    assert one.split("readings; ")[1] == two.split("readings; ")[1]
+    by_day = summarise_periods(rows, meta, bucket="day")
+    assert "total 4 kWh" in by_day or "total 4,000 Wh" in by_day or "total 4000 Wh" in by_day
 
 
 def test_no_rows_and_no_usable_values_return_none():

@@ -1,0 +1,12 @@
+# Which store is quoted when a room has two sensors for one quantity (2026-12-25).
+#
+# Some rooms carry a sensor whose readings are in the building's own sensor database and a second
+# one, for the same quantity, in a store kept beside it. The building's own sensors are quoted
+# first. Where that store holds nothing for the period asked about, the other series answers.
+
+@prefix bldg:     <http://abacwsbuilding.cardiff.ac.uk/abacws#> .
+@prefix ontosage: <http://ontosage.org/capabilities#> .
+@prefix xsd:      <http://www.w3.org/2001/XMLSchema#> .
+
+bldg:database1
+    ontosage:seriesAuthorityRank "1"^^xsd:integer .

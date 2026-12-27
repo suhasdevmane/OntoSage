@@ -40,6 +40,7 @@ from orchestrator.llm_manager import TaskType, llm_manager
 
 # B.7: Deterministic analytics engine
 from orchestrator.services import provenance as _prov
+from orchestrator.services import quiet_time
 from orchestrator.services.analytics_engine import AnalysisRequest, AnalyticsEngine
 
 # CAP-03: Persona-aware post-processing
@@ -565,6 +566,10 @@ _LANE_KEYS_FOR_DIAGNOSIS = (
 _CARRIED_FORWARD_ON_PURPOSE = ("forecast_result", "analytics_result")
 
 _PER_TURN_LANE_KEYS = (
+    # The tool loop's answer when it is asked before the lane (services/agent/first_attempt).
+    # A stale one would send the previous answer; the focus it was given is for one turn.
+    "agent_first_result",
+    "agent_earlier_focus",
     "sparql_result",
     "sql_result",
     # 2D-10. Routing reads it to end the turn at the response, so a stale one would send the NEXT
@@ -638,6 +643,16 @@ _PER_TURN_LANE_KEYS = (
     # list's own standing rule: reading a key on the response path obliges clearing it.
     "_prov_stores",
     "sources",
+    # BUG-2058. Set by a follow-up that works on the last turn's readings. Left behind, every
+    # later analysis of that chat skipped its own fetch and worked on those same rows.
+    "use_existing_query_results",
+    "_saved_query_results",
+    "_config_history",
+    "_config_periods",
+    # CAVEAT-1759. Set only when a follow-up was rewritten, and read by the relevance gate, the
+    # capability lane, the claim binder and the second attempt. Left behind, a turn that needed no
+    # rewrite was judged, and answered, as the previous turn's question.
+    "coref_rewrite",
     "claim_binding",
     # BUG-1252. The relevance gate's verdict for THIS turn, including whether it deleted an
     # answer. It was written and never read on the response path, so leaving it behind cost
@@ -646,6 +661,10 @@ _PER_TURN_LANE_KEYS = (
     # "I did read them" on a turn that read nothing. That is this list's own standing rule:
     # reading a key on the response path obliges clearing it.
     "relevance_gate",
+    # Plan of 24 December 2026, W1. The kind of answer THIS turn gave. A cache hit skips the
+    # response node, so a kind left behind would describe the previous question on a turn
+    # that classified nothing -- and a second attempt would be decided on it.
+    "answer_kind",
 )
 
 
@@ -654,6 +673,13 @@ def _classify_failure(exc: BaseException) -> "_Outcome":
     from orchestrator.services.turn_outcome import classify
 
     return classify(exc)
+
+
+def _agent_first_lane_limit(node_name: str, bus: Optional[Dict[str, Any]]) -> Optional[float]:
+    """How long a lane may take after the tool loop was asked; None when the loop is off."""
+    from orchestrator.services.agent import first_attempt
+
+    return first_attempt.lane_limit_s(node_name, bus)
 
 
 def _record_lane_outcome(
@@ -737,6 +763,9 @@ async def apply_referent_gate(state, question: str, sparql_exec, *, lane: str) -
         "rather than answering about something else"
     )
     state.intermediate_results["referent_resolution"] = "not_found"
+    from orchestrator.services.agent import first_attempt
+
+    first_attempt.keep_what_was_tried(state)
     partial = state.intermediate_results.get("evidence")
     partial = partial if isinstance(partial, dict) else {}
     state.intermediate_results["evidence"] = {
@@ -886,6 +915,10 @@ def _clear_stale_lane_results(state) -> None:
         results.pop(key, None)
     if dropped:
         logger.debug(f"[workflow] cleared {len(dropped)} stale lane result(s) from a prior turn")
+    # What the last turn looked up is handed to this one, once (AGENT_FIRST_ENABLED).
+    from orchestrator.services.agent import first_attempt
+
+    first_attempt.start_turn(results)
 
 
 def _class_local_name(cls) -> str:
@@ -2111,7 +2144,11 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
         async def wrapper(state: ConversationState) -> ConversationState:
             _t0 = time.time()
             try:
-                out = await node_fn(state)
+                _limit = _agent_first_lane_limit(node_name, state.intermediate_results)
+                if _limit is None:
+                    out = await node_fn(state)
+                else:
+                    out = await asyncio.wait_for(node_fn(state), timeout=_limit)
                 # A lane that RAN is recorded too, not only one that failed. Without the
                 # successes there is no denominator, and "3 lanes timed out" cannot be told
                 # apart from "3 of 3" and "3 of 40" (V12-19).
@@ -2289,7 +2326,10 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
 
     async def _generate_title_bg(self, state: ConversationState) -> None:
         """Background conversation-title generation (cosmetic; non-blocking)."""
+        from orchestrator.services.agent import first_attempt
+
         try:
+            await first_attempt.settled(state)
             title = await self.dialogue_agent.context_manager.generate_title(
                 state.messages[0].content
             )
@@ -2323,6 +2363,68 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
                 state.intermediate_results["_user_lang"] = _user_lang
             except Exception as _i18n_err:
                 logger.debug(f"i18n input translation skipped: {_i18n_err}")
+
+        # "Hi" and "thanks" ask nothing, and reading the classifier's prompt to learn that took 17 s.
+        from orchestrator.services import small_talk
+        from orchestrator.services.agent import first_attempt
+
+        if state.messages and small_talk.enabled():
+            from orchestrator.services.building_context import resolve_building_context
+
+            _pleasantry = small_talk.reply(
+                state.messages[-1].content,
+                resolve_building_context(state.building_id or settings.BUILDING_ID).name,
+            )
+            if _pleasantry:
+                logger.info("[dialogue] a greeting or a thank-you, answered without a model")
+                state.current_intent = "greeting"
+                state.intermediate_results["intent"] = "greeting"
+                state.intermediate_results["dialogue_response"] = _pleasantry
+                first_attempt.keep_for_the_next_turn(state.intermediate_results)
+                return state
+
+        # "Remember that my office is Room 12" is told, not asked (USUAL_PLACE_ENABLED). It goes to
+        # the lane that keeps what a person has said about themselves; no model reads it first.
+        from orchestrator.services import usual_place
+
+        try:
+            if state.messages and await usual_place.asked(state.messages[-1].content):
+                logger.info("[dialogue] about the person's usual place — preference_management")
+                state.current_intent = "preference_management"
+                state.intermediate_results["intent"] = "preference_management"
+                return state
+
+            # Told which room is theirs, with nothing asked and no question of ours open.
+            _typed = state.messages[-1].content if state.messages else ""
+            _noted = (
+                ""
+                if first_attempt.waits_for_a_reply(state.intermediate_results, state.messages)
+                else await usual_place.told(_typed)
+            )
+            if _noted:
+                logger.info("[dialogue] told which place is theirs, answered without a model")
+                state.current_intent = "greeting"
+                state.intermediate_results["intent"] = "greeting"
+                state.intermediate_results["dialogue_response"] = _noted
+                first_attempt.keep_for_the_next_turn(state.intermediate_results)
+                return state
+        except Exception as _up_err:  # the place could not be looked up: read as any question
+            logger.warning(f"[usual_place] not read as a command: {_up_err}")
+
+        # An alert of one's own, or a short reply about the one just talked of ("900 then").
+        from orchestrator.services.agent import watch
+
+        try:
+            if state.messages and await watch.goes_on(state):
+                logger.info("[dialogue] about an alert of the person's own — alert")
+                state.current_intent = "alert"
+                state.intermediate_results["intent"] = "alert"
+                return state
+        except Exception as _aw_err:  # not read as one: it is read as any question
+            logger.warning(f"[agent.watch] not read as an alert: {_aw_err}")
+
+        # The tool loop needs nothing this step works out, so it may start now (AGENT_FIRST_EARLY).
+        first_attempt.start_early(state)
 
         # Auto-titling for new conversations — fire-and-forget so the ~1s title
         # LLM call does not block the user-facing response. The title is cosmetic
@@ -2467,9 +2569,23 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
         # self-contained queries BEFORE intent detection so entity extraction and
         # the downstream SPARQL node (both read messages[-1].content) resolve
         # references like "there"/"that" to the prior turn's entities.
-        if not _affirm_fired:
+        # A follow-up to a turn the tool loop answered needs neither the rewrite nor the
+        # classifier when the loop answers it: the loop reads the words as typed beside what
+        # that turn looked up.
+        _unread = None
+        if not _affirm_fired and first_attempt.follows_its_own_answer(state):
+            _unread = self.dialogue_agent.lane_unread(state.messages[-1].content, state)
+            if _unread is not None and not await first_attempt.answered_alone(state):
+                _unread = None
+        if not _affirm_fired and _unread is None:
             try:
                 _standalone = await self.dialogue_agent.rewrite_to_standalone(state)
+                # "Is my office too warm?": the lanes look for a name, so they are given it.
+                _said = _standalone or state.messages[-1].content
+                if usual_place.enabled() and usual_place.refers(_said):
+                    _mine = await usual_place.held(state.intermediate_results)
+                    _named = usual_place.with_the_name(_said, _mine) if _mine else _said
+                    _standalone = _named if _named != _said else _standalone
                 if _standalone:
                     _standalone = normalise_query_text(_standalone)
                     _orig = state.messages[-1].content
@@ -2514,7 +2630,7 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
             return state
 
         # NEW: Get LLM-based intent detection result
-        intent_result = await self.dialogue_agent.detect_intent(state)
+        intent_result = _unread or await self.dialogue_agent.detect_intent(state)
 
         # Extract fields from LLM response (New Structure)
         intent = intent_result.get("intent", "general")
@@ -2643,13 +2759,19 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
                 intent_result.get("capability_amenity_labels") or []
             )
 
+        # The loop answered and the rules left the question with it, so no lane will read what
+        # the steps below prepare for one. The rules that can still take the turn away and the
+        # referent gate run as always; the two steps that ask the model do not. They took 10 to
+        # 20 s of a turn whose answer was ready after 5 to 9 (BUG-1815).
+        _answered_already = bool(intent_result.get("classified_by"))
+
         # T05: HBCO lay-term resolution — attach concept matches for SPARQL + analytics.
         # Non-fatal: failure only loses concept enrichment, never breaks routing.
         try:
             from orchestrator.services.concept_resolver import concept_resolver as _cr
 
             _concept_query = state.messages[-1].content if state.messages else ""
-            _concepts = await _cr.resolve(_concept_query)
+            _concepts = await _cr.resolve(_concept_query, ask_model=not _answered_already)
             state.intermediate_results["concepts"] = [c.to_dict() for c in _concepts]
             if _concepts:
                 logger.info(f"[dialogue] HBCO concepts: {[c.concept_id for c in _concepts]}")
@@ -2893,6 +3015,14 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
         if intent == "clarification":
             state.current_intent = "clarification"
             state.needs_clarification = True
+            # Asked back by the model that read the question, and by no rule or resolver of ours:
+            # the tool loop may look first (AGENT_FIRST_ENABLED), and this question follows if it
+            # finds nothing.
+            state.intermediate_results["asked_back_by_the_reading"] = bool(
+                intent_result.get("intent") == "clarification"
+                and not intent_result.get("routing_rules_applied")
+                and not intent_result.get("clarification_locked")
+            )
             state.clarification_question = clarification_question
             state.intermediate_results["dialogue_response"] = (
                 clarification_question
@@ -3110,7 +3240,11 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
         # threading a flag through the dialogue result keeps the rule where the override
         # it protects can be seen.
         _register_answerable = False
-        if settings.MULTI_INTENT_ENABLED and state.current_intent not in _skip_decompose:
+        if (
+            settings.MULTI_INTENT_ENABLED
+            and state.current_intent not in _skip_decompose
+            and not _answered_already
+        ):
             try:
                 from orchestrator.services.record_registry import held_record_class, record_classes
 
@@ -3130,6 +3264,7 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
             settings.MULTI_INTENT_ENABLED
             and state.current_intent not in _skip_decompose
             and not _register_answerable
+            and not _answered_already
         ):
             try:
                 from orchestrator.services.multi_intent_detector import MultiIntentDetector
@@ -5110,6 +5245,7 @@ Instructions:
                             "answer_template": "",
                         }
                         state.intermediate_results["recipe_hints"] = existing_hints + [_pref_hint]
+                        state.intermediate_results["answer_is_personal"] = True
                         logger.info(
                             f"[analytics_node] user preference overlay injected: "
                             f"{_pref_category}={_rng}"
@@ -6768,6 +6904,9 @@ SELECT ?l WHERE {
         (cache storage, follow-up suggestions) continue to use the dict.
         """
         logger.info("Executing response node")
+        # When this step began. Its own duration is recorded only when it ends, so anything
+        # inside it that must fit in what is left of the request's deadline counts from here.
+        _response_started = time.monotonic()
 
         # V4-T33: every answer carries a plan trace — reflex or deliberative,
         # one formalism. Pure dict assembly; never allowed to break responses.
@@ -6834,6 +6973,14 @@ SELECT ?l WHERE {
                 results.setdefault("original_query", _q)
         except Exception:
             pass
+
+        # The tool loop answered before any lane ran (AGENT_FIRST_ENABLED). Everything from here
+        # to the evidence panel reads, rewrites or judges what a LANE left behind; none of it
+        # describes a loop answer, whose figures were checked against its own lookups.
+        from orchestrator.services.agent import first_attempt as _first
+
+        if _first.accepted(state.intermediate_results):
+            return await self._respond_from_loop(state)
 
         await self._grade_spatial_adequacy(results)
         # V6-T36: a recommendation needs a backup that cannot fail with the primary.
@@ -8074,6 +8221,170 @@ SELECT ?l WHERE {
             # honesty check into an outage -- strictly worse than the defect it guards.
             logger.warning(f"[claim_binder] skipped: {_cb_err}", exc_info=True)
 
+        # Plan of 24 December 2026, W1 -- THE KIND OF ANSWER, decided once.
+        #
+        # Every fact it reads is on the bus by now: the referent gate, the lanes' typed
+        # nothings, the relevance check, the publication and disclosure gates, claim binding.
+        # Each of those is read by the code beside it and by nothing else, so until here no
+        # single value said whether this turn ANSWERED, and if it did not, whether that is
+        # established (the place is not in the graph, the window is empty, a policy refused)
+        # or a lookup simply came back empty. A second attempt may only be made on the latter.
+        #
+        # RECORD-ONLY: it reads `final_response` and changes nothing. Placed after the last
+        # pass that can rewrite the text and before the evidence panel, which appends prose
+        # that is not part of the answer. Counted in the log so its mix can be read off a run.
+        try:
+            from orchestrator.services.answer_kind import stamp as _stamp_answer_kind
+
+            _answer_kind = _stamp_answer_kind(
+                state.intermediate_results, final_response, str(state.current_intent or "")
+            )
+            _tried_first = state.intermediate_results.get("agent_first_result")
+            if isinstance(_tried_first, dict):
+                # The loop was asked first and the lane answered: say so with the answer.
+                from orchestrator.services.agent.second_attempt import summary as _tried
+
+                _answer_kind = {**_answer_kind, "first_attempt": _tried(_tried_first)}
+            state.intermediate_results["answer_kind"] = _answer_kind
+            logger.info(
+                f"[answer_kind] {_answer_kind.get('kind')} "
+                f"established={_answer_kind.get('established')} ({_answer_kind.get('why')})"
+            )
+        except Exception as _ak_err:
+            # Fails OPEN, and leaves no key: an absent kind reads as "not classified", which
+            # is true, where a guessed one would be acted on.
+            logger.warning(f"[answer_kind] skipped: {_ak_err}", exc_info=True)
+
+        # Plan of 24 December 2026, W2 -- THE SECOND ATTEMPT. Off unless SECOND_ATTEMPT_ENABLED.
+        #
+        # Made only when the kind stamped above is "did not answer" with nothing on record to
+        # establish why: an established refusal is left alone. The attempt is a tool-calling
+        # loop over the building's own data (services/agent/), inside what is left of the
+        # request's deadline. Its answer REPLACES the first only when every figure it states is
+        # in a lookup's result; then the kind, the evidence record and the claim binding are
+        # restated for the new text, so the panel appended below describes the answer above
+        # it. Otherwise the first answer stands, with one sentence saying what else was looked
+        # at. Here, after the kind and before the panel, for both of those reasons.
+        try:
+            from orchestrator.services.agent import second_attempt as _second
+
+            _kind_now = state.intermediate_results.get("answer_kind")
+            _try_again, _why_again = (
+                _second.wanted(
+                    _kind_now, state.intermediate_results, str(state.current_intent or "")
+                )
+                if _second.enabled()
+                else (False, "")
+            )
+            if _try_again:
+                _asked = str(state.user_message or "")
+                _rewrite = state.intermediate_results.get("coref_rewrite")
+                if isinstance(_rewrite, dict) and _rewrite.get("rewritten"):
+                    _asked = str(_rewrite["rewritten"])
+                _attempt = await _second.run(
+                    _asked,
+                    state.intermediate_results,
+                    _why_again,
+                    spent_in_this_step_s=time.monotonic() - _response_started,
+                )
+                _kind_now = dict(_kind_now or {})
+                if _attempt.get("accepted") and str(_attempt.get("text") or "").strip():
+                    final_response = str(_attempt["text"]).strip()
+                    try:
+                        from orchestrator.services.answer_wording import (
+                            polish_answer as _polish_second,
+                        )
+
+                        final_response = _polish_second(
+                            final_response, state.user_message, intent=state.current_intent
+                        )
+                    except Exception as _aw2_err:  # pragma: no cover - wording never costs it
+                        logger.debug(f"[answer_wording] second attempt pass skipped: {_aw2_err}")
+                    _kind_now = {**_kind_now, **(_attempt.get("kind") or {})}
+                    _amended = _second.amend_evidence_record(
+                        state.intermediate_results.get("evidence_record"), _attempt
+                    )
+                    if isinstance(_attempt.get("claim_binding"), dict):
+                        state.intermediate_results["claim_binding"] = _attempt["claim_binding"]
+                        _amended["claim_binding"] = _attempt["claim_binding"]
+                    state.intermediate_results["evidence_record"] = _amended
+                else:
+                    final_response = _second.with_sentence(
+                        final_response, _second.also_looked_sentence(_attempt)
+                    )
+                _kind_now["second_attempt"] = _second.summary(_attempt)
+                state.intermediate_results["answer_kind"] = _kind_now
+        except Exception as _sa_err:
+            # Fails OPEN: whatever happens in a second attempt, the first answer is sent.
+            logger.warning(f"[second_attempt] skipped: {_sa_err}", exc_info=True)
+
+        # The loop was asked first, looked, and did not find the answer; the lane had none
+        # either. The loop's words say what was looked for (BUG-1942).
+        _looked = state.intermediate_results.get("agent_first_result")
+        _looked = str((_looked or {}).get("declined_with") or "")
+        if _looked:
+            from orchestrator.services.agent.loop import _reads_as_a_refusal
+
+            _kind = (state.intermediate_results.get("answer_kind") or {}).get("kind")
+            if _kind == "did_not_answer" or _reads_as_a_refusal(final_response):
+                final_response = _looked
+
+        return await self._finish_response(state, final_response, media_payload)
+
+    async def _respond_from_loop(self, state: ConversationState) -> ConversationState:
+        """Send the answer the tool loop gave before any lane ran, with what supports it."""
+        from orchestrator.services.agent import first_attempt, second_attempt
+
+        bus = state.intermediate_results
+        attempt = bus[first_attempt.RESULT_KEY]
+        final_response = str(attempt["text"]).strip()
+        try:
+            from orchestrator.services.answer_wording import polish_answer
+
+            final_response = (
+                polish_answer(final_response, state.user_message, intent=state.current_intent)
+                or final_response
+            )
+        except Exception as exc:  # pragma: no cover - wording must never cost the answer
+            logger.debug(f"[answer_wording] skipped: {exc}")
+
+        # The record of a turn no lane ran in, restated for what the lookups returned: the same
+        # record the second attempt writes, so one panel describes both.
+        try:
+            from orchestrator.services.evidence.assemble import record_for_response
+
+            record = record_for_response(bus, gate_verdicts=bus.get("gate_verdicts") or [])
+        except Exception as exc:
+            logger.warning(f"evidence record skipped: {type(exc).__name__}: {exc}", exc_info=True)
+            record = {}
+        record = second_attempt.amend_evidence_record(record, attempt, first=True)
+        if isinstance(attempt.get("claim_binding"), dict):
+            bus["claim_binding"] = attempt["claim_binding"]
+            record["claim_binding"] = attempt["claim_binding"]
+        bus["evidence_record"] = record
+        bus["answer_kind"] = {
+            **(attempt.get("kind") or {}),
+            "first_attempt": second_attempt.summary(attempt),
+        }
+        logger.info(f"[answer_kind] {bus['answer_kind'].get('kind')} (the loop answered first)")
+
+        lang = bus.get("_user_lang", "en")
+        if self._i18n and lang and lang != "en":
+            try:
+                final_response = await self._i18n.from_english(final_response, lang)
+            except Exception as exc:
+                logger.debug(f"i18n output translation skipped: {exc}")
+        return await self._finish_response(state, final_response, None)
+
+    async def _finish_response(
+        self, state: ConversationState, final_response: str, media_payload: Any
+    ) -> ConversationState:
+        """The end of every answered turn: evidence panel, message, cache, memory, clean-up."""
+        results = state.intermediate_results
+        # Judged by one person's saved range: not for the next person who asks the same words
+        # (roles other than occupant share a cache partition, BUG-1826).
+        _personal = bool(results.pop("answer_is_personal", False))
+
         # D11 (QA-trial plan, 2026-10-02) -- THE OWNER'S STATED PRIORITY: every
         # figure-bearing answer carries its own evidence, not only on request. Appended
         # HERE and only here, for the same reason claim binding is: AFTER polish_answer and
@@ -8146,7 +8457,7 @@ SELECT ?l WHERE {
                 # BUG-668: the lookup's own (question, context), not messages[-2] -- by now
                 # that is the co-reference rewrite, which the lookup never saw.
                 original_query, _cache_context = _response_cache_request(state)
-                if original_query:
+                if original_query and not _personal and not self._means_the_askers_place(state):
                     await self.response_cache.put(
                         question=original_query,
                         context=_cache_context,
@@ -8157,7 +8468,14 @@ SELECT ?l WHERE {
                         # BUG-235: the record travels WITH the answer. Without it a cache hit
                         # returns prose with no statement of what supports it, voiding the
                         # T02 guarantee for every repeated question.
-                        metadata={"evidence_record": results.get("evidence_record")},
+                        metadata={
+                            "evidence_record": results.get("evidence_record"),
+                            **(
+                                {"agent_focus": results["agent_focus"]}
+                                if results.get("agent_focus")
+                                else {}
+                            ),
+                        },
                         # Store into the asker's OWN partition, so an answer produced under
                         # one privilege can never be read back under another.
                         user_id=state.user_id,
@@ -8244,6 +8562,9 @@ SELECT ?l WHERE {
             # point. Persisting it would put a second, older copy in the Redis state that a
             # turn whose injection failed would then silently use.
             "session_summary",
+            # The loop's rows. What the next turn needs of them is `agent_focus`.
+            "agent_first_result",
+            "agent_earlier_focus",
         ]
         for key in _bulky_keys:
             state.intermediate_results.pop(key, None)
@@ -8640,7 +8961,48 @@ SELECT ?l WHERE {
         return state
 
     def _route_from_dialogue(self, state: ConversationState) -> str:
-        """Routing entry — delegates, then stashes the route_decision audit.
+        """Routing entry: the lane, or the tool loop put before it (AGENT_FIRST_ENABLED)."""
+        target = self._route_to_lane(state)
+        from orchestrator.services.agent import first_attempt
+
+        ask_first, why = first_attempt.wanted(
+            str(state.current_intent or ""),
+            target,
+            first_attempt.question_of(state),
+            state.intermediate_results,
+        )
+        if first_attempt.enabled():
+            logger.info(f"[first_attempt] {'asked' if ask_first else 'not asked'}: {why}")
+        if not ask_first:
+            first_attempt.drop_early(state.conversation_id)
+        return "agent_first" if ask_first else target
+
+    def _route_from_agent_first(self, state: ConversationState) -> str:
+        """To the response when the loop answered, else to the lane this turn was routed to."""
+        from orchestrator.services.agent import first_attempt
+
+        if first_attempt.accepted(state.intermediate_results):
+            return "response"
+        return self._route_to_lane(state)
+
+    async def _agent_first_node(self, state: ConversationState) -> ConversationState:
+        """Ask the tool loop before the lane this turn was routed to (AGENT_FIRST_ENABLED)."""
+        from orchestrator.services.agent import first_attempt
+
+        logger.info(f"[agent_first] intent={state.current_intent}")
+        await first_attempt.run(
+            first_attempt.question_of(state),
+            state.intermediate_results,
+            state.messages,
+            "asked before the lane",
+            conversation_id=state.conversation_id,
+            lane=str(state.current_intent or ""),
+            persona=str(getattr(state, "persona", "") or ""),
+        )
+        return state
+
+    def _route_to_lane(self, state: ConversationState) -> str:
+        """The lane every routing rule together decides on, with its audit record stashed.
 
         LangGraph conditional-edge callbacks receive the state but their
         mutations are NOT merged back into the channel, so the record written
@@ -11337,6 +11699,11 @@ SELECT ?l WHERE {
             floor = _FLOOR_RE.search(text)
             if floor:
                 return f"floor {floor.group(1) or floor.group(2)}"
+            from orchestrator.services.agent.catalogue import floor_number
+
+            in_words = floor_number(text)  # "the second floor toilet"
+            if in_words is not None:
+                return f"floor {in_words}" if in_words >= 0 else "basement"
             referent = detect_typed_referent(text)
             if referent is not None and referent.kind == KIND_SPACE:
                 return referent.phrase
@@ -11776,6 +12143,12 @@ SELECT ?l WHERE {
 
         logger.info(f"[alert_mgmt] intent={state.current_intent}")
 
+        from orchestrator.services.agent import watch
+
+        if watch.enabled():
+            state.intermediate_results["dialogue_response"] = await watch.turn(state)
+            return state
+
         # RBAC: a caller must hold alert:create. Every built-in role does (B4), so this
         # refuses only guest/anonymous, which map to no role at all.
         from orchestrator.middleware.rbac import ROLE_PERMISSIONS
@@ -11946,23 +12319,27 @@ SELECT ?l WHERE {
 
         logger.info(f"[preference_mgmt] intent={state.intermediate_results.get('intent')}")
 
-        user_role = state.intermediate_results.get("user_role", "guest")
-        user_id = state.intermediate_results.get("user_id", "")
+        from orchestrator.services import usual_place
+        from orchestrator.services.user_preference_store import (
+            _CATEGORY_META,
+            category_in,
+            get_user_preference_store,
+            identified,
+            range_in_words,
+            read_range,
+        )
 
-        if not user_id or user_role in ("guest", "anonymous"):
+        user_id = state.intermediate_results.get("user_id", "")
+        if not identified(user_id, state.intermediate_results.get("user_role", "guest")):
             state.intermediate_results["dialogue_response"] = (
                 "Personalised preferences require you to be logged in. "
                 "Please sign in to save your comfort preferences."
             )
             return state
 
-        from orchestrator.services.user_preference_store import (
-            CATEGORY_KEYWORDS,
-            get_user_preference_store,
-        )
-
         store = get_user_preference_store()
-        query = (state.messages[-1].content if state.messages else "").lower()
+        typed = state.messages[-1].content if state.messages else ""
+        query = typed.lower()
 
         # ── Subcommand detection ──────────────────────────────────────────
         _FORGET_RE = _re_pref.compile(
@@ -11970,17 +12347,21 @@ SELECT ?l WHERE {
             r"(preference|setting|temperature|humidity|noise|light|comfort|personalisation)s?\b"
         )
         _LIST_RE = _re_pref.compile(
-            r"\b(what are|show|list|display) (my|all)? ?(preference|setting|personalisation)s?\b"
+            r"\b(what are|show|list|display) (my|all)? ?"
+            r"(?:(?:personal|saved|stored|comfort)\s+)*(preference|setting|personalisation)s?\b"
+            # Any question with no figure in it asks what is held. "What are my personal comfort
+            # preferences?" was read as a statement, and wiped the range it asked about (BUG-1830).
+            r"|^\W*(?:what|which|show|list|display|tell\s+me|do\s+you|have\s+you|did\s+you)\b[^\d]*$"
         )
 
         try:
-            if _FORGET_RE.search(query):
+            _command = await usual_place.asked(typed)
+            if _command is not None:
+                response = await usual_place.carry_out(_command, user_id)
+
+            elif _FORGET_RE.search(query):
                 # Identify category if specified, else delete all
-                category = None
-                for kw, cat in CATEGORY_KEYWORDS.items():
-                    if kw in query:
-                        category = cat
-                        break
+                category = category_in(query)
                 if category:
                     deleted = await store.delete_preference(user_id, category)
                     response = (
@@ -11991,7 +12372,8 @@ SELECT ?l WHERE {
                 else:
                     count = await store.delete_all_preferences(user_id)
                     response = (
-                        f"Done — I've cleared all {count} of your saved preferences."
+                        "Done — I've cleared your "
+                        + ("saved preference." if count == 1 else f"{count} saved preferences.")
                         if count
                         else "You don't have any saved preferences yet."
                     )
@@ -12004,79 +12386,29 @@ SELECT ?l WHERE {
                         "Try: 'Remember I prefer temperatures between 22 and 24°C.'"
                     )
                 else:
-                    lines = ["**Your saved comfort preferences:**"]
+                    lines = ["**Your saved preferences:**"]
                     for p in prefs:
-                        rng = ""
-                        if p.get("pref_min") is not None and p.get("pref_max") is not None:
-                            rng = f"{p['pref_min']}–{p['pref_max']} {p.get('unit', '')}"
-                        elif p.get("pref_min") is not None:
-                            rng = f"≥{p['pref_min']} {p.get('unit', '')}"
-                        elif p.get("pref_max") is not None:
-                            rng = f"≤{p['pref_max']} {p.get('unit', '')}"
-                        lines.append(f"- {p.get('label', p['category'])}: **{rng}**")
+                        value = p.get("place") or range_in_words(p)
+                        lines.append(f"- {p.get('label', p['category'])}: **{value}**")
                     response = "\n".join(lines)
 
             else:
-                # Store preference — extract category + numeric range from query
-                category = None
-                for kw, cat in CATEGORY_KEYWORDS.items():
-                    if kw in query:
-                        category = cat
-                        break
-                if not category:
-                    category = "temperature_comfort"  # sensible default
-
-                # Extract numeric range (e.g. "22 and 24", "22-24", "around 23")
-                _NUM_RANGE_RE = _re_pref.compile(
-                    r"\b(\d{1,3}(?:\.\d)?)\s*(?:and|to|-|–)\s*(\d{1,3}(?:\.\d)?)\b"
-                )
-                _NUM_SINGLE_RE = _re_pref.compile(r"\baround\s+(\d{1,3}(?:\.\d)?)\b")
-                pref_min: Optional[float] = None
-                pref_max: Optional[float] = None
-                m_range = _NUM_RANGE_RE.search(query)
-                m_single = _NUM_SINGLE_RE.search(query)
-                if m_range:
-                    pref_min = float(m_range.group(1))
-                    pref_max = float(m_range.group(2))
-                elif m_single:
-                    v = float(m_single.group(1))
-                    pref_min = v - 1
-                    pref_max = v + 1
-
-                # Directional adjustments ("warmer", "cooler")
-                if not m_range and not m_single:
-                    if any(w in query for w in ("warmer", "hotter")):
-                        pref_min = 23.0
-                        pref_max = 26.0
-                    elif any(w in query for w in ("cooler", "colder")):
-                        pref_min = 19.0
-                        pref_max = 22.0
-                    elif "quieter" in query:
-                        category = "noise_comfort"
-                        pref_max = 45.0
-                    elif "brighter" in query:
-                        category = "illuminance_comfort"
-                        pref_min = 400.0
-                    elif "darker" in query:
-                        category = "illuminance_comfort"
-                        pref_max = 300.0
-
-                success = await store.set_preference(
+                category, pref_min, pref_max = read_range(query)
+                meta = _CATEGORY_META.get(category, {"label": category, "unit": ""})
+                if pref_min is None and pref_max is None:
+                    # Nothing to compare a reading with, so nothing is saved. This said "Saved!
+                    # I'll use (direction noted)" and then judged comfort as for anyone (BUG-1830).
+                    response = (
+                        "I have saved nothing yet, because I could not read a range in that. Tell "
+                        "me the figures that suit you, for example: 'Remember I prefer "
+                        "temperatures between 22 and 24°C' or 'Remember I like noise below 45 dB'."
+                    )
+                elif await store.set_preference(
                     user_id, category, pref_min=pref_min, pref_max=pref_max, raw=query
-                )
-                if success:
-                    from orchestrator.services.user_preference_store import _CATEGORY_META
-
-                    meta = _CATEGORY_META.get(category, {"label": category, "unit": ""})
-                    rng_str = ""
-                    if pref_min is not None and pref_max is not None:
-                        rng_str = f"{pref_min}–{pref_max} {meta['unit']}"
-                    elif pref_min is not None:
-                        rng_str = f"≥{pref_min} {meta['unit']}"
-                    elif pref_max is not None:
-                        rng_str = f"≤{pref_max} {meta['unit']}"
-                    else:
-                        rng_str = "(direction noted)"
+                ):
+                    rng_str = range_in_words(
+                        {"pref_min": pref_min, "pref_max": pref_max, "unit": meta["unit"]}
+                    )
                     response = (
                         f"Saved! I'll use **{rng_str}** as your personal "
                         f"{meta['label'].lower()} preference. "
@@ -12296,13 +12628,20 @@ SELECT ?l WHERE {
         state.intermediate_results["dialogue_response"] = response
         return state
 
+    @staticmethod
+    def _means_the_askers_place(state: ConversationState) -> bool:
+        """Whether this turn's answer depends on whose room "my room" is (USUAL_PLACE_ENABLED)."""
+        from orchestrator.services import usual_place
+
+        return usual_place.enabled() and usual_place.refers(_latest_typed_question(state))
+
     async def _serve_from_cache(self, state: ConversationState) -> bool:
         """Answer from the response cache when it holds this question; True if it did.
 
         Shared by execute() and stream_execute() (BUG-585): the streamed path never looked.
         """
         # B.2: Check response cache before running the full pipeline
-        if self.response_cache:
+        if self.response_cache and not self._means_the_askers_place(state):
             # BUG-668: a follow-up is keyed on the user questions before it, or "how has that
             # changed?" in one chat is answered from another chat's entry about another room.
             # Recorded so the store in _response_node uses this key, not the rewritten text.
@@ -12361,6 +12700,9 @@ SELECT ?l WHERE {
                         **_cached_rec,
                         "served_from_cache": True,
                     }
+                _cached_focus = (cached.get("metadata") or {}).get("agent_focus")
+                if isinstance(_cached_focus, list) and _cached_focus:
+                    state.intermediate_results["agent_focus"] = _cached_focus
                 # V4-T33: cache hits skip the graph but still carry a trace
                 state.intermediate_results["plan_trace"] = {
                     "kind": "reflex",
@@ -12384,6 +12726,7 @@ SELECT ?l WHERE {
         Returns:
             Updated conversation state with response
         """
+        turn = quiet_time.begin()  # work nobody waits for stands aside until this ends
         try:
             logger.info(f"Starting workflow execution for conversation {state.conversation_id}")
 
@@ -12442,6 +12785,17 @@ SELECT ?l WHERE {
             state.messages.append(Message(role="assistant", content=error_msg))
 
             return state
+
+        finally:
+            quiet_time.end(turn)
+            self._drop_early_attempt(state)
+
+    @staticmethod
+    def _drop_early_attempt(state: ConversationState) -> None:
+        """However the turn ended, a tool loop begun beside it and never read stops here."""
+        from orchestrator.services.agent import first_attempt
+
+        first_attempt.drop_early(state.conversation_id)
 
     @staticmethod
     def _user_friendly_error(e: Exception) -> str:
@@ -12559,6 +12913,7 @@ SELECT ?l WHERE {
         Yields:
             Intermediate states as they're processed
         """
+        turn = quiet_time.begin()
         try:
             logger.info(f"Starting streaming workflow for conversation {state.conversation_id}")
 
@@ -12608,3 +12963,7 @@ SELECT ?l WHERE {
         except Exception as e:
             logger.error(f"Streaming workflow error: {e}", exc_info=True)
             yield {"error": describe_exception(e), "state": state}
+
+        finally:
+            quiet_time.end(turn)
+            self._drop_early_attempt(state)

@@ -430,7 +430,7 @@ class TestValidateBuildingInput:
         assert "<building dir>" in report["files"]
         issues = report["files"]["<building dir>"]["issues"]
         assert any("input/ghost_bldg/" in i for i in issues)
-        assert any("scaffold" in i for i in issues)
+        assert any("new_building" in i for i in issues)
         text = format_validation_report(report)
         assert "FAIL" in text
 

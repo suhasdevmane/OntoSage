@@ -281,7 +281,7 @@ async def test_introspect_database(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_table_stats_endpoint(monkeypatch):
-    async def _ts(*a):
+    async def _ts(*a, **_named):
         return {"ok": True, "rows": 100, "sensors": 5, "sample": []}
 
     monkeypatch.setattr(

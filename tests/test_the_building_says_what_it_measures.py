@@ -345,7 +345,10 @@ class TestMemoryRecordsTheTypedWording:
     def test_the_memory_store_uses_it(self):
         import inspect
 
-        src = inspect.getsource(mod.WorkflowOrchestrator._response_node)
+        # The end of the step is shared with the loop's own answers, so it is a method.
+        src = inspect.getsource(mod.WorkflowOrchestrator._response_node) + inspect.getsource(
+            mod.WorkflowOrchestrator._finish_response
+        )
         block = src[src.index("B.3: Store successful interaction") :]
         block = block[: block.index("store_failure")]
         assert "_latest_typed_question(state)" in block

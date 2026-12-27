@@ -148,6 +148,43 @@ def _additive_view(figures: Dict[str, Any], unit: str) -> Dict[str, Any]:
     return out
 
 
+def _readings_behind(name: str, figures: Dict[str, Any]) -> float:
+    """How many readings a total was added up from; 0 when the figures do not say."""
+    place = name[: -len("total")].strip()
+    count = figures.get(f"{place} readings".strip())
+    if count is None and not place:
+        count = sum(v for k, v in figures.items() if k.endswith(" readings"))
+    return float(count or 0)
+
+
+def _uneven(name: str, cur: Dict[str, Any], base: Dict[str, Any], unit: str) -> bool:
+    """Whether two totals were added up from numbers of readings more than 5 % apart."""
+    if not name.endswith("total") or (unit or "").strip().lower() not in _ADDITIVE_UNITS:
+        return False
+    a, b = _readings_behind(name, cur), _readings_behind(name, base)
+    return min(a, b) > 0 and max(a, b) > 1.05 * min(a, b)
+
+
+def _per_reading_line(name: str, cur: Dict[str, Any], base: Dict[str, Any], unit: str) -> str:
+    """A total beside another that rests on more, or fewer, readings (BUG-1883).
+
+    16,199 kWh against 8,524 was "up 90 %"; the week before held half its readings, and each
+    reading was the amount of the same quarter of an hour.
+    """
+    now, before = float(cur[name]), float(base[name])
+    n_now, n_before = _readings_behind(name, cur), _readings_behind(name, base)
+    line = (
+        f"**{name}**: {_num(now, unit)} from {n_now:,.0f} readings now, {_num(before, unit)} "
+        f"from {n_before:,.0f} before"
+    )
+    if abs(before) <= _PCT_FLOOR:
+        return line + "."
+    change = (now / n_now) / (before / n_before) - 1
+    if abs(change) < 0.0005:
+        return line + " — the same per reading."
+    return line + f" — per reading {'up' if change > 0 else 'down'} {abs(change) * 100:.1f}%."
+
+
 #: Comparatives a question asks with, by the direction they ask about (BUG-1588).
 _HIGHER_WORDS = re.compile(
     r"\b(?:warmer|hotter|noisier|louder|busier|brighter|stuffier|higher|more\s+humid|"
@@ -199,11 +236,118 @@ def comparative_lead(
         return f"**No — the {name} was the same in both periods ({subj_s}).**"
     higher = subj > other
     yes = higher == up
-    where = subject_label or ("in the earlier period" if subject_is_baseline else "in the later period")
+    where = subject_label or (
+        "in the earlier period" if subject_is_baseline else "in the later period"
+    )
     return (
         f"**{'Yes' if yes else 'No'} — the {name} was {'higher' if higher else 'lower'} "
         f"{where}: {subj_s} against {other_s}.**"
     )
+
+
+#: What the lane's statistic is called in a sentence.
+_STAT_NAMES = {"mean": "average", "max": "peak", "min": "lowest", "total": "total"}
+
+
+def _told_apart(a: float, b: float, unit: str = "") -> tuple:
+    """Both figures as text, with a digit more while they would print alike though they differ.
+
+    `_round` is right for one figure: 612.4 ppm is "612". Asked WHICH of two periods was higher,
+    612.4 and 612.9 printed as "612 against 613" is fine, and 612.4 and 612.3 printed as the same
+    number would answer "neither" to a question whose answer is the first. Alike to three
+    decimals, they are reported as the same.
+    """
+    a_s, b_s = _num(a, unit), _num(b, unit)
+    if a_s != b_s or a == b:
+        return a_s, b_s
+    for digits in (1, 2, 3):
+        a_d, b_d = f"{round(a, digits):,g}", f"{round(b, digits):,g}"
+        if a_d != b_d:
+            return (f"{a_d} {unit}", f"{b_d} {unit}") if unit else (a_d, b_d)
+    return a_s, b_s
+
+
+def _hours(window) -> Optional[float]:
+    """The length of a window in hours, to one decimal; None when its bounds do not parse."""
+    from orchestrator.services.requested_interval import interval_hours
+
+    try:
+        length = interval_hours(str(window.start), str(window.end))
+    except Exception:  # pragma: no cover - a length is a courtesy, never a reason to fail
+        return None
+    return round(length, 1) if length else None
+
+
+def render_named_parts(
+    pair, first: Dict[str, Any], second: Dict[str, Any], question: str = ""
+) -> Optional[str]:
+    """Two periods the reader wrote out, each figure beside its own period, or None.
+
+    For `comparison_windows.clock_pair` (plan of 24 December 2026, W1). Neither period is "now"
+    and neither is a baseline, so nothing here says "now against before", nothing is shifted and
+    no percentage change is given: the reader asked which of two named periods was higher.
+
+    None, and the lane stays as it was, when the two answers are not one statistic for one
+    place: a figure for several rooms would need a "higher" for each, which is another answer.
+    """
+    stats = [str((r.get("aggregate") or {}).get("stat") or "") for r in (first, second)]
+    if stats[0] != stats[1] or stats[0] not in _STAT_NAMES:
+        logger.info(f"[comparison] named periods: statistics {stats} are not one — standing down")
+        return None
+    meta = first.get("aggregate") or {}
+    group = str(meta.get("group") or "")
+    unit = str(meta.get("unit") or meta.get("figure_unit") or "")
+    numeric = [
+        _named(
+            {k: v for k, v in (r.get("figures") or {}).items() if isinstance(v, (int, float))},
+            group,
+        )
+        for r in (first, second)
+    ]
+    keys = [k for k in numeric[0] if k.endswith(" figure") and k in numeric[1]]
+    if len(keys) != 1:
+        logger.info(f"[comparison] named periods: {len(keys)} places line up — standing down")
+        return None
+    place = keys[0][: -len(" figure")]
+    a, b = float(numeric[0][keys[0]]), float(numeric[1][keys[0]])
+    a_s, b_s = _told_apart(a, b, unit)
+    quantity = str(meta.get("quantity") or "").strip()
+    name = " ".join(x for x in (_STAT_NAMES[stats[0]], quantity) if x) + f" in {place}"
+    names = tuple(getattr(pair, "part_names", ("", ""))) or ("", "")
+    first_name = names[0] or "the first period"
+    second_name = names[1] or "the second period"
+
+    wants_lower = bool(_LOWER_WORDS.search(question or "")) and not _HIGHER_WORDS.search(
+        question or ""
+    )
+    if a_s == b_s:
+        lead = f"**The {name} was the same in both periods: {a_s}.**"
+    else:
+        first_wins = (a < b) if wants_lower else (a > b)
+        word = "lower" if wants_lower else "higher"
+        win, lose = (first_name, second_name) if first_wins else (second_name, first_name)
+        win_s, lose_s = (a_s, b_s) if first_wins else (b_s, a_s)
+        lead = f"**The {name} was {word} in {win}: {win_s}, against {lose_s} in {lose}.**"
+
+    def _basis(figures: Dict[str, Any]) -> str:
+        readings = figures.get(f"{place} readings")
+        return f" ({int(readings):,} readings)" if isinstance(readings, (int, float)) else ""
+
+    lines = [
+        lead,
+        "",
+        f"- {pair.current.label}: {a_s}{_basis(numeric[0])}",
+        f"- {pair.baseline.label}: {b_s}{_basis(numeric[1])}",
+        "",
+    ]
+    note = f"_Each figure is the {_STAT_NAMES[stats[0]]} of the readings inside its own period"
+    lengths = [_hours(pair.current), _hours(pair.baseline)]
+    if all(lengths) and lengths[0] != lengths[1]:
+        note += f"; the periods are {lengths[0]:g} and {lengths[1]:g} hours long"
+        if stats[0] == "total":
+            note += ", so the totals are not like for like"
+    lines.append(note + "._")
+    return "\n".join(lines)
 
 
 def render(
@@ -213,6 +357,9 @@ def render(
     import dataclasses
 
     from orchestrator.services import comparison_windows as cw
+
+    if getattr(pair, "named_parts", False):
+        return render_named_parts(pair, current, baseline, question)
 
     # THE LATER PERIOD IS "NOW" (2026-11-07). The pair is built with the period the question NAMES
     # FIRST as current, so "was it warmer yesterday than today?" read yesterday as now and printed
@@ -265,6 +412,13 @@ def render(
         deduped.append(key)
 
     lines = [cw.describe(pair), ""]
+    uneven = {k for k in deduped if _uneven(k, cur_f, base_f, _unit)}
+    if uneven:
+        lines += [
+            "The two periods do not hold the same number of readings, so their totals cannot be "
+            "set against each other. The change given is per reading.",
+            "",
+        ]
     _avg = next((k for k in deduped if "mean" in k), deduped[0] if deduped else "")
     _lead = (
         comparative_lead(
@@ -275,12 +429,15 @@ def render(
             subject_is_baseline=subject_is_baseline,
             subject_label=subject_label,
         )
-        if _avg
+        if _avg and _avg not in uneven
         else ""
     )
     if _lead:
         lines = [_lead, ""] + lines
     for key in deduped:
+        if key in uneven:
+            lines.append(_per_reading_line(key, cur_f, base_f, _unit))
+            continue
         lines.append(
             _delta_line(
                 key,
@@ -391,8 +548,7 @@ async def try_compare(
     if not text:
         return None
     logger.info(
-        f"[comparison] {pair.current.label} vs {pair.baseline.label} "
-        f"(shifted={pair.shifted})"
+        f"[comparison] {pair.current.label} vs {pair.baseline.label} " f"(shifted={pair.shifted})"
     )
     out = dict(current)
     out["formatted_response"] = text

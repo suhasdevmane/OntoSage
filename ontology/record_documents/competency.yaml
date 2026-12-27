@@ -27,8 +27,8 @@ columns:
     datatype: xsd:string
     required: true
   valid_for_months:
-    predicate: ontosage:note
-    datatype: xsd:string
+    predicate: ontosage:validForMonths
+    datatype: xsd:integer
   authority:
     predicate: ontosage:providerName
     datatype: xsd:string

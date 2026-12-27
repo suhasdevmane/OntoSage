@@ -379,7 +379,10 @@ def test_it_is_wired_at_the_one_chokepoint_and_before_the_rows_are_dropped():
 
     from orchestrator.workflow._orchestrator import WorkflowOrchestrator
 
-    src = inspect.getsource(WorkflowOrchestrator._response_node)
+    # The end of the step is shared with the loop's own answers, so it is a method.
+    src = inspect.getsource(WorkflowOrchestrator._response_node) + inspect.getsource(
+        WorkflowOrchestrator._finish_response
+    )
     assert "claim_binder" in src
     polish = src.index("polish_answer")
     bind = src.index("claim_binder")

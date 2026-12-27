@@ -99,7 +99,7 @@ feature — nothing breaks.
 
 | File | Required | Purpose |
 |---|---|---|
-| `building.yaml` | ✅ | Building id, name, **ontology namespace + prefix**, actuation block |
+| `building.yaml` | ✅ | Building id, name, **ontology namespace**, `timezone`, actuation block, and `units:` for sensors whose model states none (see below) |
 | `*.ttl` (e.g. `<bldg>_model.ttl`) | ✅ | Your Brick/BACnet model + sensor `ref:` links — **auto-uploaded on boot** |
 | `database_registry.yaml` | ✅ for live data | Maps each `ref:storedAt` key → a real DB connection + adapter |
 | `ontosage_schema.ttl` | ✅ (shipped) | The **OCBV** conversational vocabulary — keep it |
@@ -108,6 +108,30 @@ feature — nothing breaks.
 | `*.dwg` / `*.pdf` | optional | Floor-plan geometry + text → spatial queries |
 | `concepts.ttl` | optional | Per-building lay-term overlay (e.g. your local word for "stuffy") |
 | `feeds.yaml`, `rules.yaml`, `channels.yaml` | optional | Live external feeds, ECA alert rules, notification channels |
+
+**The clock and the units.** Two lines of `building.yaml` decide how every reading is read:
+
+```yaml
+timezone: America/New_York      # "yesterday" and "this morning" are this building's
+units:                          # only for sensors whose model states no unit
+  temperature: "°F"
+  outside air flow: cfm         # the more exact description wins over "air flow"
+```
+
+A unit written in the model (`brick:hasUnit`, `qudt:hasUnit`) always wins over `units:`, and so does one
+in brackets at the end of a sensor's name (`Lift 1 power (W)`). Metric and
+US units are understood, in the spellings of QUDT, BACnet and everyday use, and readings in two
+units of one quantity are converted before they are ranked, compared or totalled. The check below
+names a unit that is none.
+
+**Check what was read** at any time, with nothing running:
+
+```bash
+python scripts/read_back.py input
+```
+
+It lists the floors, rooms and sensors it found, what it could not use and why, and any mistake in
+the optional files.
 | `intents.yaml`, `personas/*.yaml` | optional | Per-building intent overlay / persona priors |
 
 > **Sensor readings never go in `input/`.** `input/` is metadata/config only. Readings live in a
@@ -212,6 +236,8 @@ route to that DB. Credentials are stored in `.env`.
 - **Ontology tab → + Add capability** — a schema-driven form (from the [OCBV schema](../input/ontosage_schema.ttl))
   for amenities / procedures ("prayer room", "how to report a fault"). Saved to
   `input/<bldg>_capabilities.ttl`, answerable immediately.
+- **Ontology tab → What was read in this building's files** — press **Read** after loading files: the
+  floors, rooms and sensors that were found, and what to put right, the worst first.
 - **Ontology tab → Semantic search index** — shows when newly-added data has finished indexing. It
   **rebuilds automatically** (debounced) after edits; exact name/type questions work instantly.
 
@@ -234,34 +260,53 @@ Then jump to [§9 Verify](#9-verify--the-two-half-test).
 
 ## Path B — Files + CLI (scriptable / CI)
 
-### 5B. Generate the building config
+### 5B. Make the folder of the building
 ```bash
-python scripts/onboard_building.py --building-id bldg2 --non-interactive
-# writes an input/building.yaml skeleton — then set ontology_namespace / ontology_prefix in it
+python scripts/new_building.py millhouse --name "Mill House" \
+    --namespace "http://example.com/millhouse#" --timezone America/New_York \
+    --unit "temperature=°F"
 ```
+This makes `millhouse/` with a `building.yaml`, a `database_registry.yaml`, an example model and a
+README that says what goes where; `.env.millhouse` for the passwords (never added to git); and
+`docker-compose.millhouse.yml`, in which the demonstration publisher is switched off, so no reading
+is ever made up for the building. Nothing that exists is overwritten.
 
-`input/building.yaml` (the source of truth for identity):
+`building.yaml` is the source of truth for what the model does not say:
 ```yaml
-building_id:        bldg2
-building_name:      Science Tower
-ontology_namespace: "http://example.com/bldg2#"   # must end with '#' or '/', match your TTL @prefix
-ontology_prefix:    bldg                            # the SPARQL prefix label
+building_id: millhouse
+building_name: "Mill House"
+ontology_namespace: "http://example.com/millhouse#"  # must end with # or /, and match your @prefix
+ontology_prefix: bldg
+timezone: "America/New_York"   # "today" and "at nine" are read in it; it wins over .env
+units:                         # for sensors that state no unit; without a line, °C is assumed
+  temperature: "°F"
 ```
 
-### 6B. Drop your files into `input/`
-- Your model → `input/<anything>.ttl` (auto-loaded on boot).
-- Register the DB → add an entry to `input/database_registry.yaml` (see [§7](#7-connect-the-time-series-database)).
-- Optional: `input/documents/*.md`, `*.pdf`/`*.dwg`, `input/<bldg>_capabilities.ttl`.
+### 6B. Fill the folder in
+- Your model: any number of `.ttl` files. `model_example.ttl.txt` shows everything that is read.
+- Your readings: one entry in `database_registry.yaml` for each `ref:storedAt` the model names
+  (see [§7](#7-connect-the-time-series-database)). Exported files are loaded with
+  `scripts/load_readings.py`.
+- Optional: `documents/*.md`, floor plans (`millhouse floor 1.pdf` and `.dwg`), `concepts.ttl`.
 
-### 7B–8B. Swap to the new building and restart
+### 7B. Check what was understood, before anything is started
 ```bash
-python scripts/swap_building.py --to bldg2 --dry-run    # validates TTL @prefix ↔ ontology_namespace; writes nothing
-python scripts/swap_building.py --to bldg2 --archive    # updates .env (BUILDING_ID), archives old input, flushes cache
-docker compose restart orchestrator                     # TTL validator runs first; auto-upload loads your TTLs
+python scripts/read_back.py millhouse
+```
+It lists the building, its floors, rooms and sensors as the assistant will see them, and what to put
+right, the worst first: sensors linked to no readings, stores that are not registered, sensors in no
+room, sensors without a unit and what they are taken to read in. It needs no running service. The
+same list is in the console once the building runs: **Ontology tab → What was read in this building's
+files**.
+
+### 8B. Make it the active building and start it
+```bash
+python scripts/use_building.py millhouse      # puts the active one back in its folder first
+docker compose up -d                          # the TTL validator runs first, then the files load
 docker compose logs -f orchestrator | grep -Ei "ttl_validator|ttl_uploader"
 ```
-The swap exits non-zero if `building.yaml` lacks required keys, `building_id` ≠ the declared id, or any
-TTL prefix disagrees with `ontology_namespace`.
+`use_building.py` changes nothing when a building is still running, when a name is taken, or when
+the files disagree about which building they are.
 
 ---
 
@@ -285,30 +330,36 @@ supported rebuild is delete-and-recreate, which the console button does for you.
 
 ## 7. Connect the time-series database
 
-Add an entry to **`input/database_registry.yaml`** mapping the `ref:storedAt` key from your TTL to a real
-connection. Credentials come from `.env`.
+Give each `ref:storedAt` name in your model one entry in **`database_registry.yaml`**. Credentials
+come from `.env`. Your own table is read as it is: say what it and its columns are called.
 
 ```yaml
 databases:
-  database1:                              # key referenced in TTL: ref:storedAt bldg:database1
-    type: mysql                           # mysql | postgresql | timescaledb | mongodb | influxdb | sqlite | cassandra | redis_timeseries
+  readings:                               # the model says ref:storedAt bldg:readings
+    type: mysql                           # mysql | postgresql | timescaledb | cassandra
+    schema: narrow                        # a row for each reading; wide = a column for each sensor
     host: "${MYSQL_HOST:-host.docker.internal}"
     port: "${MYSQL_PORT:-3306}"
     user: "${MYSQL_USER:-root}"
     password: "${MYSQL_PASSWORD:-}"
-    database: "${MYSQL_DATABASE:-sensordb}"
+    database: bms
+    table: trend_log
+    columns: {uuid: point_name, timestamp: sample_time, value: sample_value}
 ```
 
-| Type key | Technology | Driver |
+| Type key | Technology | Questions about readings |
 |---|---|---|
-| `mysql` | MySQL, MariaDB, TiDB | `aiomysql` |
-| `postgresql` | PostgreSQL, Aurora, Neon, Supabase, CockroachDB | `asyncpg` |
-| `timescaledb` | TimescaleDB hypertables | `asyncpg` |
-| `mongodb` | MongoDB, Atlas, DocumentDB | `motor` |
-| `influxdb` | InfluxDB 2.x | `influxdb-client` |
-| `sqlite` | SQLite, DuckDB | `aiosqlite` |
-| `cassandra` | Cassandra, ScyllaDB, AstraDB | `cassandra-driver` |
-| `redis_timeseries` | Redis + RedisTimeSeries | `redis.asyncio` |
+| `mysql` | MySQL 8, MariaDB, TiDB | yes, narrow or wide |
+| `postgresql` | PostgreSQL, Aurora, Neon, Supabase | yes, narrow |
+| `timescaledb` | TimescaleDB hypertables | yes, narrow |
+| `cassandra` | Cassandra, ScyllaDB, AstraDB | yes, in its own layout |
+| `mongodb`, `influxdb`, `sqlite`, `redis_ts` | an adapter exists | not summarised yet: averages, rankings and trends are refused |
+
+Sensor ids are your own system's (`AHU-1/SAT`, `3001`, a UUID). Times have to be in UTC.
+
+**Only have exported files?** `python scripts/load_readings.py <folder> <exports>` reads CSV and
+Excel exports, says what it understood, and loads them with `--go`. See
+[ADDING_A_DATA_SOURCE.md](./ADDING_A_DATA_SOURCE.md).
 
 A new backend is **a new adapter**, never an edit to the agents.
 
@@ -360,7 +411,9 @@ code-executor at `:8002`).
 
 ## 10. Onboarding checklist
 
-- [ ] `input/building.yaml` present; `ontology_namespace` set and matching every TTL `@prefix`
+- [ ] `input/building.yaml` present; `ontology_namespace` is the namespace your model's things are in
+- [ ] `timezone` is the building's own, and `units:` covers sensors whose model states none
+- [ ] `python scripts/read_back.py input` lists the rooms and sensors you expect
 - [ ] Model `.ttl` in `input/`; auto-uploaded on boot (triple count > 0)
 - [ ] Every sensor has `ref:hasTimeseriesId` + `ref:storedAt`
 - [ ] Each `ref:storedAt` key exists in `input/database_registry.yaml` with working credentials
@@ -376,10 +429,15 @@ code-executor at `:8002`).
 OntoSage v1 serves **one active building at a time** (`BUILDING_ID`). To switch safely:
 
 ```bash
-python scripts/swap_building.py --to <id> --dry-run   # validate prefix ↔ namespace, write nothing
-python scripts/swap_building.py --to <id> --archive   # apply: update .env, archive old input, flush cache
-docker compose restart orchestrator
+docker compose down                             # the running building first: folders are renamed
+python scripts/use_building.py <id> --dry-run   # what would be renamed, and what disagrees
+python scripts/use_building.py <id>             # puts the active building away, takes <id> out
+docker compose up -d
 ```
+
+`python scripts/use_building.py --none` puts the active building away and leaves none active. The
+script refuses while a building's containers are running, when a name is already taken, and when
+`.env`, `building.yaml` and `env.building` name different buildings.
 
 Per-building overlays (`intents.yaml`, `personas/*.yaml`, `concepts.ttl`, `feeds.yaml`, …) are picked up
 at startup — no code changes.
@@ -392,7 +450,8 @@ at startup — no code changes.
 - Check the model loaded: `docker compose logs orchestrator | grep -i ttl_uploader` (look for *Uploading*
   / *Already up to date*). If nothing, the file may be named/placed wrong — put it directly in `input/`.
 - Confirm the TTL validator passed (no boot hard-fail): `... | grep -i ttl_validator`.
-- Verify `@prefix bldg:` equals `ontology_namespace` in `building.yaml` **exactly**.
+- Verify that the namespace your model's things are in equals `ontology_namespace` in
+  `building.yaml` **exactly**. The label before the colon (`bldg:`, `site:`, …) does not matter.
 
 **SPARQL answers but live readings are empty (half (b) missing)**
 - The `ref:hasTimeseriesId` UUIDs must match the identifiers in your database.

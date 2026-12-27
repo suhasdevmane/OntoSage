@@ -37,10 +37,12 @@ import pytest
 import rdflib
 from rdflib.namespace import RDFS
 
+from tests.building_files import folder_of
+
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-BLDG1 = ROOT / "bldg1"
+BLDG1 = folder_of("bldg1") or ROOT / "bldg1"  # parked, or active in input/
 ROOM_TAGS = {"1.04": "floor 1", "4.01": "floor 4", "5.01": "floor 5"}
 EXPECTED_DRAWING_CAPACITY = {"1.04": 30, "4.01": 7, "5.01": 8}
 #: The figure the TTL holds for each room, after the second 2026-10-07 decision adopted the

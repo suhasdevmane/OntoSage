@@ -326,7 +326,7 @@ class AssetStateService:
             "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n"
             "SELECT ?asset (SAMPLE(?lab) AS ?label) (SAMPLE(?v) AS ?value)\n"
             "       (COUNT(DISTINCT ?v) AS ?value_count)\n"
-            "       (GROUP_CONCAT(DISTINCT ?v; separator=\" / \") AS ?all_values)\n"
+            '       (GROUP_CONCAT(DISTINCT ?v; separator=" / ") AS ?all_values)\n'
             "       (MAX(?t) AS ?observed) (SAMPLE(?src) AS ?source)\n"
             "       (SAMPLE(?contact) AS ?contact) (SAMPLE(?sim) AS ?simulated) WHERE {\n"
             f"  ?asset a ontosage:{class_local} .\n"
@@ -513,11 +513,7 @@ class AssetStateService:
                 "contact": r.get("contact", ""),
                 "reason": (
                     (episode or {}).get("reason", "")
-                    or (
-                        f"sources disagree: {r.get('all_values', '')}"
-                        if local in disputed
-                        else ""
-                    )
+                    or (f"sources disagree: {r.get('all_values', '')}" if local in disputed else "")
                 ),
                 "live_episode": episode is not None,
             }
@@ -670,13 +666,31 @@ class AssetStateService:
             for r in rows
         ]
         listed.sort(key=lambda e: e["starts"] or "9999")
+        # The records are the building's own wall clock. Ten were listed as "planned", eight of
+        # them over, and nothing said that the building was closed that day (BUG-1958).
+        from orchestrator.services.requested_interval import building_tz, to_local
+
+        here = to_local(now, building_tz()).strftime("%Y-%m-%dT%H:%M")
+
+        def _over(e: Dict[str, Any]) -> bool:
+            last = e["ends"] or ""
+            return bool(last) and (f"{last}T23:59" if len(last) == 10 else last) <= here
+
+        ahead = [e for e in listed if not _over(e)]
         lines = [
             f"- {e['location']}: {e['reason'] or 'closed'}"
-            + (f", from {e['starts']}" if e["starts"] else "")
-            + (f" to {e['ends']}" if e["ends"] else "")
-            for e in listed[:8]
+            + (f", from {e['starts'].replace('T', ' ')}" if e["starts"] else "")
+            + (f" to {e['ends'].replace('T', ' ')}" if e["ends"] else "")
+            + (" (**in force now**)" if e["starts"] and e["starts"] <= here else "")
+            for e in ahead[:8]
         ]
-        text = f"**{len(listed)} planned closure(s) on record**:\n" + "\n".join(lines)
+        gone = len(listed) - len(ahead)
+        if ahead:
+            text = f"**{len(ahead)} closure(s) in force or planned**:\n" + "\n".join(lines)
+        else:
+            text = "**No closure is in force or planned** in the building's records."
+        if gone:
+            text += f"\n\n{gone} earlier closure(s) on record are over."
         if simulated:
             text += ""  # the source is named by the provenance chip, not as a caveat on the answer
         return {

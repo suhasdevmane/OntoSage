@@ -3,9 +3,8 @@
 **The canonical rule:** `input/` holds metadata/config only. Sensor time-series **live in a
 database** and are referenced from the ontology via
 `ref:hasExternalReference → ref:TimeseriesReference (ref:hasTimeseriesId + ref:storedAt)`.
-Raw CSV sensor readings in `input/` are **deprecated** — they are at most a one-time migration
-source. We recommend you keep your readings in any database (local MySQL is fine) and register
-the linkage in the TTL/GraphDB.
+Readings that you have only as exported files are loaded into a database once, with
+`scripts/load_readings.py` (Step 3).
 
 ---
 
@@ -13,7 +12,7 @@ the linkage in the TTL/GraphDB.
 
 ```
 Time-series telemetry? (temperature, kWh, occupancy, noise, PM2.5, water flow …)
-│  └─ YES → STANDARD PIPELINE below (TTL point + narrow DB table). Go to Step 1.
+│  └─ YES → "Sensor readings" below: the model says it exists, a database holds it.
 │
 A genuinely LIVE external feed? (weather API, a system that pushes JSON/CSV on an interval)
 │  └─ YES → input/feeds.yaml as a rest_poll feed. (csv_drop is deprecated for sensor data.)
@@ -71,72 +70,105 @@ review the dry-run for a new naming convention.
 
 ---
 
-## The standard telemetry pipeline (one flow, every modality)
+## Sensor readings: one flow, whatever they measure
 
-Each sensor becomes a first-class Brick point whose readings live in a NARROW
-`(uuid, datetime, value)` MySQL table — the **same** SPARQL→SQL→analytics path the existing
-temperature/CO₂ sensors use. No bespoke code per modality.
+A sensor needs two things: a place in the model, and readings in a database. Nothing is written in
+program code for a new kind of sensor, a new table or a new building.
 
-### Step 1 — Declare the sensor(s)
+### Step 1 — Say in the model that the sensor exists
 
-Append a row to `SENSORS` in [`scripts/generate_timeseries_extension.py`](../scripts/generate_timeseries_extension.py):
-
-```python
-Sensor(
-    csv="energy_meter_floor5",          # migration CSV basename (one-time source)
-    value_col="kwh",                    # the reading column
-    local="Energy_Meter_Floor5",        # entity local name -> bldg:Energy_Meter_Floor5
-    brick_class="brick:Energy_Sensor",  # see table below
-    unit="unit:KiloW-HR",               # QUDT unit
-    table="energy_data",                # narrow table == storedAt key (bldg:energy_data)
-    location="bldg:Floor5",             # bldg:FloorN | bldg:Abacws | bldg:BuildingExterior
-    label="Electrical Energy Meter — Floor 5",
-),
+```turtle
+bldg:Suite_101_CO2 a brick:CO2_Level_Sensor ;
+    rdfs:label "Suite 101 CO2" ;
+    brick:hasUnit unit:PPM ;
+    brick:isPointOf bldg:Suite_101 ;
+    ref:hasExternalReference [ a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "HH.L1.S101.CO2" ;      # the id your own system uses
+        ref:storedAt bldg:readings ] .              # an entry in database_registry.yaml
 ```
 
-UUIDs are deterministic (`uuid5` over the entity URI) — re-running is idempotent and the TTL,
-the DB table, and the dummy publisher all agree on the same UUID per sensor. For modalities Brick
-has no point class for (noise, vibration), the generator defines a custom `bldg:` subclass of
-`brick:Sensor`. Multi-type instances (via `EXTRA_TYPES`) so generic class queries resolve them.
+The id is whatever your database or building management system calls the sensor: `AHU-1/SAT`,
+`3001`, `Züri_Raum:12` or a UUID. It may hold letters, digits, spaces and `_ . : / @ # ( ) + , [ ]
+| = ~ & -`, up to 128 characters, and no quotation marks or semicolons.
 
-### Step 2 — Register the narrow table as a storage backend
+### Step 2 — Say where the readings are
 
-In [`input/database_registry.yaml`](../input/database_registry.yaml):
+Give each table one entry in `database_registry.yaml` of the building's folder (or use the
+console: **Databases → Add connection**):
 
 ```yaml
-  energy_data:
-    type: mysql_narrow
-    table: energy_data
-    host: "${MYSQL_HOST:-mysql}"
-    port: "${MYSQL_PORT:-3306}"
-    user: "${MYSQL_USER:-root}"
-    password: "${MYSQL_PASSWORD:-mysql}"
-    database: "${MYSQL_DATABASE:-sensordb}"
+databases:
+  readings:
+    type: mysql                    # mysql, postgresql or timescaledb (cassandra has its own layout)
+    schema: narrow                 # narrow = a row for each reading; wide = a column for each sensor
+    host: ${MYSQL_HOST}            # passwords stay in the .env file
+    port: ${MYSQL_PORT}
+    user: ${MYSQL_USER}
+    password: ${MYSQL_PASSWORD}
+    database: bms
+    table: trend_log               # your table, by its own name
+    columns:                       # leave out when they are uuid, datetime and value
+      uuid: point_name
+      timestamp: sample_time
+      value: sample_value
 ```
 
-…and add the key to the `storage.databases` filter in `input/building.yaml` so it activates.
+If `building.yaml` has a `storage.databases` list, add the entry's name to it.
 
-### Step 3 — Generate TTL + load the DB
+Your database is read where it is and is never written to by a question. What it has to satisfy:
 
-Run **inside the orchestrator container** (where MySQL resolves with the right grants):
+- Times are in UTC. A PostgreSQL column with a time zone is converted; a table that keeps local
+  time or seconds since 1970 has to be given a view that says UTC.
+- MySQL 8 or later. PostgreSQL and TimescaleDB tables are looked for in the schema `public`.
+- An index over (sensor id, time). Without one, a question about a year reads the whole table.
+
+**Two sensors for the same thing.** A room can have its own sensor in one store and a second one in
+another, and they will not agree. Say in the model which store is quoted first:
+
+```turtle
+bldg:readings ontosage:seriesAuthorityRank "1"^^xsd:integer .
+```
+
+The lowest number answers. The other series answers for a period the first one holds nothing for.
+Without a rank, a room's own sensor is quoted before its zone's.
+
+### Step 3 — Load exported files, if the readings are not in a database yet
+
+`scripts/load_readings.py` puts exports from a building management system into the table that the
+model and the registry name:
 
 ```bash
-docker cp scripts/onboard_data_source.py   ontosage-orchestrator:/tmp/
-docker cp scripts/load_timeseries_to_db.py ontosage-orchestrator:/tmp/
-docker exec ontosage-orchestrator python /tmp/onboard_data_source.py
-docker restart ontosage-orchestrator        # startup loader ingests input/*.ttl into GraphDB
+python scripts/load_readings.py <building folder> <exports or a folder of them>         # says what it would do
+python scripts/load_readings.py <building folder> <exports or a folder of them> --go    # and then does it
 ```
 
-`onboard_data_source.py` writes `input/bldg1_timeseries_extension.ttl` (+ a UUID-map JSON) and
-creates/loads the narrow tables. **Do NOT upload the TTL by hand** — the orchestrator's startup
-loader (`run_idempotent_uploads`) PUTs every `input/*.ttl` into a per-file named graph
-idempotently. Manual uploads create duplicate triples across graphs.
+- It reads CSV, tab-separated and Excel files, with a column for each sensor, a row for each
+  reading, or a file for each sensor, and passes over title lines.
+- Times without a zone are taken as the building's own and kept in UTC, the hour that comes twice
+  in autumn included. `--times UTC` says otherwise. When `03/04/2026` could be either, it stops
+  and asks for `--dates day-first` or `--dates month-first`.
+- Units written in the file are converted to the sensor's own. `On` and `Off` become 1 and 0.
+- Names are matched to the sensors' ids, names and labels. `--list names.csv` writes the names it
+  could not place; fill in the second column and give the list back with `--names names.csv`.
+- It makes the table when there is none. Loading a file twice changes nothing.
 
-### Step 4 — (optional) keep it live
+It needs the building's model and its `.env` file, and no running service.
 
-The dummy publisher (`mysql-dummy-publish-dev/`) reads
-`input/bldg1_timeseries_extension_uuids.json` and publishes live rows into the narrow tables each
-interval. Real deployments point `ref:storedAt` at their own database instead.
+### Step 4 — Check
+
+```bash
+python scripts/read_back.py <building folder>
+```
+
+lists the sensors by what they measure, those without readings, and the units it had to assume.
+The console shows the same for the running building: **Ontology → What was read in this
+building's files**.
+
+A database that was down when OntoSage started is tried again each minute. A new entry in the
+registry needs a restart, or the console, which applies it at once.
+
+> bldg1's demonstration sensors are made by `scripts/generate_timeseries_extension.py` and
+> `scripts/onboard_data_source.py`. Those two scripts are for that building only.
 
 ### Picking the right Brick class (verified against the loaded ontology)
 
@@ -155,9 +187,6 @@ interval. Real deployments point `ref:storedAt` at their own database instead.
 | Noise level (dB) | `bldg:Noise_Level_Sensor` *(custom — Brick has none)* |
 | Vibration | `bldg:Vibration_Sensor` *(custom — Brick has none)* |
 | Outside air temperature | `brick:Outside_Air_Temperature_Sensor` |
-
-If you add a class the LLM-facing class map doesn't know, also add a short keyword →
-class entry in `sparql_agent._get_extended_class_map` so floor-scoped queries resolve it.
 
 ---
 
@@ -184,24 +213,10 @@ For threshold/range/aggregate answers, add a recipe to `input/recipes.yaml` (ove
 
 ---
 
-## Step 6: Verify
+## Step 6: Ask
 
-```bash
-# Point resolves in GraphDB with UUID + storedAt
-curl -s -X POST http://127.0.0.1:7200/repositories/bldg \
-  -H "Content-Type: application/sparql-query" -H "Accept: text/tab-separated-values" \
-  --data-binary 'PREFIX brick: <https://brickschema.org/schema/Brick#>
-PREFIX ref: <https://brickschema.org/schema/Brick/ref#>
-PREFIX bldg: <http://abacwsbuilding.cardiff.ac.uk/abacws#>
-SELECT ?u ?st WHERE { ?s a brick:Energy_Sensor ; brick:hasLocation bldg:Floor5 ;
-  ref:hasExternalReference/ref:hasTimeseriesId ?u . ?s ref:hasExternalReference/ref:storedAt ?st }'
-
-# Ask a question (inside the container if the host port-forward is flaky)
-docker exec ontosage-orchestrator python -c "import urllib.request,json; \
-b=json.dumps({'model':'ontosage','messages':[{'role':'user','content':'energy on floor 5 yesterday?'}]}).encode(); \
-print(json.load(urllib.request.urlopen(urllib.request.Request('http://localhost:8000/v1/chat/completions',data=b, \
-headers={'Authorization':'Bearer sk-ontobot-pipeline','Content-Type':'application/json'}),timeout=120))['choices'][0]['message']['content'][:300])"
-```
+Ask the building about the new sensor in the chat: what it reads now, its average last week, and
+which room is highest. An answer that says there are no readings names the period it looked in.
 
 ---
 
@@ -212,5 +227,5 @@ headers={'Authorization':'Bearer sk-ontobot-pipeline','Content-Type':'applicatio
 | Point not in SPARQL after restart | Confirm the TTL is `input/*.ttl`; the startup loader logs `[ttl_uploader] startup ingestion`. Don't upload by hand. |
 | Duplicate triples / sensor counted N× | A manual GraphDB upload alongside the startup loader. Clear the extra named/default graphs; let the loader own the file. |
 | "No data" from SQL | The narrow table is empty or `storedAt` key ≠ a backend in `database_registry.yaml` / `building.yaml` storage filter. |
-| Floor-scoped query returns nothing | `_infer_class` doesn't map the keyword → add it; check `brick:hasLocation` links to a `brick:Floor`. |
+| A question about a floor finds nothing | The room is not linked to its floor: add `brick:isPartOf`. `read_back.py` counts such rooms. |
 | Stale answers | Flush resp_cache: `docker exec redis-memory-store sh -c "redis-cli --scan --pattern 'resp_cache:*' \| xargs -r redis-cli del"` |

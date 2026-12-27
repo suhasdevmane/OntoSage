@@ -604,3 +604,32 @@ def test_the_report_serialises_without_losing_its_measurements():
     round_tripped = json.loads(json.dumps(report, default=str))
     assert round_tripped["building"]["building_id"] == "bldg4"
     assert all("measured" in c for c in round_tripped["checks"])
+
+
+def _topic(name, label, text):
+    return {"id": name, "label": label, "text": text}
+
+
+def test_two_topics_under_one_name_that_disagree_are_reported():
+    """A building said it opens at 07:00 in one file and at 06:30 in another."""
+    old = _topic("Hours_1", "Opening hours", "Open Monday to Friday 07:00-21:00.")
+    new = _topic("Hours_2", "Opening  Hours", "Open 6:30-20:00 on weekdays.")
+    check = cr.check_one_answer([old, new], ["Floor 0"], ["1"])
+    assert check.status == cr.LIMITED and "Hours_1" in check.detail and "06:30" in check.detail
+    ring = [_topic("A", "First aid", "Ring ext 3333."), _topic("B", "First aid", "Ring ext 4444.")]
+    assert "numbers to ring" in cr.check_one_answer(ring, [], []).detail
+
+
+def test_a_topic_that_only_says_more_is_no_contradiction():
+    short = _topic("A", "Lost property", "Ask at reception, 08:00-18:00.")
+    longer = _topic("B", "Lost property", "Ask at reception, 08:00-18:00, or ring 029 2087 0000.")
+    other = _topic("C", "Cafe", "Open 09:00-15:00.")
+    check = cr.check_one_answer([short, longer, other], ["Floor 0", "Floor 1"], ["2"])
+    assert check.status == cr.PASS and "3 topic(s)" in check.detail
+
+
+def test_the_storeys_a_building_states_are_those_it_models():
+    assert "states 6 storeys and models 3" in cr.check_one_answer([], ["a", "b", "c"], ["6"]).detail
+    assert (
+        cr.check_one_answer([], [], ["6"]).status == cr.PASS
+    )  # no floors read, nothing to compare

@@ -394,3 +394,52 @@ def test_every_streaming_endpoint_reads_the_last_ASSISTANT_message():
         "these ship `messages[-1]` as the answer; after a stream_execute failure that is the "
         f"USER'S OWN QUESTION (BUG-1211). Use `_assistant_answer`: {offenders}"
     )
+
+
+# ── 6. what the chat window sends back ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("stream", [True, False])
+async def test_an_earlier_answer_comes_back_without_its_progress_panel(stream):
+    """BUG-2059: the panel stood first in every earlier answer and hid it from the follow-up."""
+    held: List[Any] = []
+
+    class _Remembers(_Orchestrator):
+        async def execute(self, state):
+            held.extend(state.messages)
+            return await super().execute(state)
+
+        async def stream_execute(self, state):
+            held.extend(state.messages)
+            async for step in super().stream_execute(state):
+                yield step
+
+    with _patched(_Orchestrator()):
+        first = _assemble(_frames((await _post(_body(stream=True))).text))
+    assert first.startswith("<details>")
+    body = _body(stream=stream)
+    body["messages"] = [
+        {"role": "user", "content": QUESTION},
+        {"role": "assistant", "content": first},
+        {"role": "user", "content": "And yesterday?"},
+    ]
+    with _patched(_Remembers()):
+        await _post(body)
+    assert next(m.content for m in held if m.role == "assistant") == ANSWER
+
+
+async def test_a_lookup_is_shown_while_the_person_waits():
+    from orchestrator.services import live_progress
+
+    class _LooksUp(_Orchestrator):
+        async def stream_execute(self, state):
+            live_progress.say("Reading the latest CO2 in Room 7.42")
+            async for step in super().stream_execute(state):
+                yield step
+
+    for shown in (True, False):
+        with _patched(_LooksUp()) as main:
+            with patch.object(main.settings, "SHOW_LOOKUPS_LIVE", shown):
+                text = _assemble(_frames((await _post(_body(stream=True))).text))
+        assert ("- Reading the latest CO2 in Room 7.42\n" in text) is shown
+        assert _strip_panel(text) == ANSWER

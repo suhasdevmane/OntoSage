@@ -4153,3 +4153,174 @@ backspace as an erased character. `repr()` of the bytes is the only reliable vie
 
 **The practice:** write regexes with the file tools, and after any scripted edit count `b"\x08"`
 in the file (`HEAD` of this repo's tracker already holds 19, so compare against HEAD, not zero).
+
+## #209 — A benchmark class I designed is not evidence that people ask it (2026-12-24)
+
+The keyed benchmark's weakest class was "was the room's average higher in the morning (09:00 to
+12:00) or the afternoon (13:00 to 17:00) of a named day": 0 of 9. A lane fix followed (a reader
+for two clock windows, a renderer, 36 tests, a flag) and only THEN was the shape counted in the
+4,060-question bank: 0 questions hold two clock windows, and 2 name two parts of a day beside a
+choice word. The next candidate (the verb in "what humidity did Room X record?" selecting the
+generic Record register, four benchmark turns) was counted first: 1 bank question. Both wordings
+came from the benchmark's own templates, which I wrote.
+
+The benchmark's classes were chosen to cover KINDS of answer (a latest value, a statistic over a
+window, a date from a register), and its phrasings were written to vary. Neither choice says how
+often people ask each shape, so a class at 0 of 9 can be three people in ten thousand.
+
+**The practice:** before fixing a benchmark class, count its shape in the bank, the way a routing
+rule's reach is counted. A shape the bank does not hold is left to the general mechanism (here
+the second attempt), and `docs/KEYED_BENCH.md` says that class weights are not prevalence.
+
+## #210 — Two calls beside each other were slower than two calls in turn (2026-12-25)
+
+Starting the tool loop beside the classifier was meant to save the classifier's time. The hosted
+model makes about 28 tokens a second in all, whoever asks, so the two calls shared it: a tool turn
+of 4 to 7 s became 10 to 16 s, and the answer the person was waiting for arrived later than it
+would have alone. The title writer took a third share.
+
+**The practice:** before running model calls in parallel, time the same call alone and beside
+another. If the total rate is fixed, put the call whose answer is sent first, alone, and start the
+others only when they are needed.
+
+## #211 — A check that reads every digit as a claim rejects right answers (2026-12-25)
+
+The acceptance check asks that every figure in an answer be in a tool result. It read "5 am",
+"14:30:47" and "between 09:00 and 12:00" as figures, and rejected answers that repeated the
+question's own times or a reading's own timestamp. Loosening it naively let "5 am" pass for 17:00.
+
+**The practice:** when a gate rejects, read the rejected ANSWERS before trusting its count, and
+test both directions: a right answer it must pass and the nearest wrong one it must still stop.
+
+## #212 — A result is read as far as its first list; what matters goes at the top, counted (2026-12-25)
+
+The lookup of outages held two open faults of the main lift, eighth and ninth in a list by date.
+The answer said that no lift is out of service. The same turn called ten work orders "all active"
+beside a field that said 239 older ones were still open. Both facts were in the result.
+
+**The practice:** a tool result states the count over the whole and one line per thing at the top,
+and the raw rows after it. When an answer is wrong, look at where in the result the fact stood
+before adding a rule to the prompt.
+
+## #213 — Slow runs: look at what else the machine is doing before reading the code (2026-12-25)
+
+Turns of 100 to 300 s were first read as a fault of the loop. The cause was the hourly anomaly
+sweep, begun again by each of my own restarts, with the GPU at 83 C and a tenth of its clock.
+
+**The practice:** print the GPU clock, the temperature and the busiest processes before timing
+anything, and after a restart wait for the start-up work to end or keep it from starting.
+
+## #214 — A saturated benchmark hides everyday faults (2026-12-26)
+
+The keyed benchmark's development halves stood at 94 to 100 %. Three sets of plain questions,
+written without looking at the lookups, came back 60 %, 50 % and about a third right at first
+asking. The benchmark draws its questions from the tables the lookups read, so it cannot ask for
+what no lookup gives.
+
+**The practice:** once a benchmark is above 90 %, write a fresh set of questions people would ask,
+ask it once, and quote that first pass beside the benchmark. A set that has been worked on is
+spent and shows nothing about new questions.
+
+## #215 — Sort the failures by cause before fixing one (2026-12-26)
+
+Seven failures of set C asked to count, compare two fields or group, which no lookup could do.
+Seven new arguments would have fixed seven questions; one read-only SELECT over the registers and
+logs fixed them and others nobody had asked.
+
+**The practice:** write the cause beside every failure first, count the causes, and prefer the one
+lookup that serves most of them.
+
+## #216 — A list the code knows is written by the code, and so is what its order means (2026-12-26)
+
+"Most for its size first: Floor 1, ... Floor 5" was returned, and the answer named Floor 5. An
+order is read from either end. A fault register named in a hint was used although the log beside it
+was the one with the rooms.
+
+**The practice:** a result says its conclusion in a sentence ("Floor 1 uses the most, Floor 5 the
+least"), and a hint names the one source that answers. Then replay the lookup by hand and compare
+the answer with it: "accepted" only says that its figures were in some result.
+
+## #217 — The script beside the system is not the system (2026-12-26)
+
+A hand-run script reported "the building has no reader for that store" for energy and work orders.
+It never registered the stores that the server registers at start. Two rounds of prompt changes
+were judged by it.
+
+**The practice:** before believing a hand-run failure, make the same lookup through a path known
+to work. Two paths that disagree are a fault of the apparatus until shown otherwise.
+
+
+## #218 — Ask the way the people's own window asks (2026-12-26)
+
+Every probe asked with `stream=false`. The chat window streams, and it sends each earlier answer
+back with the progress panel in front of it. The assistant therefore read the panel instead of its
+own last answer, in 314 of 413 stored answers of real chats. No probe could show it.
+
+**The practice:** hold conversations through the same call as the people's client, and send back
+what that client sends back, not a cleaned copy.
+
+## #219 — A test that needs a switch sets the switch (2026-12-26)
+
+Seven tests passed only because the active building's `.env` had the loop switched on. In the
+parked state, which is the one that is committed, they failed.
+
+**The practice:** a test sets the settings it needs. Run the tests of new work once in a copy
+without any `.env` before calling them green.
+
+## #220 — One set of forty cannot tell two good parts apart (2026-12-26)
+
+77 worked examples and a search by meaning were added to the loop. On 40 unseen questions, graded
+by the person who wrote them, both together were three better than the search alone, and the
+examples seemed worth keeping. On 50 new ones, with the answers shuffled and the setting hidden,
+it was 29 good against 29. The examples were left off.
+
+**The practice:** ask the same unseen questions with each new part alone, hide which is which from
+the grader, and when the difference is a few answers draw a second set before keeping both.
+
+## #221 — "Not OK" is also what a crash returns (2026-12-26)
+
+The guard that keeps the gas in the air apart from the gas meter raised an error on every real
+building. Its test asserted `status != "ok"`, and the wrapper turns an error into
+`lookup_failed`, so the test passed for as long as the guard was broken.
+
+**The practice:** a test of a refusal names the refusal it expects. Then make the same call once
+on the running building.
+
+## #222 — Two steps where the second overwrites, joined by a semicolon (2026-12-27)
+
+The copy of a day's work into the repository failed at its first file, because the folder did not
+exist yet. The next command on the same line brought the working copy "up to date" with the
+repository, and wrote the old files over the new ones. A second copy made an hour earlier for
+another purpose held them all; the byte sizes Python keeps in its compiled files proved it.
+
+**The practice:** a step that overwrites checks for itself that nothing unsaved is there, and
+refuses. Join a copy and a clean-up with `&&`, never with `;`, and read what the first one said.
+
+## #223 — A check nobody runs on the new path is no check (2026-12-27)
+
+The validators of a building's files were called by the old switching script only. The new steps
+for adding a building went past every one of them, and the guide promised that a wrong unit "is
+refused".
+
+**The practice:** when a new way in replaces an old one, list what the old one checked and make the
+new one run it. Try a promise of the guide by breaking it on purpose.
+
+## #224 — What the model was shown is not what was sent (2026-12-27)
+
+Every order for a personal alert failed live with all of its tests green. The tests had a fake
+model that filled the tool's fields; the real one answered `measurement` and `threshold`, because
+the server had written the tool out as `alerts: any[]`. The same server had been dropping the
+allowed values and the inner names of every other lookup since the loop was built, and their wrong
+calls had been put down to the model.
+
+**The practice:** before trusting a tool definition, ask the served model to quote it, with
+invented names it cannot guess. Keep fields flat, and say in the description what the form drops.
+
+## #225 — "Delete all" in a borrowed account (2026-12-27)
+
+A test conversation ended with "delete all my alerts" under an account that trial users had also
+been given, and it removed an alert that was not the test's. An earlier listing happened to hold
+the whole record, so it could be put back exactly.
+
+**The practice:** a test that deletes runs under an account nobody else has used, and lists what
+is there first.

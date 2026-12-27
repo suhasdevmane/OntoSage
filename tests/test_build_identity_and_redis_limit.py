@@ -82,9 +82,13 @@ def test_health_endpoint_reports_both_fields():
     assert "**build_identity()" in health
 
 
-def test_bldg1_redis_is_capped_at_4gb_with_the_policy_unchanged():
-    text = (REPO / "docker-compose.bldg1.yml").read_text(encoding="utf-8")
+def test_bldg1_redis_is_capped_at_4gb_and_evicts_what_expires_soonest():
+    from tests.building_files import compose_of
+
+    text = compose_of("bldg1").read_text(encoding="utf-8")
     redis_block = text[text.index("\n  redis:\n") : text.index("\n  graphdb-rag-service:")]
     assert "--maxmemory 4gb" in redis_block
     assert "--maxmemory 2gb" not in redis_block
-    assert re.search(r"--maxmemory-policy allkeys-lru\b", redis_block)
+    # allkeys-lru may evict a login session or a chat. Under volatile-ttl the answers (1 h) and
+    # the embeddings (24 h) go first, a session (7 days) last, and a chat never (CAVEAT-1769).
+    assert re.search(r"--maxmemory-policy volatile-ttl\b", redis_block)

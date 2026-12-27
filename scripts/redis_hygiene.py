@@ -9,12 +9,20 @@ silently. Nothing in the product was wrong; the harnesses were leaking into the 
 
     python scripts/redis_hygiene.py                 # report: memory, headroom, key families
     python scripts/redis_hygiene.py --purge         # delete harness-prefixed conversations only
+    python scripts/redis_hygiene.py --purge --only owui_regr- owui_probe-   # some of them
     python scripts/redis_hygiene.py --check         # exit 1 when used memory is over 60% of the cap
 
 What --purge will and will not touch. It deletes ``conversation:`` / ``messages:`` keys whose id
-begins with a known harness prefix (``conv_``, ``owui_rehearsal-``, ``owui_replay-``,
-``owui_diag-``). A real Open WebUI chat is ``owui_<hex>``; sessions, users, caches and the compiled
-query cache are never matched. ``--dry-run`` prints what would go.
+begins with a prefix in ``HARNESS_PREFIXES``, each of which a script or a test in this repository
+writes. A real Open WebUI chat is ``owui_<hex>``; sessions, users, caches and the compiled query
+cache are never matched. ``--dry-run`` prints what would go.
+
+``conv_`` alone is NOT a harness prefix (BUG-1827). ``POST /chat`` names every conversation
+``conv_<session id>:<user>``, so the bare prefix, which stood in this list until 25 December 2026,
+also matched a person's chat in the product's own console. Only the test words after it are listed.
+
+Run it when no benchmark is running, or name the families with ``--only``: a benchmark's own
+conversations carry ``owui_rehearsal-`` and its later turns need its earlier ones.
 """
 
 from __future__ import annotations
@@ -25,8 +33,24 @@ import sys
 from typing import Dict, List, Optional, Sequence
 
 #: An id starting with one of these was made by a harness, never by a person.
-HARNESS_PREFIXES: Sequence[str] = ("conv_", "owui_rehearsal-", "owui_replay-", "owui_diag-")
+HARNESS_PREFIXES: Sequence[str] = (
+    "owui_rehearsal-",  # scripts/ask_questions.py, scripts/keyed_bench/ask.py
+    "owui_replay-",  # scripts/corpus_replay.py
+    "owui_diag-",
+    "owui_regr-",  # scripts/regression_answerability.py, the gate: one per question per run
+    "owui_probe-",  # scripts/qa_probe.py
+    "owui_compound-eval-",  # scripts/run_compound_eval.py
+    "conv_regtest-",  # tests/fixtures/live_chat_client.py
+    "conv_baseline-",  # scripts/capture_golden_baseline.py
+    "conv_concur-",  # the live concurrency tests
+    "conv_div-",
+    "conv_perf-",
+)
 KEY_FAMILIES: Sequence[str] = ("conversation", "messages")
+
+#: Keys in one command. Windows refuses a command line over 32,767 characters, and 400 gate
+#: conversations is longer than that.
+BATCH = 150
 
 #: The plan's W01 acceptance: below 60% of maxmemory.
 LIMIT_FRACTION = 0.60
@@ -63,20 +87,21 @@ def _scan(container: str, pattern: str) -> List[str]:
     return [k for k in out.splitlines() if k]
 
 
-def harness_keys(container: str) -> List[str]:
+def harness_keys(container: str, prefixes: Sequence[str] = HARNESS_PREFIXES) -> List[str]:
+    """Every conversation key a harness wrote, for the prefixes given."""
     keys: List[str] = []
     for family in KEY_FAMILIES:
-        for prefix in HARNESS_PREFIXES:
+        for prefix in prefixes:
             keys.extend(_scan(container, f"{family}:{prefix}*"))
     return keys
 
 
 def purge(container: str, keys: Sequence[str]) -> int:
-    """Delete in batches; returns how many keys went."""
+    """Delete in batches, freeing the memory off the main thread; returns how many keys went."""
     deleted = 0
-    for i in range(0, len(keys), 400):
-        batch = list(keys[i : i + 400])
-        deleted += int(_cli(container, "DEL", *batch, timeout=120) or 0)
+    for i in range(0, len(keys), BATCH):
+        batch = list(keys[i : i + BATCH])
+        deleted += int(_cli(container, "UNLINK", *batch, timeout=120) or 0)
     return deleted
 
 
@@ -88,12 +113,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--container", default="redis-memory-store")
     ap.add_argument("--purge", action="store_true", help="delete harness-prefixed conversations")
+    ap.add_argument(
+        "--only",
+        nargs="+",
+        choices=HARNESS_PREFIXES,
+        default=list(HARNESS_PREFIXES),
+        metavar="PREFIX",
+        help="look at these harness prefixes only",
+    )
     ap.add_argument("--dry-run", action="store_true", help="with --purge: list, delete nothing")
     ap.add_argument("--check", action="store_true", help="exit 1 when over the 60%% limit")
     args = ap.parse_args(argv)
 
     before = memory(args.container)
-    keys = harness_keys(args.container)
+    keys = harness_keys(args.container, args.only)
     print(
         f"used {_mb(before['used'])} of {_mb(before['cap'])} "
         f"({before['fraction']:.1%}), policy {before['policy']}; "

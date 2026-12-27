@@ -24,11 +24,12 @@ import pytest
 import rdflib
 
 from orchestrator.services import design_occupancy as dO
+from tests.building_files import folder_of
 
 pytestmark = pytest.mark.unit
 
 ROOT = Path(__file__).resolve().parents[1]
-BLDG1 = ROOT / "bldg1"
+BLDG1 = folder_of("bldg1") or ROOT / "bldg1"  # parked, or active in input/
 CAPACITY_TTL = BLDG1 / "bldg1_occupancy_capacity.ttl"
 METADATA_TTL = BLDG1 / "bldg1_abacws_metadata.ttl"
 BRICK_TTL = BLDG1 / "Brick_v1.4.ttl"

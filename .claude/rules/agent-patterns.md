@@ -85,6 +85,11 @@ Reserved keys (do not overwrite):
   than the Redis working window. Read by `dialogue_agent.rewrite_to_standalone`; cleared by
   `_response_node` because it is rebuilt from `turn_memory` every turn. It carries no text
   derived from any past ANSWER, so nothing in it may be restated as a current value.
+- `answer_kind` — set by `_response_node` through `services/answer_kind.stamp`, after the last
+  pass that can rewrite the answer text (plan of 24 December 2026, W1). The kind of answer this
+  turn gave (`answered`, `answered_in_part`, `needs_a_choice`, `not_permitted`, `not_in_model`,
+  `no_rows_in_window`, `did_not_answer`) and whether a refusal is ESTABLISHED by a recorded
+  fact. Record-only: it changes no text. Absent on a cache hit, which skips the response node.
 - `error` — set by _safe_node on failure
 
 ## 4. Error Handling Inside Nodes

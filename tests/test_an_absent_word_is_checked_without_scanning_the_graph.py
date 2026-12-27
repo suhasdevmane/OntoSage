@@ -56,3 +56,32 @@ def test_a_fuseki_failure_does_not_replace_the_graphdb_error():
     fallback = src[src.index("trying Fuseki fallback"):]
     fallback = fallback[: fallback.index("Fallback pattern search for Fuseki too")]
     assert "except httpx.HTTPError as fuseki_err" in fallback and "raise e" in fallback
+
+
+def _named(labels, iris=()):
+    queries = []
+
+    async def _exec(q):
+        queries.append(q)
+        if "rdfs:label ?l" in q:
+            rows = [{"l": {"value": text}} for text in labels]
+        else:
+            rows = [{"s": {"value": NS + local}} for local in iris]
+        return {"results": {"bindings": rows}}
+
+    return ReferentResolver(_exec), queries
+
+
+def test_a_number_nobody_has_is_refused_from_names_read_once():
+    """Each refused room number read every label and every subject again: 8 s (BUG-2208).
+
+    Neither query names the number asked about, so the row cache answers the next one.
+    """
+    r, queries = _named(["Room 2.01", "Room 2.02 temperature"], ["Room2.01"])
+    assert asyncio.run(r._exists("2.97", NS)) is False
+    assert len(queries) == 2 and not any("2.97" in q for q in queries)
+
+
+def test_a_number_only_a_label_holds_is_found():
+    r, _ = _named(["Store 2.97, east side"], ["Room2.01"])
+    assert asyncio.run(r._exists("2.97", NS)) is True

@@ -17,7 +17,7 @@ columns:
     datatype: xsd:string
     required: true
   document_kind:
-    predicate: ontosage:note
+    predicate: ontosage:documentKind
     datatype: xsd:string
     required: true
   issued:

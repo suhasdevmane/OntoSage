@@ -1,0 +1,28 @@
+# Where the readings of {NAME} are kept.
+#
+# The name of each entry is what a sensor says in the model: ref:storedAt bldg:readings
+# Copy the entry for each further table or database. Passwords stay in the .env file.
+#
+# type:    mysql, postgresql or timescaledb (or cassandra, see docs/ADDING_A_DATA_SOURCE.md)
+# schema:  narrow = one row for each reading (sensor id, time, value)
+#          wide   = one column for each sensor, named by the sensor's id; leave out columns:
+# columns: what your table calls the three. A sensor's id is the one your own system uses
+#          (AHU-1/SAT, 3001, a UUID) and is what ref:hasTimeseriesId says in the model.
+# Times are read as UTC.
+#
+# Readings in exported files instead: python scripts/load_readings.py {ID} <the files>
+
+databases:
+  readings:
+    type: mysql
+    host: ${MYSQL_HOST:-host.docker.internal}
+    port: ${MYSQL_PORT:-3306}
+    database: ${MYSQL_DATABASE:-{DATABASE}}
+    user: ${MYSQL_USER:-ontosage}
+    password: ${MYSQL_PASSWORD}
+    table: sensor_readings
+    schema: narrow
+    columns:
+      uuid: uuid            # the column with the id that ref:hasTimeseriesId gives
+      timestamp: datetime
+      value: value

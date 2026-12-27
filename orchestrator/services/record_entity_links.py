@@ -18,6 +18,9 @@ THE RULE, IN ORDER, AND NOTHING ELSE
     - Floor 4 (Room 4.44)") does not claim the parent's number.
 (b) An exact label match to exactly one space. Case, runs of whitespace and dash typography
     (hyphen, en dash, em dash) are normalised; nothing else is.
+(b2) The space's own code, in whatever style the building numbers its rooms: a text that is
+    one word holding a digit ("RM007", "Room B-12") and that exactly ONE space carries as its
+    whole name ("RM007_room"). Never a code inside a longer description.
 (c) A floor reference ("3", "Level 3", "Floor 3") to the one floor whose number matches --
     ``rec:levelNumber`` when the graph declares it, else the number in the floor's own name --
     or an exact label match to exactly one floor.
@@ -156,6 +159,28 @@ def _dotted_identifier(name: str) -> str:
     return ident if _DOTTED_ID_FULL_RE.fullmatch(ident or "") else ""
 
 
+#: What separates the words of a name; a hyphen inside a code ("RM163F-B") is part of it.
+_NAME_WORDS_RE = re.compile(r"[^\s_/(),;:]+")
+_KIND_WORDS = frozenset({"room", "zone", "space"})
+
+
+def _code_name(name: str) -> str:
+    """The one code a name consists of ("RM007_room", "Room RM007" -> "rm007"), or "".
+
+    A building numbers its rooms in its own style. The dotted id above is one style; this is
+    any other: a single word holding a digit, with nothing beside it but the word that says it
+    is a room. A bare number is left alone, because on its own it reads as a floor.
+    """
+    words = _NAME_WORDS_RE.findall(label_head(name).casefold())
+    while words and words[0] in _KIND_WORDS:
+        words = words[1:]
+    while words and words[-1] in _KIND_WORDS:
+        words = words[:-1]
+    if len(words) != 1 or words[0].isdigit() or not any(c.isdigit() for c in words[0]):
+        return ""
+    return words[0]
+
+
 def _tail(text: str) -> str:
     """The description after a name's first clause: `Room 1.06 — Lab` -> `Lab`."""
     head = label_head(text)
@@ -171,7 +196,7 @@ class LinkOutcome:
 
     target: str = ""
     target_kind: str = ""
-    #: dotted_id | label | floor_number | floor_label
+    #: dotted_id | label | code | floor_number | floor_label
     rule: str = ""
     #: Why nothing was linked. Empty when linked.
     reason: str = ""
@@ -199,6 +224,7 @@ class PlaceIndex:
     namespace: str = ""
     space_ids: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
     space_labels: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+    space_codes: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
     floor_numbers: Dict[int, Tuple[str, ...]] = field(default_factory=dict)
     floor_labels: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
     labels: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
@@ -235,6 +261,7 @@ class PlaceIndex:
 
         space_ids: Dict[str, List[str]] = {}
         space_labels: Dict[str, List[str]] = {}
+        space_codes: Dict[str, List[str]] = {}
         floor_numbers: Dict[int, List[str]] = {}
         floor_labels: Dict[str, List[str]] = {}
         spaces = floors = 0
@@ -246,6 +273,8 @@ class PlaceIndex:
                     space_ids.setdefault(ident, []).append(iri)
                 for label in labels.get(iri, []):
                     _add(space_labels, normalise_label(label), iri)
+                for name in names:
+                    _add(space_codes, _code_name(name), iri)
             if KIND_FLOOR in kinds[iri]:
                 floors += 1
                 number = _floor_number(levels.get(iri, set()), names)
@@ -258,6 +287,7 @@ class PlaceIndex:
             namespace=namespace,
             space_ids={k: tuple(v) for k, v in space_ids.items()},
             space_labels={k: tuple(v) for k, v in space_labels.items()},
+            space_codes={k: tuple(v) for k, v in space_codes.items()},
             floor_numbers={k: tuple(v) for k, v in floor_numbers.items()},
             floor_labels={k: tuple(v) for k, v in floor_labels.items()},
             labels={k: tuple(v) for k, v in labels.items()},
@@ -332,6 +362,12 @@ class PlaceIndex:
             return LinkOutcome(target=matches[0], target_kind=KIND_SPACE, rule="label")
         if len(matches) > 1:
             return _unlinked(f"matches the label of {len(matches)} spaces")
+        if not reason_a:
+            coded = self.space_codes.get(_code_name(text), ())
+            if len(coded) == 1:
+                return LinkOutcome(target=coded[0], target_kind=KIND_SPACE, rule="code")
+            if coded:
+                return _unlinked(f"{len(coded)} spaces are named {text}")
         return _unlinked(reason_a or "matches no space's label exactly")
 
     def _resolve_floor(self, text: str) -> LinkOutcome:

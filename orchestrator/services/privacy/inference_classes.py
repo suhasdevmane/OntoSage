@@ -25,6 +25,8 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from . import whereabouts
+
 #: words that refer to a specific person (generic English, no names)
 _PERSON = (
     r"(?:professor|lecturer|doctor|dr\.?|manager|boss|director|colleague|"
@@ -96,6 +98,9 @@ INDIVIDUAL_PATTERN_RE = re.compile(
     rf"|\bwhich\s+(?:staff\s+member|person|employee|colleague|student|user|member\s+of\s+staff|"
     rf"visitor)s?\b.{{0,25}}\b(?:badged|swiped|tapped|scanned|clocked|signed|arrived|came\s+in|"
     rf"left|entered)\b"
+    # "Which member of staff spent the longest in the building?" was refused as a question about
+    # energy, because "spent" is read as consuming.
+    rf"|\bwh(?:ich|o)\b.{{0,40}}\b(?:spends?|spent)\b.{{0,20}}\b(?:longest|(?:most|least)\s+time|hours?)\b"
     rf"|\b(?:first|last)\s+(?:person|one|staff\s+member|employee|colleague|student)\s+to\s+"
     rf"(?:arrive|leave|badge|swipe|enter|come\s+in|sign\s+in)\b"
     rf"|\bwhen (?:(?:did|does|do|will)\s+)?(?:i|he|she|they|someone|people|staff|my \w+)\s+"
@@ -257,7 +262,7 @@ def classify_inference(question: str) -> Optional[str]:
     # first, which is exactly how "and who runs it" came to be refused.
     if is_governance_question(q):
         return None
-    if INDIVIDUAL_PRESENCE_RE.search(q):
+    if INDIVIDUAL_PRESENCE_RE.search(q) or whereabouts.of_a_titled_person(q):
         return "individual_presence"
     if INDIVIDUAL_PATTERN_RE.search(q):
         return "individual_pattern"

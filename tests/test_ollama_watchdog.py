@@ -78,3 +78,21 @@ def test_the_registration_script_is_a_logon_task_that_does_not_run_the_watchdog(
     # Registration only schedules; it must not start the watchdog itself.
     assert "Start-Process" not in register
     assert "-Unregister" in register
+
+
+def test_naming_a_conversation_is_capped_where_calls_are_served_one_at_a_time():
+    """8,192 tokens of hidden reasoning for a title held the model for 126 s (BUG-1816)."""
+    import inspect
+
+    from orchestrator.llm_manager import _SHORT_CALL_NUM_PREDICT, LLMManager, TaskType
+    from orchestrator.services.context_manager import ContextManager
+
+    manager = LLMManager.__new__(LLMManager)
+    manager.client, manager.client_fast = "full", "fast"
+    assert manager._pick_client(TaskType.TITLE)[0] == "full"  # a provider that queues: as before
+    manager.client_short = "short"
+    assert manager._pick_client(TaskType.TITLE)[0] == "short"
+    assert manager._pick_client(TaskType.INTENT) == ("fast", True)
+    assert manager._pick_client(None) == ("full", False)
+    assert _SHORT_CALL_NUM_PREDICT < 1024
+    assert "task_type=TaskType.TITLE" in inspect.getsource(ContextManager.generate_title)

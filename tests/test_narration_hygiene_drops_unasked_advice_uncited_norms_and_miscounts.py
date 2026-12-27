@@ -132,6 +132,16 @@ def test_sentences_that_are_not_advice_about_a_reading_are_left_alone(text):
     assert _clean("What is the position?", text, "metadata") == text
 
 
+def test_a_numbered_list_that_lost_an_item_is_numbered_again():
+    text = (
+        "Ten work orders are open.\n\n1. Nine are open and one is assigned.\n"
+        "2. Adjust the ventilation to improve air quality.\n"
+        "3. The average temperature is 23.9 °C."
+    )
+    out = _clean("How is the building doing?", text)
+    assert "Adjust" not in out and "\n2. The average temperature" in out
+
+
 def test_a_table_row_is_never_edited():
     text = "| Floor | CO₂ |\n|---|---|\n| Consider 3 | 850 ppm |\n"
     assert _clean("What is the CO2?", text, "analytics") == text

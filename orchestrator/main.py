@@ -54,7 +54,7 @@ from orchestrator.services.hybrid_retrieval import hybrid_retrieval
 from orchestrator.services.job_queue import JobQueue
 from orchestrator.services.job_queue import JobStatus as _JobStatus
 from orchestrator.services.multi_building_manager import get_building_manager
-from orchestrator.services import pipeline_gate
+from orchestrator.services import live_progress, pipeline_gate
 from orchestrator.services.ontology_detector import OntologySchemaDetector
 from orchestrator.services.ontology_introspector import ontology_introspector
 from orchestrator.services.ontology_validator import ontology_validator
@@ -877,12 +877,18 @@ async def lifespan(app: FastAPI):
 
         _rules_engine = _RulesEngine(building_id=settings.BUILDING_ID)
         _rule_count = _rules_engine.load()
-        if _rule_count > 0:
-            asyncio.create_task(_rules_engine.run_forever(interval_s=60))
-            logger.info(f"[rules_engine] polling loop started for {_rule_count} rule(s)")
-        else:
-            logger.info("[rules_engine] no rules configured — engine idle")
+        # Started without rules of the building's own too: people's alerts are checked in the same
+        # loop, and in a building with no rules file none of them ever was (BUG-705).
+        asyncio.create_task(_rules_engine.run_forever(interval_s=60))
+        logger.info(f"[rules_engine] polling loop started for {_rule_count} rule(s)")
         app.state.rules_engine = _rules_engine
+
+        from orchestrator.services.agent import watch as _watch
+
+        if _watch.enabled():
+            app.state.alert_watch_task = asyncio.create_task(
+                _watch.run_forever(settings.BUILDING_ID)
+            )
     except Exception as _re_err:
         logger.warning(f"[rules_engine] failed to start (non-fatal): {_re_err}")
 
@@ -910,8 +916,9 @@ async def lifespan(app: FastAPI):
             from orchestrator.services.anomaly.scanner import AnomalyScanner as _AScanner
 
             async def _anomaly_scan_loop() -> None:
-                await asyncio.sleep(180)  # let GraphDB/adapters warm up after boot
                 scanner = _AScanner(settings.BUILDING_ID, settings.BUILDING_NAMESPACE)
+                due = await scanner.due_in(settings.ANOMALY_SCAN_INTERVAL_SECS)
+                await asyncio.sleep(max(180.0, due))  # GraphDB/adapters warm up after boot
                 while True:
                     try:
                         await scanner.scan_once()
@@ -1364,6 +1371,19 @@ async def lifespan(app: FastAPI):
         app.state.doc_index_results = doc_index_results
     except Exception as e:
         logger.warning(f"Document KB indexing init failed (non-fatal): {e}")
+
+    # The tool loop's map of the building takes seconds to read; the first person to need it
+    # should not wait for it. Read behind startup, and only when the loop is on.
+    try:
+        from orchestrator.services.agent import first_attempt as _first_attempt
+        from orchestrator.services.agent import second_attempt as _second_attempt
+
+        if _first_attempt.enabled() or _second_attempt.enabled():
+            from orchestrator.services.agent import toolbox as _agent_toolbox
+
+            app.state.agent_warm = asyncio.create_task(_agent_toolbox.warm())
+    except Exception as e:
+        logger.warning(f"[agent] warm start skipped (non-fatal): {e}")
 
     # P1: Initialize plugin registry — discovers plugins from plugins/ dir, env var, and entry_points
     try:
@@ -2861,6 +2881,7 @@ async def chat(
             None,
         )
         assistant_message = assistant_entry.content if assistant_entry else "No response generated"
+        assistant_message = await _with_their_alerts(assistant_message, updated_state)
         assistant_metadata = assistant_entry.metadata if assistant_entry else None
         logger.info(f"✅ Assistant Response: {assistant_message[:200]}...")
 
@@ -2907,6 +2928,9 @@ async def chat(
                 # It is NOT a fifth answer-quality classifier; do not read it as one.
                 "turn_outcome": updated_state.intermediate_results.get("turn_outcome"),
                 "retrieval_outcome": _retrieval_outcome_from_state(updated_state),
+                # Plan of 24 December 2026, W1: what KIND of answer this was and whether a
+                # refusal is established (services/answer_kind.py). None on a cache hit.
+                "answer_kind": updated_state.intermediate_results.get("answer_kind"),
                 "clarification": updated_state.intermediate_results.get(
                     "needs_clarification_payload"
                 ),
@@ -2937,6 +2961,7 @@ async def chat_stream(
     # Node → user-friendly label map shared between SSE generator and WS handler
     _NODE_LABELS: dict = {
         "dialogue": "🧠 Analyzing your question...",
+        "agent_first": "🔎 Looking it up...",
         "sparql": "📡 Querying building ontology...",
         "sql": "📊 Fetching sensor data...",
         "analytics": "🔬 Running analytics...",
@@ -3057,6 +3082,7 @@ async def chat_stream(
                         "dialogue_response", "No response generated"
                     )
                 )
+                full_response = await _with_their_alerts(full_response, updated_state)
                 assistant_metadata = assistant_entry.metadata if assistant_entry else None
 
                 # Save assistant message
@@ -3128,6 +3154,7 @@ if not _OAI_AUTH_KEYS:
 
 _OAI_NODE_LABELS: dict = {
     "dialogue": "🧠 Analyzing your question",
+    "agent_first": "🔎 Looking it up",
     "sparql": "📡 Querying building ontology",
     "sql": "📊 Fetching sensor data",
     "analytics": "🔬 Running analytics",
@@ -3768,7 +3795,9 @@ async def websocket_stream(websocket: WebSocket):
             # here because the defect was found and pinned on that endpoint alone. `/chat`
             # (line ~2548) does NOT share it — it calls `execute()`, which appends an assistant
             # message on failure — so it is deliberately left as it is.
-            assistant_message = _assistant_answer(final_state)
+            assistant_message = await _with_their_alerts(
+                _assistant_answer(final_state), final_state
+            )
 
             await redis_manager.save_message(conversation_id, "assistant", assistant_message)
             if postgres_manager and postgres_manager.pool:
@@ -3789,6 +3818,7 @@ async def websocket_stream(websocket: WebSocket):
                     # D4: the same two fields /chat now carries, on the websocket too.
                     "turn_outcome": final_state.intermediate_results.get("turn_outcome"),
                     "retrieval_outcome": _retrieval_outcome_from_state(final_state),
+                    "answer_kind": final_state.intermediate_results.get("answer_kind"),
                     "clarification": final_state.intermediate_results.get(
                         "needs_clarification_payload"
                     ),
@@ -4101,6 +4131,26 @@ def _assistant_answer(state: Any, error: Optional[str] = None) -> str:
     return _NO_ANSWER
 
 
+async def _with_their_alerts(answer: str, state: Any) -> str:
+    """The answer, and under it what has happened to this person's own alerts since the last one.
+
+    Added here and not in the graph: an answer is kept in a cache that others read.
+    """
+    try:
+        from orchestrator.services.agent import watch
+
+        bus = getattr(state, "intermediate_results", None) or {}
+        news = await watch.told(
+            str(bus.get("user_id") or ""),
+            str(bus.get("user_role") or "guest"),
+            str(settings.BUILDING_ID or ""),
+        )
+    except Exception as e:  # the answer is sent whatever happens to the notice
+        logger.warning(f"[alerts] not told: {describe_exception(e)}")
+        return answer
+    return watch.under(answer, news) if news else answer
+
+
 def _resolved_intent(state: Any) -> Optional[str]:
     """The lane a finished turn was routed to — the value /chat returns as `intent`.
 
@@ -4151,6 +4201,7 @@ def _retrieval_outcome_from_state(state: Any) -> Optional[Dict[str, Any]]:
     except Exception:
         return None
     return _ro_from_state(getattr(state, "intermediate_results", None) or {})
+
 
 def _history_cap() -> int:
     """The most stored messages one conversation is rehydrated with (CONVERSATION_MAX_MESSAGES)."""
@@ -4268,7 +4319,9 @@ def owui_conversation_id(
         first_content = json.dumps(first_content, sort_keys=True, default=str)
     digest = hashlib.sha256(first_content.encode("utf-8")).hexdigest()[:16]
     who = (headers.get(forwarded_user_header) or "").strip().lower()
-    scope = f"{username}~{hashlib.sha256(who.encode('utf-8')).hexdigest()[:12]}" if who else username
+    scope = (
+        f"{username}~{hashlib.sha256(who.encode('utf-8')).hexdigest()[:12]}" if who else username
+    )
     return f"owui_{digest}:{scope}"
 
 
@@ -4357,6 +4410,9 @@ async def openai_chat_completions(
         for m in messages[:-1]:  # exclude the current (last) user turn
             role = m.get("role", "user")
             content = m.get("content") or ""
+            if role == "assistant":
+                # The chat window sends back what it was streamed, progress panel first (BUG-2059).
+                content = live_progress.without_the_panel(str(content))
             if role in ("user", "assistant") and content.strip():
                 prior_messages.append(Message(role=role, content=content, timestamp=datetime.now()))
         prior_messages = prior_messages[-max_history:]
@@ -4498,13 +4554,19 @@ async def openai_chat_completions(
                 # (intent analysis) can take several seconds, so show activity
                 # within ~1s instead of a blank panel until it completes.
                 if show_status:
-                    yield sse_chunk(content="<details>\n<summary>Pipeline steps</summary>\n\n")
+                    yield sse_chunk(content=live_progress.PANEL_OPEN)
                     yield sse_chunk(content="- Analyzing your question…\n")
                     details_open = True
                     seen_status.add("Analyzing intent")  # dialogue node won't re-add
-                async for step in pipeline_gate.stream(
-                    orchestrator.stream_execute(state), "/v1 stream"
+                async for kind, step in live_progress.along(
+                    pipeline_gate.stream(orchestrator.stream_execute(state), "/v1 stream"),
+                    live=show_status and bool(settings.SHOW_LOOKUPS_LIVE),
                 ):
+                    if kind == live_progress.SAID:
+                        if step not in seen_status:
+                            seen_status.add(step)
+                            yield sse_chunk(content=f"- {step}\n")
+                        continue
                     last_step = step
                     if not show_status:
                         continue
@@ -4528,15 +4590,13 @@ async def openai_chat_completions(
                     if status and status not in seen_status:
                         seen_status.add(status)
                         if not details_open:
-                            yield sse_chunk(
-                                content="<details>\n<summary>Pipeline steps</summary>\n\n"
-                            )
+                            yield sse_chunk(content=live_progress.PANEL_OPEN)
                             details_open = True
                         yield sse_chunk(content=f"- {status}\n")
 
                 # Close the live progress panel before the answer streams
                 if details_open:
-                    yield sse_chunk(content="\n</details>\n\n")
+                    yield sse_chunk(content=live_progress.PANEL_CLOSE)
 
                 # Extract final state from last streamed step (avoid re-executing)
                 final_state = state
@@ -4556,7 +4616,9 @@ async def openai_chat_completions(
                 if step_error:
                     logger.error(f"[/v1/chat/completions] streamed turn failed: {step_error}")
 
-                assistant_message = _assistant_answer(final_state, error=step_error)
+                assistant_message = await _with_their_alerts(
+                    _assistant_answer(final_state, error=step_error), final_state
+                )
 
                 # Persist state to Redis so the next turn can carry forward
                 # intermediate_results (e.g. forecast_result for viz requests)
@@ -4636,6 +4698,8 @@ async def openai_chat_completions(
                             "turn_outcome"
                         ),
                         "ontosage_retrieval_outcome": _retrieval_outcome_from_state(final_state),
+                        # Plan of 24 December 2026, W1 (services/answer_kind.py).
+                        "ontosage_answer_kind": final_state.intermediate_results.get("answer_kind"),
                     },
                 )
                 yield "data: [DONE]\n\n"
@@ -4674,6 +4738,7 @@ async def openai_chat_completions(
                             # The answer above is an apology, not an answer. Say so in a
                             # field, so a grader can drop the row rather than score it.
                             "ontosage_stream_error": detail,
+                            "ontosage_answer_kind": None,
                         },
                     )
                     yield "data: [DONE]\n\n"
@@ -4729,12 +4794,15 @@ async def openai_chat_completions(
                 "ontosage_sources": [],
                 "ontosage_turn_outcome": None,
                 "ontosage_retrieval_outcome": None,
+                "ontosage_answer_kind": None,
                 "ontosage_evidence_record": None,
             }
 
         # The same extraction the streamed branch uses, so the two cannot drift: the answer
         # is the last ASSISTANT message, never simply the last message (CAVEAT-656).
-        assistant_message = _assistant_answer(updated_state)
+        assistant_message = await _with_their_alerts(
+            _assistant_answer(updated_state), updated_state
+        )
 
         # Persist state to Redis (non-streaming path)
         try:
@@ -4800,6 +4868,11 @@ async def openai_chat_completions(
             "ontosage_sources": updated_state.intermediate_results.get("sources", []),
             "ontosage_turn_outcome": updated_state.intermediate_results.get("turn_outcome"),
             "ontosage_retrieval_outcome": _retrieval_outcome_from_state(updated_state),
+            # Plan of 24 December 2026, W1: the kind of answer and whether a refusal is
+            # ESTABLISHED (services/answer_kind.py). turn_outcome says the machinery ran;
+            # this says whether the reader got an answer. None on a cache hit: the turn was
+            # replayed, not classified again.
+            "ontosage_answer_kind": updated_state.intermediate_results.get("answer_kind"),
         }
 
     except Exception as e:
@@ -6070,6 +6143,13 @@ async def _after_graph_change(ttl_text: str = "") -> Dict[str, Any]:
     except Exception as e:
         logger.warning(f"[graph-change] capability resolver cache not reset: {e}")
     try:
+        from orchestrator.services.agent import toolbox as _agent_toolbox
+
+        _agent_toolbox.forget_graph()
+        cleared["agent_catalogue"] = True
+    except Exception as e:
+        logger.warning(f"[graph-change] agent catalogue not reset: {e}")
+    try:
         n = 0
         for pattern in _GRAPH_DERIVED_CACHE_PATTERNS:
             async for key in redis_manager.client.scan_iter(match=pattern, count=500):
@@ -6131,7 +6211,11 @@ class DatabaseCreate(BaseModel):
     database: str = Field(default="")
     table: Optional[str] = Field(
         default=None,
-        description="Narrow-table name (required for mysql_narrow; ignored for wide mysql)",
+        description="Narrow-table name (required for mysql_narrow); the wide table for mysql",
+    )
+    columns: Optional[str] = Field(
+        default=None,
+        description="A narrow table's own column names: sensor id, time, value (comma-separated)",
     )
 
 
@@ -6611,6 +6695,7 @@ async def create_database(
             body.password,
             body.database,
             table=body.table,
+            columns=body.columns,
         )
     except ValueError as e:
         return APIResponse(success=False, error=str(e), data={})
@@ -6821,7 +6906,14 @@ async def database_table_stats(
     if c is None:
         return APIResponse(success=False, error=f"unknown connection '{db_key}'", data={})
     result = await admin_config.table_stats(
-        c["type"], c["host"], c["port"], c["user"], c["password"], c["database"], table
+        c["type"],
+        c["host"],
+        c["port"],
+        c["user"],
+        c["password"],
+        c["database"],
+        table,
+        columns=c.get("columns"),
     )
     return APIResponse(success=bool(result.get("ok")), error=result.get("error"), data=result)
 
@@ -6859,7 +6951,7 @@ async def _resolve_datasource_uuids(db_key: str, table: Optional[str] = None) ->
     tbl = table or c.get("table") or c.get("ts_table") or db_key
     # 1) narrow shape on the configured/guessed table (high limit so large datasources
     #    aren't undercounted by the default 500 cap — answerability needs the full set)
-    result = await admin_config.distinct_uuids(*creds, tbl, limit=5000)
+    result = await admin_config.distinct_uuids(*creds, tbl, limit=5000, columns=c.get("columns"))
     if result.get("ok") and result.get("uuids"):
         return result
     # 2) introspect and pick the table with the most UUIDs — narrow (uuid column) OR
@@ -7249,6 +7341,14 @@ _COMMON_SENSOR_CLASSES = [
     "Contact_Sensor",
     "Setpoint",
 ]
+
+
+@app.get("/api/v1/admin/onboarding/read-back", response_model=APIResponse)
+async def onboarding_read_back(user: UserContext = Depends(require_permission("system:admin"))):
+    """What the lookups found in the active building's model, and what to put right in it."""
+    from orchestrator.services import onboarding_status as _obs
+
+    return APIResponse(success=True, data=await _obs.read_back_report())
 
 
 @app.get("/api/v1/admin/onboarding/status", response_model=APIResponse)

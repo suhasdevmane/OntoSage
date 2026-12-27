@@ -32,6 +32,7 @@ from typing import Optional
 
 from orchestrator.services.adapters.postgresql_adapter import PostgreSQLAdapter
 from orchestrator.services.database_adapter import AdapterType
+from orchestrator.services.store_names import Columns
 
 
 class TimescaleDBAdapter(PostgreSQLAdapter):
@@ -50,9 +51,18 @@ class TimescaleDBAdapter(PostgreSQLAdapter):
         user: Optional[str] = None,
         password: Optional[str] = None,
         database: Optional[str] = None,
+        table: Optional[str] = None,
+        columns: Optional[Columns] = None,
     ) -> None:
         super().__init__(
-            dsn=dsn, host=host, port=port, user=user, password=password, database=database
+            dsn=dsn,
+            host=host,
+            port=port,
+            user=user,
+            password=password,
+            database=database,
+            table=table,
+            columns=columns,
         )
 
     def get_dialect_hints(self) -> str:

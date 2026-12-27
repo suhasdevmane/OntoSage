@@ -6,13 +6,15 @@ Encapsulates all MySQL-specific connection, schema introspection, and
 query execution logic previously scattered in sql_agent.py.
 """
 
+import asyncio
 import sys
 
 sys.path.append("/app")
 
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import aiomysql
 
@@ -23,6 +25,7 @@ from orchestrator.services.database_adapter import (
     QueryResult,
     SchemaInfo,
 )
+from orchestrator.services.store_names import SENSOR_ID
 from shared.config import settings
 from shared.utils import get_logger
 
@@ -33,7 +36,7 @@ import re as _re
 # Identifier / value guards for the wide timeseries builder. Deliberately the SAME uuid shape
 # the narrow adapter accepts, so one store's sensor cannot be readable through one adapter and
 # rejected by the other.
-_UUID_RE = _re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{7,63}$")
+_UUID_RE = SENSOR_ID
 _IDENT_RE = _re.compile(r"^[A-Za-z0-9_]+$")
 _DT_RE = _re.compile(r"^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$")
 
@@ -45,6 +48,24 @@ _FORBIDDEN_KEYWORD_RE = _re.compile(
 )
 
 
+@dataclass
+class _Shared:
+    """One connection pool, and the adapters that use it."""
+
+    loop: Any
+    pool: Optional[aiomysql.Pool] = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: Set[int] = field(default_factory=set)
+
+
+#: (host, port, user, password, schema) -> its pool. A building registers one store per kind of
+#: reading, about twenty of them, and most are tables of one schema on one server. Each had its
+#: own pool of up to ten, so one process could ask for more connections than the server allows
+#: (MySQL's default is 151), and a second or third process did: stores failed to open with "too
+#: many connections" and their sensors read as having no data (CAVEAT-1770).
+_POOLS: Dict[Tuple[Any, ...], _Shared] = {}
+
+
 class MySQLAdapter(DatabaseAdapter):
     """
     MySQL / MariaDB adapter.
@@ -54,9 +75,8 @@ class MySQLAdapter(DatabaseAdapter):
 
     adapter_type = AdapterType.MYSQL
 
-    # Pool sizing constants
+    # Pool sizing, per server and schema and not per store
     _POOL_MIN = 2
-    _POOL_MAX = 10
 
     def __init__(
         self,
@@ -65,7 +85,12 @@ class MySQLAdapter(DatabaseAdapter):
         user: Optional[str] = None,
         password: Optional[str] = None,
         database: Optional[str] = None,
+        wide_table: Optional[str] = None,
     ):
+        if wide_table:
+            if not _IDENT_RE.match(wide_table):
+                raise ValueError(f"unsafe table name: {wide_table!r}")
+            self.wide_table = wide_table
         self._config = {
             "host": host or settings.MYSQL_HOST,
             "port": port or settings.MYSQL_PORT,
@@ -84,24 +109,43 @@ class MySQLAdapter(DatabaseAdapter):
     # ------------------------------------------------------------------
 
     async def _ensure_pool(self) -> aiomysql.Pool:
-        """Return the shared pool, creating it on first call."""
-        if self._pool is None or self._pool.closed:
-            self._pool = await aiomysql.create_pool(
-                **self._config,
-                minsize=self._POOL_MIN,
-                maxsize=self._POOL_MAX,
-                autocommit=True,
-                # OntoSage stores time-series as naive UTC (the ingestion pipeline /
-                # dummy-data generator both write UTC). Pin every session to UTC so
-                # NOW() / CURDATE() / DATE_SUB(NOW(), INTERVAL N HOUR) in generated
-                # window filters compare against the SAME clock the data is stamped in.
-                # Without this, a server in a +N offset (e.g. BST) makes "last 1 hour"
-                # start AFTER the newest UTC row and silently return no readings.
-                # Building-agnostic: keyed on the UTC storage convention, not any building.
-                init_command="SET time_zone='+00:00'",
-            )
-            logger.info(f"MySQLAdapter: pool created (min={self._POOL_MIN}, max={self._POOL_MAX})")
+        """The pool of this server and schema, created on the first call of any adapter."""
+        if self._pool is not None and not self._pool.closed:
+            return self._pool
+        key = tuple(self._config[k] for k in ("host", "port", "user", "password", "db"))
+        loop = asyncio.get_running_loop()
+        shared = _POOLS.get(key)
+        if shared is None or shared.loop is not loop:
+            # A pool belongs to the event loop that opened it.
+            shared = _POOLS[key] = _Shared(loop=loop)
+        async with shared.lock:
+            if shared.pool is None or shared.pool.closed:
+                shared.pool = await self._open_pool()
+            shared.users.add(id(self))
+            self._pool = shared.pool
         return self._pool
+
+    async def _open_pool(self) -> aiomysql.Pool:
+        largest = max(self._POOL_MIN, int(settings.MYSQL_POOL_MAX))
+        pool = await aiomysql.create_pool(
+            **self._config,
+            minsize=self._POOL_MIN,
+            maxsize=largest,
+            autocommit=True,
+            # OntoSage stores time-series as naive UTC (the ingestion pipeline /
+            # dummy-data generator both write UTC). Pin every session to UTC so
+            # NOW() / CURDATE() / DATE_SUB(NOW(), INTERVAL N HOUR) in generated
+            # window filters compare against the SAME clock the data is stamped in.
+            # Without this, a server in a +N offset (e.g. BST) makes "last 1 hour"
+            # start AFTER the newest UTC row and silently return no readings.
+            # Building-agnostic: keyed on the UTC storage convention, not any building.
+            init_command="SET time_zone='+00:00'",
+        )
+        logger.info(
+            f"MySQLAdapter: pool opened for schema {self._config['db']} "
+            f"(min={self._POOL_MIN}, max={largest}), shared by its stores"
+        )
+        return pool
 
     # ------------------------------------------------------------------
     # DatabaseAdapter interface
@@ -130,10 +174,19 @@ class MySQLAdapter(DatabaseAdapter):
             raise
 
     async def close(self) -> None:
-        """Close the connection pool gracefully."""
-        if self._pool and not self._pool.closed:
-            self._pool.close()
-            await self._pool.wait_closed()
+        """Stop using the pool; the last adapter to stop closes it."""
+        pool, self._pool = self._pool, None
+        if pool is None:
+            return
+        for key, shared in list(_POOLS.items()):
+            if shared.pool is pool:
+                shared.users.discard(id(self))
+                if shared.users:
+                    return
+                _POOLS.pop(key, None)
+        if not pool.closed:
+            pool.close()
+            await pool.wait_closed()
             logger.info("MySQLAdapter: pool closed")
 
     _CACHE_TTL = 300  # seconds; re-discover schema after 5 minutes
@@ -647,7 +700,7 @@ class MySQLAdapter(DatabaseAdapter):
                             skipped_cols.add(uuid)
                             continue
                         await cursor.execute(
-                            f"INSERT INTO sensor_data (`Datetime`, `{uuid}`) "
+                            f"INSERT INTO `{self._wide_table()}` (`Datetime`, `{uuid}`) "
                             f"VALUES (%s, %s) "
                             f"ON DUPLICATE KEY UPDATE `{uuid}` = VALUES(`{uuid}`)",
                             (ts, value),
@@ -659,7 +712,7 @@ class MySQLAdapter(DatabaseAdapter):
 
         for col in skipped_cols:
             logger.warning(
-                f"MySQLAdapter.write_records: no column `{col}` in sensor_data — "
+                f"MySQLAdapter.write_records: no column `{col}` in {self._wide_table()} — "
                 f"records skipped (apply the feed's ALTER TABLE migration)"
             )
         if written:

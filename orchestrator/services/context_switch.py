@@ -48,6 +48,7 @@ from orchestrator.services.referent_resolver import (
     KIND_SPACE,
     detect_referent,
     detect_typed_referent,
+    floor_in_short,
 )
 
 #: Bus keys whose value is ABOUT A PLACE, and which therefore stop being true when the
@@ -248,6 +249,11 @@ def rewrite_invents_a_place(latest: str, rewritten: str, user_texts: Sequence[st
     token = added.split(":", 1)[-1].replace("|", " ").strip()
     if token and token in " ".join(t or "" for t in user_texts).lower():
         return False
+    # "The wifi keeps dropping on four" names floor 4 as people say it. "Can you report it for
+    # me?", rightly put in full as "... on Floor 4", was refused for it (BUG-2154).
+    floor = re.fullmatch(r"(?:(?:floor|level)\s*)?(\d{1,2})", token)
+    if floor and any(floor_in_short(t or "") == int(floor.group(1)) for t in user_texts):
+        return False
     return True
 
 
@@ -301,6 +307,7 @@ _ORDINAL_REF_RE = re.compile(
 _ANAPHORA_RE = re.compile(
     r"\b(?:there|in\s+there|that\s+(?:one|room|space|place)|this\s+one|it)\b", re.IGNORECASE
 )
+_ALL_OF_THEM_RE = re.compile(r"\b(?:them|those|these|they|all\s+(?:three|four|five))\b", re.I)
 _REPLY_PLACE_RE = re.compile(r"\b(?:room|rm\.?)\s*(\d{1,2}\.\d{2}[A-Za-z]?)\b", re.IGNORECASE)
 _REPORT_REF_RE = re.compile(
     r"\b(?:that|this|the|my|the\s+last|that\s+last)\s+(?:report|ticket|request|issue)\b",
@@ -512,6 +519,8 @@ def ambiguous_reference(latest: str, previous_reply: str) -> List[str]:
     kitchens?"). [] otherwise."""
     if place_of(latest or "") or not _ANAPHORA_RE.search(latest or ""):
         return []
+    if _ALL_OF_THEM_RE.search(latest or ""):
+        return []  # "How much would it cost to fix them?" is about every one of them
     places = places_in_reply(previous_reply)
     return places if len(places) >= 2 else []
 

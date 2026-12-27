@@ -1,0 +1,236 @@
+# -*- coding: utf-8 -*-
+"""The closures a building has recorded, said beside every question they change the answer of.
+
+"Is the building open today?" was answered on 25 December with the hours of a normal Friday, a
+study room was offered for that afternoon, and "are any closures planned?" got "none today". The
+building's own register held a closure from the evening before to 4 January (BUG-1958). The
+schema says what the record is for: opening hours say what is normal, a closure says what
+overrides it. No model looks for an override it has not been told of, so it is told.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta
+from typing import Any, Dict, List, Optional, Sequence
+
+from shared.utils import get_logger
+
+from . import question_notes
+
+logger = get_logger(__name__)
+
+#: OntoSage's own class for the record; a building that keeps none has no line and no change.
+REGISTER = "ClosurePeriod"
+#: How far ahead a closure is worth saying to someone who did not ask for closures.
+_AHEAD = timedelta(days=30)
+_SHOW = 6
+
+
+def _place(book: Any, said: str) -> Dict[str, Any]:
+    """What a closure applies to, in words, and whether that is the whole building."""
+    for place in book.places.values():
+        if said and said in (place.local, place.iri):
+            if place.kind == "building":
+                return {"what": "the whole building", "whole": True, "floor": None}
+            return {"what": place.said, "whole": False, "floor": place.floor}
+    return {"what": said or "the building", "whole": not said, "floor": None}
+
+
+async def between(tools: Any, start: str, end: str) -> List[Dict[str, Any]]:
+    """The closures that touch a period, first to begin first. Times are the building's own.
+
+    ``start`` and ``end`` are local, "YYYY-MM-DD HH:MM". Never raises: a closure that cannot be
+    read must not cost a person the rest of an answer.
+    """
+    try:
+        records, _classes = await tools._book()
+        rows = records.rows.get(REGISTER) or []
+        ends = records.ends_of(rows) if rows else None
+        if not ends:
+            return []
+        places = await tools._map()
+    except Exception as exc:
+        logger.warning(f"[agent.closures] not read: {type(exc).__name__}: {exc}")
+        return []
+    found = []
+    for row in rows:
+        begun, over = records.period_of(row, ends)
+        if not begun or not over or begun[:16] > end.replace(" ", "T")[:16]:
+            continue
+        if over[:16] <= start.replace(" ", "T")[:16]:
+            continue
+        where = _place(places, str(row.fields.get("appliesTo") or "").split("; ")[0])
+        found.append(
+            {
+                "closed": where["what"],
+                "from": begun[:16].replace("T", " "),
+                "to": over[:16].replace("T", " "),
+                "why": str(row.fields.get("closureReason") or row.label or ""),
+                "_whole": where["whole"],
+                "_floor": where["floor"],
+            }
+        )
+    return sorted(found, key=lambda c: (not c["_whole"], c["from"]))
+
+
+def shown(closures: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The closures as a tool result gives them."""
+    return [{k: v for k, v in c.items() if v and not k.startswith("_")} for c in closures[:_SHOW]]
+
+
+#: A question whose answer a closure changes: whether it is open, being there, a place to have
+#: for a time, or why nobody is about. Every other question is answered as it was asked: told of
+#: the closure in all cases, the model put it before the microwave, the printer and the helpdesk
+#: number, whatever it was told about where to put it (BUG-1970).
+_CHANGES_THE_ANSWER_RE = re.compile(
+    # An open job, permit or risk is not a door.
+    r"\b(?:re-?opens?|opens?(?!\s+(?:[\w-]+\s+){0,3}(?:jobs?|orders?|tickets?|incidents?|faults?|"
+    r"issues?|permits?|risks?|alarms?|actions?|reports?|defects?|complaints?))|opened|opening|"
+    r"clos(?:e(?!\s+(?:by|to)\b)|es|ed|ing|ures?)|shut|visit(?:s|ing)?|"
+    # Hours of being open, and not the hours that a room was over a limit.
+    r"(?:office|working|core|usual|normal|holiday|reception|desk|library|building|your|out[\s-]of|"
+    r"after)[\s-]+hours|hours\s+(?:today|tomorrow|on\s+\w+day|over\s+\w+|this\s+week\w*)|"
+    # Being let in, and not the card, the register or the log of who was.
+    r"(?:have|get|gain|got|gets|is\s+there|allowed)\s+(?:\w+\s+)?access(?!\s+(?:cards?|codes?|"
+    r"rights|permissions?|logs?|registers?|records?|control))|access\s+(?:hours|times|(?:to\s+)?the\s+building)|"
+    r"look(?:ing)?\s+(?:a?round|inside)|"
+    r"stay(?:ing)?|overnight|leave\s+(?:by|before|the\s+building|here)|(?:be|get|kicked|chucked)\s+out|"
+    r"out\s+(?:of\s+here|by)|lock(?:s|ed)?\s+up|com(?:e|ing)\s+(?:in|to(?!\s+an?\s+end)|over|by)|get\s+in|arriv\w+|sign\s+in|book(?:ed|ing|able)?|reserve|free|"
+    r"available|availability|vacant|empty|anyone|anybody|nobody|quiet(?:er|est)?|deserted|"
+    r"should\s+(?:i|we)\s+know|going\s+on(?!\s+with\b)|(?:what|what's|what\u2019s|what\s+is|anything|"
+    r"something|events?)\s+happening(?!\s+(?:with|to)\b)|to\s+(?:work|study|meet|sit)|"
+    # "Where can I sit and work today?" was given five laboratories of a building that is shut.
+    r"where\s+(?:can|could|may|should|do|shall)\s+(?:i|we)\s+(?:go\s+(?:and|to)\s+)?"
+    r"(?:sit|work|study|meet|eat|wait|rest|relax|park|have\s+(?:lunch|a\s+\w+))|"
+    r"use\s+(?:a|the|this|that)\s+(?:\w+\s+){0,2}(?:room|space|lab\w*|studio|theatre)|"
+    r"(?:need|want|find)\s+(?:a|an|some)\s+(?:\w+\s+){0,3}(?:room|space|place|somewhere))\b",
+    re.IGNORECASE,
+)
+#: A door propped open and an open-plan office are not opening hours.
+_NOT_THE_HOURS_RE = re.compile(
+    r"\b(?:prop\w*|wedg\w*|hold\w*|held|leav\w*|left|keep\w*|kept|jam\w*|have|with)\s+"
+    r"(?:[\w-]+\s+){0,3}?(?:doors?|windows?|blinds?|vents?|dampers?|taps?)\s+open(?:ed)?\b"
+    r"|\b(?:open|close|shut)(?:ed|ing|s)?\s+(?:up\s+)?(?:the|a|an|this|that|some|all|my|our)\s+"
+    r"(?:\w+\s+)?(?:windows?|blinds?|vents?|dampers?|valves?|taps?|curtains?)\b"
+    r"|\bopen[\s-]+(?:plan|spaces?|places?|areas?|offices?|air|data|source|windows?|doors?)\b"
+    # "What faults are open on floor 3?" was told that floor 3 is not open for use.
+    r"|\b(?:jobs?|orders?|tickets?|incidents?|faults?|issues?|problems?|permits?|risks?|alarms?|"
+    r"actions?|reports?|defects?|complaints?|cases?|requests?)\s+(?:(?:that|which)\s+)?"
+    r"(?:(?:is|are|have|has|been|still|now|currently|remain|remains|left)\s+){1,3}"
+    r"(?:open|opened|closed|shut)\b",
+    re.IGNORECASE,
+)
+#: "Which rooms were empty yesterday?" asks how things were.
+_GONE_BY_RE = re.compile(
+    r"\b(?:yesterday|was|were|did|last\s+(?:night|week|month|term|year))\b", re.IGNORECASE
+)
+_FOR_THEMSELVES_RE = re.compile(r"\b(?:i|i'm|i\u2019m|we|my|me|us|our)\b", re.IGNORECASE)
+#: Somebody who means to go to a place, and not to know something about it.
+_GOES_THERE_RE = re.compile(
+    r"\bwhere\b|\b(?:can|could|may|should)\s+(?:i|we|my\s+\w+)\b(?!\s+(?:fit|seat|expect|call|contact))|"
+    r"\b(?:is|are)\s+there\s+(?:an?y?|some\w*)\b|\b(?:nearest|closest|somewhere|anywhere)\b|"
+    r"\b(?:i|we)(?:'m|'re|\u2019m|\u2019re|\s+am|\s+are)?\s+(?:need|want|look(?:ing)?\s+for|coming|going|meeting)\b|"
+    r"\bwhat\s+do\s+i\s+do\b",
+    re.IGNORECASE,
+)
+#: Nothing was found to go to.
+_HAS_NONE_RE = re.compile(
+    r"\b(?:do(?:es)?\s+not|no|not|none|isn['\u2019]t|don['\u2019]t)\b[^.]{0,60}\b(?:mention|record(?:ed|s)?|list(?:ed)?|"
+    r"stock|entry|found|available)\b",
+    re.IGNORECASE,
+)
+#: What a person goes to: the lookups that name a place in answer to "where can I ...?".
+_NAMES_A_PLACE = frozenset(
+    {"find_facility_or_topic", "find_places", "find_rooms", "search_everything", "query_events"}
+)
+
+
+def change_the_answer(question: str, history: Sequence[Dict[str, Any]] = ()) -> bool:
+    """Whether a closure bears on a question, or on the one a short follow-up goes on from."""
+    if _GONE_BY_RE.search(question or ""):
+        return False
+    if _CHANGES_THE_ANSWER_RE.search(_NOT_THE_HOURS_RE.sub(" ", question or "")):
+        return True
+    if len(str(question or "").split()) > 8:
+        return False
+    asked = [str(t.get("content") or "") for t in history if t.get("role") == "user"]
+    return bool(asked) and bool(
+        _CHANGES_THE_ANSWER_RE.search(_NOT_THE_HOURS_RE.sub(" ", asked[-1]))
+    )
+
+
+async def last_word(tools: Any, question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """One sentence for somebody sent to a place of a building that is closed now, or ""."""
+    if re.search(r"\bclos(?:ed|ure)", answer or "", re.IGNORECASE):
+        return ""
+    if not _FOR_THEMSELVES_RE.search(question or "") or not _GOES_THERE_RE.search(question):
+        return ""  # what the wifi is called, or how many a room holds, is so while it is shut
+    if _HAS_NONE_RE.search((answer or "").strip().split("\n")[0]):
+        return ""
+    if not any(s.get("tool") in _NAMES_A_PLACE and s.get("status") == "ok" for s in steps):
+        return ""
+    try:
+        here = tools._to_local(tools._now())[:16]
+    except Exception:  # a toolbox without a clock is a test's
+        return ""
+    whole = [c for c in await between(tools, here, here) if c["_whole"]]
+    if not whole:
+        return ""
+    until = datetime.strptime(whole[0]["to"], "%Y-%m-%d %H:%M")
+    asked = [str((s.get("arguments") or {}).get("free_from") or "") for s in steps]
+    if any(a[:10] > f"{until:%Y-%m-%d}" for a in asked if a):
+        return ""  # a room for a day after it
+    why = f" ({whole[0]['why']})" if whole[0]["why"] else ""
+    return f"The building is closed until {until.day} {until:%B %Y, %H:%M}{why}."
+
+
+def first_day_open(question: str, whole: Sequence[Dict[str, Any]], here: str) -> str:
+    """The first such weekday after the closure that the next one falls in, as a line, or "".
+
+    "I need a room for six on a Tuesday afternoon", asked in a closure, was told that no room can
+    be used now, for three turns. The next Tuesday was inside it and the one after was not.
+    """
+    if question_notes.asks_what_is_usual(question) or _GONE_BY_RE.search(question or ""):
+        return ""
+    lines = []
+    now = datetime.strptime(here[:16].replace("T", " "), "%Y-%m-%d %H:%M")
+    for name, day in question_notes.weekdays_to_come(question, now):
+        first = day
+        while any(c["from"][:10] < f"{first:%Y-%m-%d}" < c["to"][:10] for c in whole):
+            first += timedelta(days=7)
+        if first != day:
+            lines.append(
+                f"The next {name}, {day:%Y-%m-%d}, is inside the closure; the first {name} after "
+                f"it is {first:%Y-%m-%d}. When no date was given, look up {first:%Y-%m-%d}, answer "
+                "for it, and say why that one."
+            )
+    return "\n".join(lines)
+
+
+async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -> str:
+    """The closures in force now and in the next weeks, in a sentence each for the model, or ""."""
+    try:
+        moment = now or tools._now()
+        here = tools._to_local(moment)[:16]
+        ahead = tools._to_local(moment + _AHEAD)[:16]
+    except Exception:  # a toolbox without a clock is a test's
+        return ""
+    found = await between(tools, here, ahead)
+    if not found:
+        return ""
+    later = first_day_open(question, [c for c in found if c["_whole"]], here)
+    lines = []
+    for c in found[:_SHOW]:
+        when = "CLOSED NOW" if c["from"] <= here else "still to come"
+        lines.append(f"- {when}: {c['closed']}, from {c['from']} to {c['to']} ({c['why']})")
+    return (
+        "Closures this building has recorded. They override its normal opening hours, and an "
+        "empty timetable or booking log does not make a closed place free to use:\n"
+        + "\n".join(lines)
+        + "\nWhen the time asked about is inside a closure, say that closure in one sentence, with "
+        "its dates and what it still allows; it settles whether the place can be used then. Then "
+        "answer the question itself: the usual hours, the place, the person or the figure asked "
+        "for, as it holds when the building is open. An answer that gives only the closure "
+        "answers nothing but 'is it open?'." + (f"\n{later}" if later else "")
+    )

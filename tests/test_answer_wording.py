@@ -206,7 +206,10 @@ def test_the_response_node_polishes_the_final_text_before_it_is_stored():
     messages[-1].content, which only this append writes — and the cache stores the same string."""
     from orchestrator.workflow import _orchestrator as orch
 
-    src = inspect.getsource(orch.WorkflowOrchestrator._response_node)
+    # The end of the step is shared with the loop's own answers, so it is a method.
+    src = inspect.getsource(orch.WorkflowOrchestrator._response_node) + inspect.getsource(
+        orch.WorkflowOrchestrator._finish_response
+    )
     polish = src.index("_polish_answer(")
     assert polish < src.index("state.messages.append(")
     assert polish > src.index("_pub_evaluate(")  # after every guard that rewrites the text
@@ -230,7 +233,9 @@ def test_the_narration_prompts_say_the_data_is_the_buildings():
 # ── where the user really did supply the content ─────────────────────────────
 
 
-@pytest.mark.parametrize("intent", ["maintenance", "complaint", "feedback", "preference_management"])
+@pytest.mark.parametrize(
+    "intent", ["maintenance", "complaint", "feedback", "preference_management"]
+)
 def test_a_report_confirmation_keeps_the_users_own_words(intent):
     """'the details you provided have been logged' is true on a report; the building did not
     provide them. The provenance-flag strip still runs there."""

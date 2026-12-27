@@ -55,6 +55,24 @@ _TO_RATE_UNIT = {
     ("mwh", "kwh"): 1000.0,
 }
 
+
+def rate_factor(unit: str, rate_unit: str) -> Optional[float]:
+    """What an amount in ``unit`` is multiplied by to be in the unit a rate is charged per.
+
+    The table above holds what the lanes have always converted; a building billed by the therm or
+    by the gallon is converted by the units' own sizes (BUG-2177). None: they do not measure the
+    same thing, and no cost is stated.
+    """
+    ours, theirs = (unit or "").strip(), (rate_unit or "").strip()
+    known = _TO_RATE_UNIT.get((ours.lower(), theirs.lower()))
+    if known is not None:
+        return known
+    from orchestrator.services.units import convert
+
+    done = convert(1.0, ours, theirs)
+    return done.value if done.ok else None
+
+
 _SYMBOL = {"GBP": "£", "EUR": "€", "USD": "$"}
 
 
@@ -67,9 +85,9 @@ def utility_for(measurand: Optional[str], unit: str) -> Optional[str]:
     """The tariff utility a metered quantity is billed under, or None when it is not billed."""
     m = (measurand or "").lower()
     u = (unit or "").strip().lower()
-    if "water" in m or u in ("l", "m3", "m³"):
+    if "water" in m or u in ("l", "m3", "m³", "gal"):
         return "water"
-    if "gas" in m:
+    if "gas" in m or u == "therms":
         return "gas"
     if any(w in m for w in ("energy", "electric")) or u in ("kwh", "wh", "mwh"):
         return "electricity"
@@ -118,9 +136,7 @@ def pick_tariff(
 
 def cost_of(total: float, unit: str, days: int, tariff: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Consumption x rate (in the rate's unit) + standing charge x days, or None."""
-    factor = _TO_RATE_UNIT.get(
-        ((unit or "").strip().lower(), (tariff.get("rate_unit") or "").lower())
-    )
+    factor = rate_factor(unit, tariff.get("rate_unit") or "")
     if factor is None or tariff.get("rate", 0) <= 0:
         return None
     quantity = total * factor
@@ -208,7 +224,11 @@ async def append_cost(
 #: about the CO2 concentration a room sensor reads ("is the CO2 high?" names no emission word).
 _CARBON_RE = re.compile(
     r"\b(?:carbon\s+(?:footprint|emissions?|output|impact)|co2e|co2\s+emissions?|emissions?|"
-    r"greenhouse\s+gas(?:es)?|ghg|kg\s*co2|tonnes?\s+of\s+(?:co2|carbon))\b",
+    r"greenhouse\s+gas(?:es)?|ghg|kg\s*co2|tonnes?\s+of\s+(?:co2|carbon)|"
+    # "How much carbon did we emit?" Not "CO2 did the room produce", which people breathe out.
+    r"(?:carbon|co2)\s+(?:\w+\s+){1,4}?emit(?:s|ted|ting)?|"
+    r"emit(?:s|ted|ting)?\s+(?:\w+\s+){0,3}?(?:carbon|co2)|"
+    r"how\s+much\s+carbon(?!\s+(?:dioxide|monoxide)))\b",
     re.IGNORECASE,
 )
 
@@ -248,7 +268,7 @@ async def append_carbon(
     total = (answer.get("figures") or {}).get("total")
     if total is None or utility_for(measurand, unit) != "electricity":
         return answer
-    factor = _TO_RATE_UNIT.get((unit.strip().lower(), "kwh"))
+    factor = rate_factor(unit, "kwh")
     if factor is None:
         return answer
     try:

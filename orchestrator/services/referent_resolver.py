@@ -52,7 +52,10 @@ _FUNCTION_WORDS = frozenset(
     "is are was were be been being am do does did done can could will would shall should may "
     "might must has have had having get gets got all any some each every both few fewer many "
     "much more most less least other another such various several multiple different certain "
-    "specific given only just also even still yet again ever never".split()
+    "specific given only just also even still yet again ever never "
+    # "How loud does the room usually get?" named a room called "usually".
+    "usually normally typically generally often always sometimes currently really actually "
+    "already now".split()
 )
 # "zone|room|space|node|area <id>" — an explicitly location-qualified reference.
 _WORDED_REF_RE = re.compile(
@@ -704,11 +707,56 @@ _DEICTIC_SPACE_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: "How many people work here?", "which teams work here?": the subject is not the asker, and
+#: "here" is the building (BUG-1969).
+_PEOPLE_OF_THE_SITE_RE = re.compile(
+    r"\b(?:people|persons|staff|employees|students|academics|researchers|teams?|groups?|"
+    r"departments?|schools?|compan(?:y|ies)|organi[sz]ations?|who)\s+(?:\w+\s+)?"
+    r"(?:works?|working|sits?|stays?)\s+(?:\w+\s+)?here\b"
+    # "I start working here on Monday", "I'm new, how long have you worked here?": where a person
+    # is employed is the building, and was answered with "which room do you mean?" (BUG-2141).
+    r"|\b(?:start(?:s|ed|ing)?|beg[iau]n(?:s|ning)?|join(?:s|ed|ing)?|new|first\s+(?:day|week)|"
+    r"used\s+to|years?|months?|job|employed)\b[^.?!]{0,30}\b(?:work(?:ed|ing)?\s+)?here\b"
+    r"|(?<!can )(?<!may )(?<!could )(?<!should )(?<!shall )\b(?:i|we)\s+(?:both\s+|also\s+|only\s+)?(?:work|study|teach)\s+here\b",
+    re.IGNORECASE,
+)
+
 #: "zone 5.28", "room 1.06", "floor 3" — an identifier the building could hold.
 _NAMED_SPACE_RE = re.compile(
     r"\b(?:zone|room|space|node|area|floor|level)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,23})\b",
     re.IGNORECASE,
 )
+
+
+#: "It's really dry up here on five": the floor, as people who work in a building say it. A count
+#: goes on with what is counted ("on three occasions"), and "on the fifth" may be a date.
+_FLOOR_IN_SHORT_RE = re.compile(
+    r"\bon\s+(?P<n>one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})"
+    r"(?=\s*(?:$|[,;:!?]|\.(?:\s|$))|\s+(?:and|but|is|are|now|today|this|right|at\s+the\s+moment|"
+    r"because|so|again|too|as\s+well)\b)",
+    re.IGNORECASE,
+)
+_SPELT = {
+    w: n
+    for n, w in enumerate(
+        ("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), 1
+    )
+}
+
+
+def floor_in_short(text: str) -> Optional[int]:
+    """The floor "up here on five" names, or None. The words before must place somebody there."""
+    said = _FLOOR_IN_SHORT_RE.search(text or "")
+    if not said or not re.search(
+        r"\b(?:here|up|down|upstairs|downstairs|we|i|it|anyone|anybody|people|everyone|rooms?|labs?|"
+        r"offices?|toilets?|kitchens?|wi-?fi|network|internet|lights?|heating|printers?|doors?|"
+        r"windows?|lifts?|taps?|sinks?|smells?|noise)\b[^.?!]{0,40}$",
+        (text or "")[: said.start()],
+        re.IGNORECASE,
+    ):
+        return None
+    n = said.group("n").lower()
+    return _SPELT.get(n) or int(n)
 
 
 def detect_space_deixis(query: str) -> Optional[str]:
@@ -718,6 +766,8 @@ def detect_space_deixis(query: str) -> Optional[str]:
     so the clarification can echo it back instead of asking a generic question.
     """
     m = _DEICTIC_SPACE_RE.search(query or "")
+    if m and m.group(0).lower().endswith("here") and _PEOPLE_OF_THE_SITE_RE.search(query):
+        return None
     if not m:
         # "Is it stuffy in here?" — no presence verb, and unmistakably about this room.
         q = query or ""
@@ -749,7 +799,7 @@ def names_a_specific_space(query: str) -> bool:
         # carrying a digit is an identifier in every convention seen here.
         if _IDENTIFIER_SHAPED_RE.search(m.group(1)):
             return True
-    if _FLOOR_RE.search(q):
+    if _FLOOR_RE.search(q) or floor_in_short(q) is not None:
         return True
     typed = detect_typed_referent(q)
     return bool(typed and typed.kind in (KIND_SPACE, KIND_LOCATION))
@@ -810,6 +860,9 @@ class ReferentResolver:
                     typed, namespace, building_name, for_admin=for_admin
                 )
             return ReferentResolution(status=NO_REFERENT)
+
+        if self._already_read(token, namespace):
+            return ReferentResolution(status=RESOLVED, referent=token)
 
         try:
             exists = await self._exists(token, namespace)
@@ -1253,9 +1306,31 @@ class ReferentResolver:
 
     # ------------------------------------------------------------------ helpers
 
+    @staticmethod
+    def _already_read(token: str, namespace: str) -> bool:
+        """Whether a place of exactly this number is on the map the tool loop holds in memory.
+
+        The names below are kept for an hour, and the first question to name a room after that
+        waited up to 15 s for them (BUG-1929). Only a yes is taken from the map: a number it does
+        not have is looked for as before. It is empty unless the tool loop is on.
+        """
+        if not _DOTTED_ID_RE.fullmatch(token):
+            return False
+        from orchestrator.services.agent import catalogue
+
+        return token in catalogue.numbered(namespace)
+
     async def _exists(self, token: str, namespace: str) -> bool:
         """True if any subject in ``namespace`` has ``token`` in its URI or rdfs:label."""
         t = token.lower()
+        # A room number is looked for among the building's own first: they are read once for all
+        # rooms, where each lookup below reads every label again for every new number (BUG-1817).
+        # The same goes for the labels, so a number nobody has here is refused as quickly as one
+        # that exists is found: the two scans below took 8 s of each such refusal (BUG-2208).
+        if _DOTTED_ID_RE.fullmatch(t):
+            return bool(
+                await self._matching_ids(t, namespace) or await self._labelled_with(t, namespace)
+            )
         # Two narrow lookups, never one scan of every triple (BUG-544). The single query
         # this replaced walked `?s ?p ?o` with an EXISTS per subject: a word that IS in the
         # graph hit LIMIT 1 in under a second, but a word that is NOT ("room MOVES") scanned
@@ -1287,13 +1362,18 @@ class ReferentResolver:
         URI, so counting subjects would call an unambiguous room ambiguous twenty times over.
         The set is what decides — "5.1" matching {5.10, 5.11, 5.12} is three places, and
         "5.01" matching {5.01} is one however many points sit in it.
+
+        The query holds no token on purpose. Every subject has to be read either way, which took
+        7 to 11 s of each question naming a room it had not been asked about in the last hour;
+        without the token the building's names are read once and kept by the row cache, which is
+        cleared when the graph changes (BUG-1817).
         """
         t = token.lower()
         query = (
             "SELECT DISTINCT ?s WHERE {\n"
             "  ?s a ?type .\n"
-            f'  FILTER(STRSTARTS(STR(?s), "{namespace}") && CONTAINS(LCASE(STR(?s)), "{t}"))\n'
-            "} LIMIT 200"
+            f'  FILTER(STRSTARTS(STR(?s), "{namespace}") && REGEX(STR(?s), "[0-9][.][0-9]"))\n'
+            "} LIMIT 50000"
         )
         ids: set = set()
         for b in _bindings(await self._exec(query)):
@@ -1305,6 +1385,18 @@ class ReferentResolver:
                 if t in m.group(0).lower():
                     ids.add(m.group(0))
         return ids
+
+    async def _labelled_with(self, token: str, namespace: str) -> bool:
+        """Whether a label holds the number, the labels read once for all numbers."""
+        query = (
+            "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n"
+            "SELECT DISTINCT ?l WHERE {\n"
+            "  ?s rdfs:label ?l .\n"
+            f'  FILTER(STRSTARTS(STR(?s), "{namespace}") && REGEX(STR(?l), "[0-9][.][0-9]"))\n'
+            "} LIMIT 50000"
+        )
+        rows = _bindings(await self._exec(query))
+        return any(token in str(row.get("l", {}).get("value", "")).lower() for row in rows)
 
     async def _suggest(self, token: str, namespace: str) -> List[str]:
         """Return up to 5 real dotted-id locations closest to ``token``."""
