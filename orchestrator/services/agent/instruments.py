@@ -18,7 +18,7 @@ from .catalogue import Kept, bindings
 
 #: Asked about the sensors themselves and not about what they read.
 ASKED_RE = re.compile(
-    r"\bcalibrat\w*|\baccura(?:te|cy|tely)\b|\bprecis(?:e|ion)\b|\breliab(?:le|ility)\b|"
+    r"\bcalibrat\w*|\baccura(?:te|cy|tely)\b|\bprecis(?:e|ion)\b|\b(?:un)?reliab(?:le|ility)\b|"
     r"\btrust(?:ed|worthy)?\b|\bmargin\s+of\s+error\b|\berror\s+(?:margin|bars?)\b|\btolerances?\b|"
     r"\buncertaint(?:y|ies)\b|\bdrift(?:ed|ing)?\b",
     re.IGNORECASE,
@@ -84,6 +84,23 @@ def of(
     return out
 
 
+def in_all(
+    points: Optional[Sequence[Any]], checks: Dict[str, Dict[str, str]], today: str
+) -> Dict[str, str]:
+    """The overdue among all the sensors asked about, each counted once.
+
+    "How many sensors are overdue for calibration?" was read a quantity at a time, added up in the
+    answer as 437 and then as 360, and handed on because no lookup had given either (BUG-2381).
+    None is the whole building: a sensor with a date and no stored reading is one of them too.
+    """
+    dated = checks if points is None else {p.iri: checks[p.iri] for p in points if p.iri in checks}
+    due = [c["due"][:10] for c in dated.values() if c.get("due")]
+    if not due:
+        return {}
+    late = sum(d < today for d in due)
+    return {"next_calibration_overdue_in_all": f"{late} of {len(dated)} sensors with a date"}
+
+
 def _one(point: Any, place: Optional[Any], check: Dict[str, str], today: str) -> Dict[str, str]:
     line = {"sensor": point.label or point.local, "place": getattr(place, "said", "")}
     line["calibrated_on"] = check["on"][:10]
@@ -96,5 +113,7 @@ def _one(point: Any, place: Optional[Any], check: Dict[str, str], today: str) ->
 NOTE = (
     "The building records when its sensors were calibrated and no accuracy figure (such as ± "
     "0.5 °C) for them: say so, and say what the dates tell. That readings lie in a comfortable or "
-    "recommended range says nothing about how accurate the sensors are."
+    "recommended range says nothing about how accurate the sensors are. Days on which a sensor "
+    "stored nothing (one_of_them_stored_nothing_on) are a gap: name them when it is asked whether "
+    "the sensors were reliable. "
 )

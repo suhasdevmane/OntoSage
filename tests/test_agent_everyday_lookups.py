@@ -454,6 +454,14 @@ def test_the_log_is_named_where_a_register_lists_only_some(box):  # noqa: F811
     assert "query_events" not in alone and "rows, with" in alone
 
 
+def test_a_log_with_no_register_of_its_name_is_named_too(box):  # noqa: F811
+    """BUG-2273: "how many work orders were raised that week?" was told that none are kept."""
+    asked = "How many bookings were made for that week?"
+    told = asyncio.run(held.in_words(box(events=Log([])), asked))
+    assert "- the live log of bookings (query_events)" in told and "count or list them" in told
+    assert "query_events" not in asyncio.run(held.in_words(box(), asked))
+
+
 def test_a_period_still_to_come_has_no_readings_and_says_so(box):  # noqa: F811
     """BUG-1989: "at night" was read for the night to come, and "is not recorded" was the answer."""
     ahead = {"start": "2026-08-12T22:00", "end": "2026-08-13T06:00"}
@@ -553,15 +561,18 @@ def test_a_kind_of_room_is_compared_and_the_building_is_not_given_for_it(box):  
     tools = box()
     tools.question, tools.alone = "Which labs are busiest at night?", True
 
-    def meant(days, place, of, kind):
-        return asyncio.run(us._meant(tools, days, place, of, kind))
+    def meant(place, of, kind):
+        return asyncio.run(us._meant(tools, place, of, kind))
 
-    assert meant("weekends", "the building", "computer lab", "") == (
-        "every day", "", "rooms", "computer lab", None,
-    )  # fmt: skip
-    assert meant("", "", "floors", "floor")[1:4] == ("", "floors", "")
+    def days_of(days, *hours):
+        return asyncio.run(us._when_meant(tools, days, *(hours or ("", ""))))[0]
+
+    assert meant("the building", "computer lab", "") == ("", "rooms", "computer lab", None)
+    assert meant("", "floors", "floor")[:3] == ("", "floors", "")
+    assert days_of("weekends") == "every day"
+    assert days_of("weekends", "22:00", "06:00") == "every day"
     tools.question = "Which labs are busiest on a normal Wednesday?"
-    assert meant("Wednesday", "", "rooms", "")[0] == "Wednesday"
+    assert days_of("Wednesday") == "Wednesday"
 
 
 def test_a_next_date_that_has_gone_by_is_said_to_have_passed():
@@ -572,6 +583,12 @@ def test_a_next_date_that_has_gone_by_is_said_to_have_passed():
     assert not qn.next_is_gone("It was due on 2026-09-22.", ["2026-09-22"], today)
     assert not qn.next_is_gone("The next one, 2026-09-22, has passed.", ["2026-09-22"], today)
     assert not qn.next_is_gone("It was tested on 2026-09-22.", ["2026-09-22"], today)
+    # BUG-2364: "these dates have passed" under an answer that gave none as still to come.
+    for said in (
+        "The last visit was on 2026-09-22, so nothing is due now.",
+        "The last one was 2026-09-01 and the next reading is on 2026-09-22.",
+    ):
+        assert not qn.next_is_gone(said, ["2026-09-01", "2026-09-22"], today)
 
 
 def test_emissions_are_read_and_not_looked_for_among_targets():
@@ -723,3 +740,28 @@ def test_whether_a_room_was_used_reads_its_people_and_its_bookings(question, pla
 )
 def test_of_no_one_place_or_no_day_nothing_is_read_beforehand(question):
     assert not fa._was_it_used(question)
+
+
+def test_a_room_measured_by_its_zone_is_counted_and_a_node_id_is_no_area():
+    """BUG-2251: a thermostat in the zone of each of 52 rooms was "temperature, in 2 rooms"."""
+    from rdflib import Graph
+
+    from tests.building_files import runner
+
+    more = """
+b:Zone3 a brick:HVAC_Zone ; brick:hasPart b:Room7.32 , b:Room7.33 .
+b:c3 a brick:CO2_Sensor ; rdfs:label "C3" ; brick:hasLocation b:Zone3 ;
+     ref:hasExternalReference b:r9 .
+b:r9 ref:hasTimeseriesId "00000009" ; ref:storedAt b:main_store .
+b:Tower o:area "n97aa69a002664d2abf8cf1f708a3b23fb1" , "18400" .
+"""
+
+    async def none():
+        return []
+
+    held_box = tb.Toolbox(sparql=runner(Graph().parse(data=TTL + more, format="turtle")),
+                          reader=Reader(), record_classes=none, namespace=NS,
+                          building_id="bx", tz="Europe/London", now=lambda: NOW)  # fmt: skip
+    got = call(held_box, "what_is_measured", about="co2")
+    assert (got["quantities"][0]["sensors"], got["quantities"][0]["rooms"]) == (1, 2)
+    assert call(held_box, "about_this_building")["recorded"]["area"] == "18400"

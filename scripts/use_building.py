@@ -19,10 +19,16 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 REPO = Path(__file__).resolve().parents[1]
 ACTIVE = ("input", ".env", "docker-compose.yml")
+#: The key each kind of model service asks for (MODEL_PROVIDER); a local one asks for none.
+_KEY_OF = {
+    "hosted": "HOSTED_LLM_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "cloud": "OLLAMA_CLOUD_API_KEY",
+}
 
 
 class Stop(Exception):
@@ -42,6 +48,36 @@ def _id_in_env(path: Path) -> str:
 
 def _id_in_folder(folder: Path) -> str:
     return _value(folder / "building.yaml", r"^building_id:\s*([^\r\n#]*)")
+
+
+def _settings(path: Path) -> Dict[str, str]:
+    """The names and values of an .env file, without the remarks beside them."""
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    found = re.findall(r"^([A-Z][A-Z0-9_]*)=([^\r\n]*)", text, re.MULTILINE)
+    return {k: re.sub(r"(?:^|\s+)#.*$", "", v).strip().strip("\"'") for k, v in found}
+
+
+def still_to_set(env: Path, folder: Path, example: Path = REPO / ".env.example") -> List[str]:
+    """What only the building's own people know and has not been filled in, by name and use.
+
+    Without them the containers start, and one of them restarts for ever.
+    """
+    have, shipped = _settings(env), _settings(example)
+    wanted = {"MYSQL_PASSWORD": "the password of the database with the readings"}
+    registry = folder / "database_registry.yaml"
+    named = registry.read_text(encoding="utf-8") if registry.is_file() else ""
+    named = re.sub(r"(?m)^\s*#.*$", "", named)
+    for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*(?:PASSWORD|TOKEN|KEY))\b", named):
+        wanted.setdefault(name, "asked for by database_registry.yaml")
+    provider = have.get("MODEL_PROVIDER", "")
+    if provider in _KEY_OF:
+        use = f"the key of the model service (MODEL_PROVIDER={provider})"
+        wanted[_KEY_OF[provider]] = use
+    return [
+        f"{name}, {use}"
+        for name, use in wanted.items()
+        if have.get(name, "") in ("", shipped.get(name, ""))
+    ]
 
 
 def names_of(building_id: str) -> Tuple[str, str, str]:
@@ -148,7 +184,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Nothing was changed: {why}", file=sys.stderr)
         return 1
     if given.id and not given.dry_run:
-        print(f"\n{given.id} is active. Start it with: docker compose up -d")
+        left = still_to_set(REPO / ".env", REPO / "input")
+        print(f"\n{given.id} is active.", "" if left else "Start it with: docker compose up -d")
+        for line in left:
+            print(f"It will not start before this is set in .env: {line}")
         print("What is read in its files, and what to put right: python scripts/read_back.py input")
     return 0
 

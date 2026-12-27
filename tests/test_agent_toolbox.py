@@ -216,7 +216,7 @@ def test_now_is_the_newest_value_with_its_age_and_never_a_maximum(box):
     at = NOW - timedelta(minutes=4)
     result = call(box(Reader(newest={"00000001": Newest(22.254, at)})), "read_now",
                   place="Room 7.31", quantity="temperature")  # fmt: skip
-    assert (result["value"], result["age_minutes"]) == (22.25, 4.0)
+    assert (result["value"], result["age"]) == (22.25, "4 minutes")
     assert result["time"] == "2026-08-12 09:56:00"  # the building's own time
     assert (result["unit"], result["place"]) == ("°C", "Room 7.31")
     assert "highest" not in result
@@ -1352,3 +1352,129 @@ def test_a_reading_without_a_place_is_the_buildings_unless_one_is_pointed_at(
     got = call(t, "read_now", quantity="temperature")
     refused = got["status"] == tb.BAD_ARGUMENTS and "ask the person" in got["error"]
     assert refused is asked_which
+
+
+def test_weeks_with_nothing_in_a_log_are_a_gap_in_it_and_no_nought(box):
+    """BUG-2418: "0 work orders were raised in November", of a log that was not kept then."""
+    from orchestrator.services.datasource_registry import derive_point_uuid
+
+    here = derive_point_uuid("bx", "evt_subject", "Room7.32")
+
+    class Kept(Log):
+        """A log that gives what overlaps the period it is asked for."""
+
+        async def execute_query(self, sql):
+            first, last = self.asked["start"], self.asked["end"]
+            began = [r for r in self.rows if first <= str(r["start_dt"]) < last]
+            return SimpleNamespace(success=True, data=began)
+
+    def raised(days):
+        return [
+            {"subject_uuid": here, "start_dt": NOW - timedelta(days=d, hours=1),
+             "end_dt": NOW - timedelta(days=d), "status": "done", "attrs": "{}"} for d in days
+        ]  # fmt: skip
+
+    first, last = (NOW - timedelta(days=d) for d in (40, 20))
+    ask = {"kind": "work order", "place": "", "start": first.isoformat()[:16],
+           "end": last.isoformat()[:16]}  # fmt: skip
+    got = call(box(events=Kept(raised(range(1, 20)))), "query_events", **ask)
+    assert got["status"] == tb.NO_ROWS and "started_in_the_period" not in got
+    assert "never that there were none" in got["not_recorded"] and "rows_in_all" not in got
+    few = call(box(events=Kept(raised([3, 9]))), "query_events", **ask)  # a log with few entries
+    assert few["started_in_the_period"] == 0 and "not_recorded" not in few
+    there = call(box(events=Kept(raised(range(1, 20)))), "query_events",
+                 **{**ask, "place": "Room 7.32"})  # fmt: skip
+    assert there["started_in_the_period"] == 0  # one room may well have had none
+
+
+def test_rooms_are_ranked_over_the_period_the_question_names(box):
+    """BUG-2421: "the most people in today" was ranked by who was in at that minute."""
+    reader = Reader(
+        stats={"00000001": stat(21.0), "00000003": stat(24.0)},
+        newest={"00000001": Newest(24.0, NOW), "00000003": Newest(20.0, NOW)},
+    )
+    tools = box(reader)
+    tools.question = "Which room was the warmest today?"
+    got = call(tools, "rank_places", quantity="temperature", statistic="latest", top=1)
+    assert got["statistic"] == "average" and got["rooms"][0]["value"] == 24.0
+    assert reader.window[0] == datetime(2026, 8, 11, 23, 0)  # midnight, British time
+    tools.question = "Which room is the warmest?"
+    now = call(tools, "rank_places", quantity="temperature", top=1)
+    assert now["statistic"] == "latest" and now["rooms"][0]["room"] == "Room 7.31"
+
+
+# --- what a fourteenth set of conversations found -----------------------------------------------
+def test_a_floor_that_is_not_there_is_said_at_once(box, monkeypatch):
+    """BUG-2422: 71 seconds, and then "the nearest rooms with floor numbers are RM002A"."""
+    from orchestrator.services.agent import second_attempt as sa
+
+    monkeypatch.setattr(sa, "by_meaning_on", lambda: False)
+    tools = box()
+    held = sorted(
+        {p.floor for p in asyncio.run(tools._map()).places.values() if p.floor is not None}
+    )
+    said = asyncio.run(sa.no_such_floor(tools, "It's noisy where I sit on the 88th floor"))
+    assert said.startswith("There is no floor 88 in this building's model. It has only ")
+    book = asyncio.run(tools._map())
+    next(p for p in book.places.values() if p.kind == "room").floor = 2
+    assert asyncio.run(sa.no_such_floor(tools, "on the 88th floor")).endswith("do you mean?")
+    for question in (
+        f"How warm is it on floor {held[-1]}?",
+        f"Compare floor {held[-1]} with floor 88",  # one of them is there: it is read
+        "Is there a cafe on the ground floor?",
+        "How warm is it?",
+    ):
+        assert asyncio.run(sa.no_such_floor(tools, question)) == "", question
+
+
+def test_a_turn_about_a_floor_that_is_not_there_asks_no_model(box, monkeypatch):
+    from orchestrator.services.agent import loop as agent_loop
+    from orchestrator.services.agent import second_attempt as sa
+
+    monkeypatch.setattr(sa, "by_meaning_on", lambda: False)
+
+    async def generate(*_a, **_k):
+        raise AssertionError("no model is needed")
+
+    out = asyncio.run(
+        sa.run("Is it always noisy on the 88th floor?", {}, "wanted", toolbox=box(), deadline_s=100,
+               generate=generate)
+    )  # fmt: skip
+    assert out["accepted"] and out["kind"]["kind"] == "not_in_model"
+    assert out["focus"][0]["tool"] == agent_loop.WAITING
+
+
+def test_an_hour_of_the_day_is_not_answered_with_this_minute():
+    """BUG-2424: "at two in the afternoon" was told the reading of a Sunday evening."""
+    from orchestrator.services.agent import at_hours
+
+    assert at_hours.hours_said("What's the CO2 at two in the afternoon?") == ("13:30", "14:30")
+    assert at_hours.hours_said("before nine in the morning") == ("06:00", "09:00")
+    assert at_hours.hours_said("is it busy in the afternoon?") == ("12:00", "18:00")
+    now = [{"tool": "read_now", "status": "ok"}]
+    question = "What's the CO2 like on that floor at two in the afternoon?"
+    said = at_hours.read_now_instead(question, now, "2026-12-27 19:03")
+    assert "what_is_usual" in said and "13:30" in said
+    assert at_hours.read_now_instead(question, now, "2026-12-27 14:03") == ""
+    usual = [*now, {"tool": "what_is_usual", "status": "ok"}]
+    assert at_hours.read_now_instead(question, usual, "2026-12-27 19:03") == ""
+    assert at_hours.read_now_instead("What's the CO2 now?", now, "2026-12-27 19:03") == ""
+
+
+@pytest.mark.parametrize(
+    "question, how",
+    [
+        ("How do I complain about it properly?", True),
+        ("Where can I report a broken light?", True),
+        ("Who do I complain to?", True),
+        ("How do I make a complaint about the noise?", True),
+        ("How many faults were reported?", False),
+        ("I want to report a leak in the kitchen", False),
+        ("How do I report on energy use?", False),
+    ],
+)
+def test_how_to_complain_is_answered_by_the_assistant_that_takes_complaints(question, how):
+    """BUG-2423."""
+    from orchestrator.services.agent import abilities
+
+    assert abilities.asks_how_to_report(question) is how

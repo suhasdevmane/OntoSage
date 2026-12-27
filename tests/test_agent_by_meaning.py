@@ -188,6 +188,8 @@ def test_a_name_of_no_place_is_looked_for_in_the_descriptions(monkeypatch):
     ]
     assert bm.that_mention(tools, "the ballroom") == []
     assert bm.that_mention(tools, "the") == []
+    # BUG-2255: "Room 8411" was "spoken of" wherever there is a room, as in "shower room".
+    assert bm.that_mention(tools, "terrace 8411") == []
 
 
 def test_nothing_near_is_nothing_found(shelf):
@@ -379,3 +381,14 @@ def test_a_thing_not_held_is_not_spoken_of_as_held():
     assert sa.kind_given_as_held(right, kinds) == ""
     assert sa.kind_given_as_held(wrong, []) == ""
     assert "'biomass'" in sa.kinds_in_words(kinds) and sa.kinds_in_words([]) == ""
+
+
+def test_a_place_the_text_gives_already_is_not_given_again():
+    """Two things in two places, and one field with both places, became one thing in both."""
+    says = "A defibrillator is held at reception, with first-aid kits in every floor's lift lobby."
+    [entry] = bm.of_topics(
+        [_fact(label="First aid", answer=says, location="reception and each floor's lift lobby")]
+    )
+    assert "location" not in entry.shown
+    [entry] = bm.of_topics([_fact(label="First aid", answer=says, location="Room 7.31")])
+    assert entry.shown["location"] == "Room 7.31"

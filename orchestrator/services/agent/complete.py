@@ -13,7 +13,7 @@ import calendar
 import json
 import re
 import unicodedata
-from typing import Any, Dict, Iterator, List, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Sequence, Set, Tuple
 
 from .judgement import plain
 
@@ -67,7 +67,9 @@ def _named(row: Dict[str, Any], said: str, lines: Sequence[str]) -> bool:
 #: An answer that says its total is not of the whole period.
 _SAYS_PART_RE = re.compile(
     r"\b(?:cover\w*|missing|incomplete|partial(?:ly)?|gaps?|not\s+all|so\s+far|up\s+to\s+now|"
-    r"only\s+(?:part|\d+)|no\s+readings?|days?\s+with\s+readings?|recorded\s+part)\b|\d\s*%\s+of",
+    r"only\s+(?:part|\d+)|no\s+readings?|days?\s+with\s+readings?|recorded\s+part)\b|"
+    r"\d\s*%\s+of\s+(?:(?:the|this|that)\s+)?(?:\w+\s+)?(?:period|days?|weeks?|months?|hours|time|readings|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december)\b",
     re.IGNORECASE,
 )
 
@@ -83,6 +85,11 @@ def _totals_in_part(value: Any) -> Iterator[Tuple[float, str]]:
                 of_it = value.get(worked_out)
                 if isinstance(of_it, dict) and isinstance(of_it.get(key), (int, float)):
                     yield float(of_it[key]), str(covers)
+            # So were the 2,746 kWh used at night in half of a week (BUG-2374).
+            for when in ("used_while_closed", "used_while_open"):
+                of_it = value.get(when)
+                if isinstance(of_it, dict) and isinstance(of_it.get("amount"), (int, float)):
+                    yield float(of_it["amount"]), str(covers)
         value = [v for k, v in value.items() if not str(k).startswith("_")]
     if isinstance(value, list):
         for held in value:
@@ -117,6 +124,30 @@ _ASKS_WHICH_ROOMS_RE = re.compile(
 )
 #: More rooms than this and the answer may say how many more there are.
 _ROOMS_NAMED = 40
+#: "First" of a floor and "next" of a day ask for no single one of the rooms.
+_WHERE_OR_WHEN_RE = re.compile(
+    r"\b(?:first|last|next|top|main)\s+(?:floor|level|storey|building|few|night|week\w*|month|term|"
+    r"quarter|year|hour|mon\w*|tue\w*|wed\w*|thu\w*|fri\w*|sat\w*|sun\w*)\b",
+    re.IGNORECASE,
+)
+_ASKS_WHAT_IS_FREE_RE = re.compile(
+    r"\b(?:free|available|vacant|unbooked|(?:not|nothing|no\w*\s+has)\s+(?:been\s+)?booked)\b",
+    re.IGNORECASE,
+)
+#: Something besides being free is asked of the rooms.
+_AND_MORE_RE = re.compile(
+    r"\b(?:with|and|but|seats?|people|persons?|quiet\w*|warm\w*|cool\w*|bright\w*|big\w*|large\w*|"
+    r"small\w*|for\s+(?:a|an|\d+|\w+teen|ten|twenty|thirty)\b)",
+    re.IGNORECASE,
+)
+
+
+def asks_only_what_is_free(question: str) -> bool:
+    """Whether a question asks which rooms are free and asks nothing more of them."""
+    asked = question or ""
+    return bool(
+        _ASKS_WHICH_ROOMS_RE.search(asked) and _ASKS_WHAT_IS_FREE_RE.search(asked)
+    ) and not _AND_MORE_RE.search(asked)
 
 
 def _held_under(value: Any, key: str) -> Iterator[Dict[str, Any]]:
@@ -137,7 +168,9 @@ def rooms_left_out(question: str, answer: str, steps: Sequence[Dict[str, Any]]) 
     high-priority jobs?" with five of thirty-four. Asked to write the thirty-four, the model wrote
     one of them twenty-nine times: a list that is known is written here.
     """
-    if not _ASKS_WHICH_ROOMS_RE.search(question or "") or _ASKS_FOR_SOME_RE.search(question):
+    if not _ASKS_WHICH_ROOMS_RE.search(question or "") or _ASKS_FOR_SOME_RE.search(
+        _WHERE_OR_WHEN_RE.sub(" ", question)
+    ):
         return ""
     said = _plain(answer)
     results = [s.get("result") for s in steps if s.get("status") in ("ok", "no_rows_in_window")]
@@ -148,6 +181,11 @@ def rooms_left_out(question: str, answer: str, steps: Sequence[Dict[str, Any]]) 
             return "By floor:\n\n" + "\n".join(
                 f"- {f[:1].upper()}{f[1:]}: {of}" for f, of in lines.items()
             )
+    meet = _rooms_that_meet_it(question, results)
+    if meet:
+        if all(_room_is_said(r, said) for r in meet):
+            return ""
+        return f"All {len(meet)}: {'; '.join(meet)}."
     each = [n for r in results for k in _PER_ROOM for n in _held_under(r, k)]
     rooms = max(each, key=len) if each else {}
     if not 1 < len(rooms) <= _ROOMS_NAMED:
@@ -159,6 +197,45 @@ def rooms_left_out(question: str, answer: str, steps: Sequence[Dict[str, Any]]) 
     if int(in_order[0][1]) == 1:
         return f"All {len(rooms)} rooms: {names}."
     return f"All {len(rooms)} rooms, with the number in each where it is more than one: {names}."
+
+
+def _rooms_that_meet_it(question: str, results: Sequence[Any]) -> List[str]:
+    """The rooms a lookup found to be what was asked for, when there are few enough to name.
+
+    "Which rooms on the first floor are free this afternoon?" was answered with nine of the
+    thirteen, as if they were all of them.
+    """
+    for result in reversed(results):
+        if not isinstance(result, dict):
+            continue
+        rooms = result.get("all_that_meet_it")
+        if not rooms and asks_only_what_is_free(question):
+            rooms = (result.get("rooms_with_nothing_booked") or {}).get("rooms")
+        if rooms:
+            return [str(r) for r in rooms] if 1 < len(rooms) <= _ROOMS_NAMED else []
+    return []
+
+
+def still_to_be_said(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What a lookup said must go with its figure, when the answer gives the figure without it."""
+    also = _of_results(steps, "_goes_with_too")
+    more = [str(a["text"]) for a in also[-1:] if not re.search(a["unless"], _plain(answer))]
+    return " ".join(x for x in (*more, _goes_with_it(answer, steps)) if x)
+
+
+def _goes_with_it(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    said = _plain(answer)
+    for step in reversed(steps):
+        for of in _held_under(step.get("result"), "_goes_with"):
+            figure = of.get("figure")
+            given = set()
+            if figure is not None:  # None: it goes with whatever is answered
+                given = {plain(figure), f"{figure:,.0f}", f"{figure:.0f}", f"{figure:,.1f}"}
+            bare = re.sub(r"(?<=\d)[,\s](?=\d{3})", "", said)
+            is_given = figure is None or any(g.replace(",", "") in bare for g in given)
+            if is_given and not re.search(of.get("unless") or r"(?!)", said):
+                return str(of.get("text") or "")
+    return ""
 
 
 def _room_is_said(room: str, said: str) -> bool:
@@ -255,6 +332,49 @@ def _rows_in(node: Any) -> Iterator[Dict[str, Any]]:
             yield from _rows_in(one)
 
 
+def rooms_found_and_left_out(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say to "no rooms are available" after a lookup that found some, or "".
+
+    "Where can I sit with four friends to work on Monday?", asked in a closure: eleven rooms were
+    found free on the first Monday after it, and the answer was the closure (BUG-2375).
+    """
+    if not _NO_ROOM_RE.search(answer or ""):
+        return ""
+    found = [
+        (s.get("arguments") or {}, [str(r.get("room")) for r in result.get("rooms") or []])
+        for s in steps
+        for result in [s.get("result") or {}]
+        if s.get("tool") == "find_rooms" and result.get("status") == "ok"
+    ]
+    text = _letters(answer)
+    if not any(names for _a, names in found):
+        return ""
+    if any(_letters(name) in text for _a, names in found for name in names):
+        return ""
+    asked, names = next((a, n) for a, n in reversed(found) if n)
+    day = str(asked.get("free_from") or "")[:10]
+    return (
+        f"it names no room, and find_rooms found {', '.join(names[:5])}"
+        + (f" free on {day}" if day else "")
+        + ". Name some of them, with the day they are for, and say what the closure means in one "
+        "sentence"
+    )
+
+
+_NO_ROOM_RE = re.compile(
+    r"\b(?:no|not|n['\u2019]t|none|cannot)\b[^.!?\n]{0,60}\b(?:rooms?|spaces?|workspaces?|places?|available|"
+    r"open)\b",
+    re.IGNORECASE,
+)
+
+
+def _told_without_its_id(row: Dict[str, Any], answer: str) -> bool:
+    """Whether an answer tells most of what a row is called: "after a chemical spill was contained"."""
+    told = {w[:6] for w in re.findall(r"[a-z]{4,}", (answer or "").lower())}
+    name = {w[:6] for w in re.findall(r"[a-z]{4,}", str(row.get("name") or "").lower())}
+    return len(name & told) >= 3 and len(name & told) >= 0.6 * len(name)
+
+
 def a_record_of_another(asked: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
     """A record given as that of the thing asked about, which names another, in words, or "".
 
@@ -265,18 +385,22 @@ def a_record_of_another(asked: str, answer: str, steps: Sequence[Dict[str, Any]]
     if len(codes) != 1:
         return ""
     [(code, said)] = codes.items()
-    known, others = {code}, {}
+    known, others, told = {code}, {}, set()
     for row in _rows_in([s.get("result") for s in steps]):
         of = [str(v) for k, v in row.items() if _OF_WHAT_RE.match(str(k)) and isinstance(v, str)]
         if code in _letters(json.dumps(row, default=str, ensure_ascii=False)):
             known.update(_letters(v) for v in (*of, row.get("name"), row.get("label")) if v)
         elif of:
             others[str(row["id"])] = of[0]
+            if _told_without_its_id(row, answer):
+                told.add(str(row["id"]))
     text = _letters(answer)
     if code not in text:
         return ""
     for one, of in others.items():
-        if len(_letters(one)) < 4 or _letters(one) not in text or _letters(of) in known:
+        if _letters(of) in known or not (
+            one in told or (len(_letters(one)) >= 4 and _letters(one) in text)
+        ):
             continue
         if _letters(of) in text:
             continue  # it says what the record is of
@@ -285,6 +409,68 @@ def a_record_of_another(asked: str, answer: str, steps: Sequence[Dict[str, Any]]
             f"of {said}, say that none is recorded for it; give this one only as that of '{of}'"
         )
     return ""
+
+
+#: "What's the lift's history?", "what work was done on the boiler?"
+_WORK_DONE_ON_IT_RE = re.compile(
+    r"\bhistor(?:y|ies)\b|\b(?:last|recent|past|previous)\s+(?:job|work|service|repair|maintenance)|"
+    r"\b(?:work|jobs?|repairs?|maintenance|servicing)\b[^.?!]{0,30}\b(?:done|carried\s+out|been|had|on|for)\b|"
+    r"\b(?:serviced|repaired|worked\s+on|fixed)\b",
+    re.IGNORECASE,
+)
+
+
+#: Words of such a question that name a place or a kind of work, and no thing it is done on.
+_NO_MACHINE_RE = re.compile(
+    r"^(?:floors?|levels?|rooms?|buildings?|places?|spaces?|areas?|zones?|units?|systems?|main|north|south|"
+    r"east|west|ground|first|second|third|fourth|fifth|sixth|work|works|done|service\w*|maint\w+|repair\w*|"
+    r"annual|weekly|monthly|check\w*|test\w*|office|laborator\w+|this|that|with|from|last|been|have|what)$"
+)
+
+
+def work_on_other_things(asked: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """Jobs told as the history of the thing asked about, and done on others, in words, or "".
+
+    A lift engineer was given four jobs as the lift's: on an exhaust fan, an air handling unit, a
+    turnstile and a pump. Each row said so (BUG-2450). A thing with a code is seen by the check above.
+    """
+    if not _WORK_DONE_ON_IT_RE.search(asked or ""):
+        return ""
+    words = {
+        w.rstrip("s")
+        for w in re.findall(r"[a-z]{4,}", (asked or "").lower())
+        if not _NO_MACHINE_RE.match(w)
+    }
+    rows: Dict[str, Tuple[str, str]] = {}
+    for row in _rows_in([s.get("result") for s in steps]):
+        of = [str(v) for k, v in row.items() if _OF_WHAT_RE.match(str(k)) and isinstance(v, str)]
+        if row.get("id") and of:
+            rows[str(row["id"])] = (of[0], str(row.get("register") or ""))
+    #: The words of the question that some row is of: "lift", and not "history" or "service".
+    its = {w for w in words for of, _r in rows.values() if re.search(rf"\b{w}", of.lower())}
+    if not its:
+        return ""
+    said = _plain(answer)
+    wrong = {}
+    for one, (of, register) in rows.items():
+        if any(re.search(rf"\b{w}", of.lower()) for w in its) or _letters(of) in _letters(said):
+            continue
+        if len(_letters(one)) >= 4 and re.search(
+            rf"(?<![\w-]){re.escape(_plain(one))}(?![\w-])", said, re.IGNORECASE
+        ):
+            wrong[one] = (of, register)
+    if not wrong:
+        return ""
+    thing = " or ".join(sorted(its))
+    named = "; ".join(f"{one} is of '{of}'" for one, (of, _r) in list(wrong.items())[:6])
+    register = next((r for _of, r in wrong.values() if r), "")
+    where = (
+        f" (query_records with register {register} gives them, by that place)" if register else ""
+    )
+    return (
+        f"it gives work on other things as that of the {thing}: {named}. Leave those out, and name "
+        f"only the records that are of the {thing}{where}"
+    )
 
 
 _ALL_WITHIN_RE = re.compile(
@@ -521,6 +707,10 @@ def only_how_many(question: str, answer: str, steps: Sequence[Dict[str, Any]]) -
         if isinstance(r, dict)
     ]
     said = _plain(text)
+    of = re.search(r"\bwhich\s+(\w+)", question or "", re.IGNORECASE)
+    # "Electrical and plumbing, 7 each" names the trades that "which trade is busiest?" asks for.
+    if of and any(_plain(r[k]) in said for r in rows for k in (of.group(1).lower(),) if r.get(k)):
+        return ""
     names = {
         _plain(r.get(k)) for r in rows for k in ("name", "id", "place", "room", "title") if r.get(k)
     }
@@ -538,7 +728,9 @@ _NONE_LOGGED_RE = re.compile(
     r"\b(?:no|zero|0|not\s+(?:a\s+single|any|one)|without\s+(?:a|any))\s+(?:[\w-]+\s+){0,2}?"
     r"(?P<what>bookings?|reservations?|work\s+orders?|alarms?|incidents?|breakdowns?|outages?|"
     r"arrivals?|call-?outs?)\b(?!\s+(?:system|panel|button|bell|cord|number))"
-    r"|\b(?:not|never|n['\u2019]t)\s+(?:been\s+)?(?P<what2>booked|reserved)\b",
+    r"|\b(?:not|never|n['\u2019]t)\s+(?:been\s+)?(?P<what2>booked|reserved)\b"
+    r"|\b(?:no|not)\s+(?:[\w-]+\s+){0,4}?(?:registers?|records?|logs?|lists?)\s+(?:of|for)\s+"
+    r"(?:[\w-]+\s+){0,2}?(?:bookings|reservations|work\s+orders|outages|arrivals)\b",
     re.IGNORECASE,
 )
 #: The lookups that show the nearest or the described, and never that there is none.
@@ -552,12 +744,287 @@ def none_without_reading(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
     The room was booked from 07:50 to 16:50, and no lookup had read the bookings (BUG-2250).
     """
     none = _NONE_LOGGED_RE.search(answer or "")
-    if not none or not steps or any(s.get("tool") not in _SHOWS_THE_NEAREST for s in steps):
+    read = [s for s in steps if s.get("status") != "nothing_matched"]  # no such register
+    if not none or not steps or any(s.get("tool") not in _SHOWS_THE_NEAREST for s in read):
         return ""
     return (
         f"it says '{' '.join(none.group(0).split())}', and no lookup above read them: a search "
         "shows the nearest entries and never that there is none. Read them with query_events for "
         "that place and period, or query_records for a register, and answer from what comes back"
+    )
+
+
+_A_VERDICT_RE = re.compile(
+    r"\b(?:within|normal|usual|steady|stable|unchanged|no\s+change|fine|lower|higher|below|above|better|"
+    r"worse|good|acceptable)\b",
+    re.IGNORECASE,
+)
+_NO_READING_RE = re.compile(
+    r"\b(?:no|not|none|nothing|never|without|can(?:not|['\u2019]t)|un(?:known|available)|missing|stopped|silent|"
+    r"n['\u2019]t)\b",
+    re.IGNORECASE,
+)
+_A_RISE_RE = re.compile(
+    r"\b(?:sharp(?:ly)?|marked(?:ly)?|clear(?:ly)?|big|steep)\s+(?:\w+\s+)?(?:rise|rising|increase\w*|up|more|growth|"
+    r"jump)\b|\b(?:rise|increase|jump|growth|up)\s+(?:in|of|on|from|compared)\b|\bcompared\s+(?:with|to)\s+"
+    r"(?:none|zero|no\b|the\s+(?:previous|preceding|earlier))|\b(?:is|are)\s+(?:increasing|rising|growing)\b",
+    re.IGNORECASE,
+)
+
+
+_WORK_RE = re.compile(
+    r"\b(?:work[\s-]+orders?|repairs?|jobs?|outages?|faults?|maintenance)\b", re.IGNORECASE
+)
+
+
+def _sentences(text: str) -> List[str]:
+    return [s for s in re.split(r"(?<=[.!?;])\s+|\n+", str(text or "")) if s.strip()]
+
+
+def judged_without_a_reading(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say to a verdict on something of which no lookup read a figure, or "".
+
+    "Electricity readings are within the recommended range", of a meter silent since August, and
+    "a sharp rise in repairs", beside weeks the logs hold nothing of (BUG-2413).
+    """
+    by: Dict[str, List[str]] = {}
+    for step in steps:
+        of = str((step.get("arguments") or {}).get("quantity") or "").strip().lower()
+        if of:
+            by.setdefault(of, []).append(str(step.get("status") or ""))
+    for of, states in by.items():
+        if "no_rows_in_window" not in states or "ok" in states:
+            continue
+        for said in _sentences(answer):
+            clause = next(
+                (c for c in re.split(r",\s+|\s+(?:and|but|while)\s+", said) if of in c.lower()), ""
+            )
+            if clause and _A_VERDICT_RE.search(clause) and not _NO_READING_RE.search(clause):
+                return (
+                    f"it says '{clause.strip()}', and no reading of {of} was found for that time. "
+                    f"Say that {of} has no readings then, and give no verdict on it"
+                )
+    held = [(s.get("result") or {}).get("in_as_long_a_time_before") for s in steps]
+    if any(isinstance(h, dict) and h.get("not_recorded") for h in held):
+        said = _sentences(_HYPHENS_RE.sub("-", str(answer or "")))
+        rise = next((s for s in said if _A_RISE_RE.search(s) and _WORK_RE.search(s)), "")
+        if rise:
+            return (
+                f"it says '{rise.strip()[:160]}', and the logs hold nothing for the time before, "
+                "so whether there are more now cannot be told. Give the number and say that"
+            )
+    return ""
+
+
+_IN_ORDER_RE = re.compile(
+    r"\b(?:up[\s-]to[\s-]date|in\s+date|on\s+schedule|on\s+time|in\s+order|compliant)\b|"
+    r"\bwithin\s+(?:its|their|the)\s+(?:\w+\s+){0,2}(?:intervals?|schedules?|due\s+dates?|deadlines?)\b",
+    re.IGNORECASE,
+)
+
+
+_BESIDE_NOUGHT_RE = re.compile(
+    r"[ \t]*[,;(\u2013\u2014-]?[ \t]*(?:which\s+is\s+)?(?:as\s+)?(?:compared\s+(?:with|to)|up\s+from|against|"
+    r"versus|vs\.?)\s+\**(?:0(?!\.?\d)|(?:zero|none|no)\b)[^.\n]*",
+    re.IGNORECASE,
+)
+
+
+def without_a_count_nobody_kept(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """The answer with "compared with 0 in the weeks before" put right, where those are a gap.
+
+    Told once that the logs hold nothing for that time, it was written again with a nought.
+    """
+    held = [(s.get("result") or {}).get("in_as_long_a_time_before") for s in steps]
+    gap = next((h for h in held if isinstance(h, dict) and h.get("not_recorded")), None)
+    if not gap:
+        return answer
+    since, until = str(gap.get("from") or "")[:10], str(gap.get("to") or "")[:10]
+    plainly = f"; nothing is on record for {since} to {until} to compare that with"
+    lines = []
+    for line in str(answer or "").split("\n"):
+        if _WORK_RE.search(_HYPHENS_RE.sub("-", line)):
+            line = _BESIDE_NOUGHT_RE.sub(plainly, line, count=1)
+        lines.append(line)
+    return "\n".join(lines)
+
+
+#: Words that every row of a list of checks may hold.
+_ANY_CHECK_RE = re.compile(
+    r"^(?:tests?|testing|checks?|inspections?|services?|servicing|routine|weekly|monthly|quarterly|annual|"
+    r"yearly|daily|the|and|for|with|are|has|its|their|within|date|due|current|cycle)$"
+)
+
+
+def _subject_words(text: str) -> Set[str]:
+    words = _WORD_RE.findall(_plain(text))
+    return {w.rstrip("s") for w in words if not _ANY_CHECK_RE.match(w)}
+
+
+_A_DUE_DATE_RE = re.compile(r"^(?:next_?)?(?:due|review)(?:_?(?:date|on|by))?$", re.IGNORECASE)
+_STILL_WAITING_RE = re.compile(
+    r"^(?:open|overdue|due|pending|planned|scheduled|outstanding|not[\s_-]*(?:done|started|complete\w*))$",
+    re.IGNORECASE,
+)
+_CALLED_LATE_RE = re.compile(r"\b(?:over\s?-?due|late|missed|lapsed)\b", re.IGNORECASE)
+_THE_OTHERS_RE = re.compile(r"\b(?:others?|rest|remaining|all)\b", re.IGNORECASE)
+
+
+def _waiting_past_their_day(held: Any, today: str, deep: int = 0) -> Iterator[Tuple[str, str]]:
+    """(name, day) of each record in a result that is still open with its due day gone."""
+    if isinstance(held, list) and deep < 7:
+        for one in held:
+            yield from _waiting_past_their_day(one, today, deep + 1)
+    elif isinstance(held, dict) and deep < 7:
+        day = next((str(v)[:10] for k, v in held.items() if _A_DUE_DATE_RE.match(str(k))), "")
+        state = next((str(v) for k, v in held.items() if str(k).lower().endswith("status")), "")
+        if re.match(r"20\d\d-\d\d-\d\d$", day) and day < today and _STILL_WAITING_RE.match(state):
+            yield str(held.get("name") or held.get("label") or held.get("id") or ""), day
+        for one in held.values():
+            if isinstance(one, (list, dict)):
+                yield from _waiting_past_their_day(one, today, deep + 1)
+
+
+def _as_overdue(said: str, name: str, day: str) -> str:
+    return (
+        f"it says '{said.strip()[:160]}', and {name} was due on {day} with nothing "
+        "recorded as done since: give it as overdue"
+    )
+
+
+def late_and_called_in_order(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say when something past its due date is called up to date, or "" (BUG-2417).
+
+    "The fire-alarm tests are still within their scheduled intervals", of a weekly test that was
+    due in August: the lookup had counted it and not named it.
+    """
+    late: Dict[str, str] = {}
+    from orchestrator.services.requested_interval import building_local_now
+
+    today = f"{building_local_now():%Y-%m-%d}"
+    rows: Dict[str, str] = {}
+    for step in steps:
+        rows.update(_waiting_past_their_day(step.get("result") or {}, today))
+        of_one = (step.get("arguments") or {}).get("about")
+        for line in (step.get("result") or {}).get("registers") or []:
+            if not isinstance(line, dict):
+                continue
+            for row in line.get("longest_overdue") or []:
+                late[str(row.get("what"))] = str(row.get("due"))
+                if of_one:
+                    rows[str(row.get("what"))] = str(row.get("due"))
+            for text in line.get("overdue_as_well") or []:
+                name, _, day = str(text).rpartition(" (due ")
+                late[name] = day.rstrip(")")
+    late = {**{k: v for k, v in rows.items() if k}, **late}
+    plain_said = _HYPHENS_RE.sub("-", str(answer or ""))
+    for said in _sentences(plain_said) if late else ():
+        if not _IN_ORDER_RE.search(said) or _NO_READING_RE.search(said):
+            continue
+        words = _subject_words(said)
+        for name, day in late.items():
+            own = _subject_words(name)
+            if own and len(words & own) >= max(min(2, len(own)), 0.5 * len(own)):
+                return _as_overdue(said, name, day)
+        if _CALLED_LATE_RE.search(plain_said) or _THE_OTHERS_RE.search(said):
+            continue
+        # "The July test falls within the required interval", of the weekly test named a line
+        # before it, whose next one was due in August (BUG-2430).
+        words = _subject_words(plain_said)
+        for name, day in rows.items():
+            own = _subject_words(name)
+            if len(own) > 1 and len(words & own) >= max(2, 0.5 * len(own)):
+                return _as_overdue(said, name, day)
+    return ""
+
+
+_ASKS_WHO_RE = re.compile(
+    r"^\W*(?:(?:and|so|but)\s+)?who(?:['\u2019]?s|\s+(?:is|are))\b", re.IGNORECASE
+)
+_NO_NAME_KEPT_RE = re.compile(
+    r"\bno\b[^.\n]{0,40}\b(?:rota|names?|list|record\w*|register)\b|\bnot\s+(?:recorded|named|listed)\b|"
+    r"\b(?:does|do)\s+not\s+(?:name|say|list|record)\b",
+    re.IGNORECASE,
+)
+_SO_IT_IS_RE = re.compile(
+    r"\b(?:is|are)\s+therefore\s+(?!not\b|no\b|un)|^\W*(?:therefore|so|thus|hence),?\s+the\b[^.\n]{0,60}"
+    r"\b(?:is|are)\s+(?!not\b|no\b|un)",
+    re.IGNORECASE,
+)
+
+
+def without_a_who_nobody_recorded(question: str, answer: str) -> str:
+    """The answer without the sentence that works out who somebody is, where no name is kept.
+
+    "There is no rota recorded ... the first aiders are therefore the staff on duty at reception"
+    (BUG-2431): in an emergency that sends a person to somebody who may know no first aid.
+    """
+    text = str(answer or "")
+    if not _ASKS_WHO_RE.match(question or "") or not _NO_NAME_KEPT_RE.search(text):
+        return answer
+    kept = []
+    for line in text.split("\n"):
+        parts = re.split(r"(?<=[.!?])[ \t]+", line)
+        kept.append(" ".join(p for p in parts if not _SO_IT_IS_RE.search(p)))
+    left = "\n".join(kept).strip()
+    return left if len(left) >= 40 else answer
+
+
+def night_use_left_out(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say when what is used at night was read for the question and not told, or "".
+
+    "What's running at night?" was told of the cleaning rounds, with the night's load of the
+    last days recorded read and left out (BUG-2416).
+    """
+    read = [
+        s.get("result") or {}
+        for s in steps
+        if s.get("tool") == "what_is_usual" and s.get("status") == "ok"
+    ]
+    night = next((r for r in read if r.get("average_rate") and not r.get("floors")), None)
+    if not night:
+        return ""
+    rates = [str(r["average_rate"]) for r in read if r.get("average_rate")]
+    said = _HYPHENS_RE.sub("-", str(answer or ""))
+    if any(re.search(rf"(?<![\d.]){re.escape(r.split()[0])}(?!\d)", said) for r in rates):
+        return ""
+    since = night.get("nothing_stored_since")
+    until = f", from the last days recorded, up to {str(since)[:10]}" if since else ""
+    return (
+        f"it leaves out what was read: at night the electricity used is {night['average_rate']}"
+        f"{until}. Give that beside the day's figure, say on which floor it was read and that no "
+        "record tells which machine it is, and leave cleaning rounds, contracts and hours out"
+    )
+
+
+_THE_LONGEST_OVERDUE_RE = re.compile(
+    r"\b(?:most|longest|furthest|earliest|oldest)[\s-]+(?:over\s?-?due|late|lapsed|past)\b|"
+    r"\b(?:longest|furthest|earliest|oldest)\b[^.\n]{0,40}\b(?:lapsed|overdue|past\s+(?:its|their))\b|"
+    r"\boverdue\s+(?:the\s+)?longest\b",
+    re.IGNORECASE,
+)
+
+
+def not_the_longest_overdue(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say when a later one is called the longest overdue, or "" (BUG-2414)."""
+    results = [s.get("result") or {} for s in steps if s.get("tool") == "what_is_due"]
+    result = next((r for r in reversed(results) if r.get("the_longest_overdue_of_all")), None)
+    said = _HYPHENS_RE.sub("-", str(answer or ""))
+    found = _THE_LONGEST_OVERDUE_RE.search(said) if result else None
+    if not result or not found:
+        return ""
+    first = result["the_longest_overdue_of_all"]
+    near = said[max(0, found.start() - 160) : found.end() + 160]
+    dates = re.findall(r"\b20\d\d-\d\d-\d\d\b", near)
+    if not dates or str(first["due"]) in dates:
+        return ""
+    for line in result.get("registers") or []:
+        of_it = (line.get("longest_overdue") or [{}])[0].get("due")
+        if of_it in dates and str(line.get("register")).lower()[:8] in near.lower():
+            return ""  # the longest overdue of its own register
+    return (
+        f"the longest overdue is {first.get('what')}, due {first['due']} ({first.get('register')}), "
+        f"and not one that was due {dates[0]}"
     )
 
 
@@ -641,11 +1108,105 @@ def ground_floor_taken_for_another(answer: str, steps: Sequence[Dict[str, Any]])
     )
 
 
+#: "Give me yesterday's average for each floor"
+_FOR_EACH_FLOOR_RE = re.compile(
+    r"\b(?:for|on|of|per|by|across)?\s*(?:each|every)\s+(?:floor|level|storey)\b|"
+    r"\b(?:per|by)\s+(?:floor|level|storey)\b",
+    re.IGNORECASE,
+)
+
+
+def floors_without_figure(question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """The floors' figures that were read and an answer on each floor does not give, or "".
+
+    "Give me yesterday's average for each floor" had its averages, and was told that how often
+    the sensors report is not recorded: the question before it (BUG-2441).
+    """
+    if not _FOR_EACH_FLOOR_RE.search(question or ""):
+        return ""
+    held = [
+        (s.get("result") or {}) for s in steps
+        if s.get("tool") == "rank_places" and (s.get("result") or {}).get("floors")
+    ]  # fmt: skip
+    rows = held[-1]["floors"] if len(held) == 1 else []
+    figures = {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", _plain(answer))}
+
+    def said(value: Any) -> bool:
+        return any(abs(f - float(value)) <= 0.06 or f == round(float(value)) for f in figures)
+
+    missing = [r for r in rows if isinstance(r.get("value"), (int, float)) and not said(r["value"])]
+    if not missing or len(rows) > _MOST_LISTED:
+        return ""
+    unit = str(held[-1].get("unit") or "")
+    names = "; ".join(f"{r.get('floor')} {r['value']:g} {unit}".strip() for r in missing)
+    return (
+        f"it was asked for a figure of each floor and leaves out what rank_places returned: {names}. "
+        "Answer this question, not the one before it: give the figure of each floor"
+    )
+
+
+def ended_left_out(question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What ended by its own date and is not marked so, that an answer leaves out, or "" (BUG-2438)."""
+    if not _ASKS_FOR_THEM_RE.search(question or "") or _ASKS_FOR_SOME_RE.search(question or ""):
+        return ""
+    held = [(s.get("result") or {}).get("ended_as_well_whatever_their_status") for s in steps]
+    rows = next((h for h in reversed(held) if h), [])
+    said = _plain(answer)
+    lines = said.splitlines()
+    missing = [r for r in rows if not _named(r, said, lines)]
+    if not missing or len(rows) > _MOST_LISTED:
+        return ""
+    names = "; ".join(
+        f"{r.get('id')} {r.get('name') or ''} (ended {r.get('ended_on')}, marked "
+        f"{r.get('marked_as') or 'nothing'})"
+        for r in missing
+    )
+    return (
+        f"it leaves out what has ended by its own date and is not marked so: {names}. Name them too"
+    )
+
+
+#: What is not done by now, where work that is still to come is no part of the question.
+_ASKS_WHAT_IS_NOT_DONE_RE = re.compile(
+    r"\boutstanding\b|\bbeen\s+(?:inspected|tested|checked|serviced|examined)\b", re.IGNORECASE
+)
+
+
+def coming_left_out(question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """Work due soon that an answer on work to do leaves out beside what is late, or "".
+
+    "Which risk assessments need doing before February?" named the two that are overdue, and not
+    the one due in January (BUG-2406).
+    """
+    if _ASKS_WHAT_IS_LATE_RE.search(question or "") or _SAYS_SOME_RE.search(answer or ""):
+        return ""
+    if _ASKS_WHAT_IS_NOT_DONE_RE.search(question or ""):
+        return ""
+    looked = [
+        s for s in steps
+        if s.get("tool") == "what_is_due" and (s.get("arguments") or {}).get("about")
+    ]  # fmt: skip
+    rows = (looked[-1].get("result") or {}).get("due_soon") or [] if looked else []
+    said = _plain(answer)
+    lines = said.splitlines()
+    missing = [
+        r for r in rows if not _named({"id": r.get("id"), "name": r.get("what")}, said, lines)
+    ]
+    if not missing or len(rows) > _MOST_LISTED:
+        return ""
+    names = "; ".join(f"{r.get('what')} (due {r.get('due')})" for r in missing)
+    return f"it leaves out what is still to come by the day asked about: {names}. Name it as well"
+
+
 def rows_left_out(question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
     """The records an answer leaves out of a list it gives as whole, in words, or ""."""
     if not _ASKS_FOR_THEM_RE.search(question or "") or _ASKS_FOR_SOME_RE.search(question or ""):
         return ""
     if _SAYS_SOME_RE.search(answer or ""):
+        return ""
+    if _ASKS_WHAT_IS_LATE_RE.search(question):
+        # Seven of ten had lapsed and were named. Sent back for the other three, it began with
+        # "the three records that were omitted in the first answer" (BUG-2395).
         return ""
     lookups = [s for s in steps if s.get("tool") == "query_records" and s.get("status") == "ok"]
     if len(lookups) != 1:

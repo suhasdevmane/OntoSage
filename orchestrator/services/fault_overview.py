@@ -309,6 +309,9 @@ async def _last_sweep() -> Optional[datetime]:
     return datetime.fromtimestamp(ended, timezone.utc).replace(tzinfo=None) if ended else None
 
 
+_GAP_IN_THE_READINGS = "anomaly:dropout"
+
+
 async def _sensor_faults(events: Any, now: datetime) -> Source:
     """The sensors at fault now, and how many were in the last day and no longer are.
 
@@ -337,7 +340,10 @@ async def _sensor_faults(events: Any, now: datetime) -> Source:
             for row in _rows(await events.execute_query(sql)):
                 since, uuid = _col(row, 3, "start_dt"), str(_col(row, 2, "subject_uuid") or "")
                 until = _parse_dt(str(_col(row, 4, "end_dt") or ""))
-                if until and until < seen_since:
+                # A gap is logged between two readings: its end is the sensor sending again. On a
+                # building switched on this morning 927 had "stopped reporting", all of them
+                # sending. Who is silent now is for the stores to say (BUG-2277).
+                if until and (until < seen_since or kind == _GAP_IN_THE_READINGS):
                     over.add(uuid)
                     continue
                 held = by_kind.setdefault(kind, {})

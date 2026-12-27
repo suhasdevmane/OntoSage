@@ -48,6 +48,9 @@ pytestmark = pytest.mark.unit
 
 REPO = Path(__file__).resolve().parents[1]
 SCHEMA = REPO / "ontology" / "ontosage_schema.ttl"
+#: Beside the tests: under ``scripts/outputs`` git leaves it out, and a clone asked a graph on
+#: port 7200 for it and failed.
+SNAPSHOT = REPO / "tests" / "fixtures" / "register_reach_snapshot.json"
 
 
 def _harness():
@@ -64,7 +67,7 @@ def _harness():
 @pytest.fixture(scope="module")
 def reach():
     harness = _harness()
-    return harness.Reach(harness.load_schema(SCHEMA), harness.load_snapshot())
+    return harness.Reach(harness.load_schema(SCHEMA), harness.load_snapshot(SNAPSHOT))
 
 
 #: (row, question, the register that holds the answer, a register that must ALSO be handed

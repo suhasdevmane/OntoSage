@@ -11,7 +11,7 @@ import pytest
 
 from orchestrator.services import record_registry as rr
 from orchestrator.services.agent import catalogue as cat
-from orchestrator.services.agent import loop
+from orchestrator.services.agent import complete, loop
 from orchestrator.services.agent import second_attempt, suitable
 from orchestrator.services.agent import toolbox as tb
 from orchestrator.services.agent.readings import Newest
@@ -499,3 +499,59 @@ def test_a_limit_under_another_name_is_refused_and_not_passed_over(find, reading
     result = find(readings=[reading])
     assert result["status"] == tb.BAD_ARGUMENTS and "lowest" in result["error"]
     assert result.get("not_known") == named
+
+
+FREE_ON_7 = "Which rooms on the seventh floor are free from 2 to 3 this afternoon?"
+
+
+@pytest.mark.parametrize(
+    "question, given",
+    [
+        (FREE_ON_7, ["Room 7.02", "Room 7.04"]),
+        ("How many bookings are there on floor 7 at 2?", None),
+    ],
+)
+def test_the_bookings_of_a_floor_come_with_the_rooms_that_have_none(graph, question, given):
+    """The model worked out the free rooms from the bookings and named nine of thirteen."""
+    box = tb.Toolbox(
+        sparql=runner(graph), reader=Reader(), namespace=NS, building_id="bx",
+        tz="Europe/London", now=lambda: NOW, events=Log([_booked("7.01")]), question=question,
+    )  # fmt: skip
+    day = {"start": "2026-08-12T14:00", "end": "2026-08-12T15:00"}
+    got = asyncio.run(box.call("query_events", {"kind": "booking", "place": "floor 7", **day}))
+    free = got.get("rooms_with_nothing_booked")
+    if given is None:
+        assert free is None
+        return
+    # 7.01 is booked, 7.03 has a lecture, and nobody works in the toilet or the fire exit.
+    assert free == {"how_many": 2, "of": 4, "rooms": given}
+    steps = [{"tool": "query_events", "status": got["status"], "result": got}]
+    left = complete.rooms_left_out(question, "Room 7.02 is free.", steps)
+    assert left == "All 2: Room 7.02; Room 7.04."
+    assert complete.rooms_left_out(question, "Rooms 7.02 and 7.04 are free.", steps) == ""
+
+
+@pytest.mark.parametrize(
+    "question, said",
+    [
+        ("Which rooms on the first floor are free this afternoon?", True),
+        ("What rooms are available next Tuesday?", True),
+        ("Which rooms are free and quiet this afternoon?", False),
+        ("Which rooms are free for ten people?", False),
+        ("Is Room 7.02 free?", False),
+    ],
+)
+def test_only_a_question_about_being_free_gets_the_rooms_without_a_booking(question, said):
+    assert complete.asks_only_what_is_free(question) is said
+
+
+def test_the_rooms_beyond_the_ones_described_are_named():
+    many = [cat.Place(iri=f"{NS}R{n}", label=f"Room {n}", kind="room") for n in range(101, 116)]
+    need = suitable.Need("free", "free", met={r.iri: True for r in many})
+    found = suitable.combine(many, [need])
+    got = suitable.result_of(found, [need], 15, 0, "the building", (tb.OK, tb.NOTHING_MATCHED))
+    assert len(got["rooms"]) == suitable.SHOWN and len(got["all_that_meet_it"]) == 15
+    steps = [{"tool": "find_rooms", "status": tb.OK, "result": got}]
+    twelve = ", ".join(r["room"] for r in got["rooms"])
+    left = complete.rooms_left_out("Which rooms are free now?", f"Free: {twelve}.", steps)
+    assert left.startswith("All 15: Room 101; ") and "Room 115" in left

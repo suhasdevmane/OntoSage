@@ -260,3 +260,21 @@ async def test_a_referent_the_building_holds_still_resolves():
     for query in ("What is the temperature in room 5.01?", "How busy is floor 3?"):
         res = await _resolver(exists=True).resolve(query, [], "http://x#", "B")
         assert res.status in (rr.RESOLVED, rr.AMBIGUOUS), (query, res)
+
+
+@pytest.mark.parametrize(
+    "question, named",
+    [
+        ("What's a heat pump?", False),
+        ("what is an air handling unit", False),
+        ("Can you explain, what is a chiller for?", False),
+        ("Where is the heat pump?", True),
+        ("What is the heat pump doing?", True),
+        ("What is a heat pump 3 running at?", True),
+    ],
+)
+def test_asking_what_a_word_means_names_no_unit_of_the_building(question, named):
+    """BUG-2274: "What's a heat pump?" was told that a heat pump does not exist here."""
+    from orchestrator.services.referent_resolver import detect_typed_referent
+
+    assert (detect_typed_referent(question) is not None) is named

@@ -55,6 +55,8 @@ class Bucket:
     index: int
     n: int
     mean: float
+    low: Optional[float] = None
+    high: Optional[float] = None
 
 
 class StoreReader:
@@ -170,19 +172,29 @@ class StoreReader:
         return sum(a.excluded for a in rows)
 
     async def buckets(
-        self, points: Sequence[Point], start: datetime, end: datetime, seconds: int
+        self,
+        points: Sequence[Point],
+        start: datetime,
+        end: datetime,
+        seconds: int,
+        extremes: bool = False,
     ) -> Tuple[Dict[str, List[Bucket]], Dict[str, str]]:
-        """Each point's mean over consecutive slices of the window."""
+        """Each point's mean over consecutive slices of the window, and its ends when wanted."""
         from orchestrator.services.aggregate_lane import run_buckets
 
         window, bands = self._window(start, end), self._bands(points)
         rows, failed = await self._run(
-            points, lambda adapter, uuids: run_buckets(adapter, uuids, window, seconds, bands)
+            points,
+            lambda adapter, uuids: run_buckets(
+                adapter, uuids, window, seconds, bands, **({"extremes": True} if extremes else {})
+            ),
         )
         out: Dict[str, List[Bucket]] = {}
         for b in rows:
             if b.n:
-                out.setdefault(b.uuid, []).append(Bucket(b.index, b.n, b.total / b.n))
+                out.setdefault(b.uuid, []).append(
+                    Bucket(b.index, b.n, b.total / b.n, b.low, b.high)
+                )
         for series in out.values():
             series.sort(key=lambda b: b.index)
         return out, failed

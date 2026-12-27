@@ -828,6 +828,30 @@ _LOCATIVE_ANAPHOR_RE = re.compile(
 _BARE_IT_RE = re.compile(r"\bit\b", re.IGNORECASE)
 
 
+#: "How long would it take me to get to ...", "is it possible to book a ...".
+_IT_OF_NOTHING_RE = re.compile(
+    r"\bit\b(?=\s+(?:(?:usually|normally|really|still|ever)\s+)?(?:(?:be|is|was)\s+)?(?:(?:take|takes|took|cost|"
+    r"costs)(?:\s+(?!to\b)\w+){0,2}|(?:possible|okay|ok|fine|safe|worth\s+it|better|best|easy|easier|hard|"
+    r"quicker|faster|cheaper|allowed|too\s+late|necessary|legal|acceptable)(?:\s+for\s+\w+)?)\s+to\s+\w+"
+    r"\s+\w+)",
+    re.IGNORECASE,
+)
+_POINTS_BACK_RE = re.compile(
+    r"\b(?:it|its|there|that|this|those|these|them|they|same|one|ones|here|again|instead)\b",
+    re.IGNORECASE,
+)
+
+
+def says_it_of_nothing(latest: str) -> bool:
+    """Whether the only "it" of a question stands for nothing said before.
+
+    "How long would it take me to get from the entrance to the top floor?", after a prayer room
+    on another floor, was put in full with that room in it and refused for the room (BUG-2429).
+    """
+    left, times = _IT_OF_NOTHING_RE.subn(" ", latest or "")
+    return times == 1 and not _POINTS_BACK_RE.search(left)
+
+
 def acts_on_previous_result(latest: str) -> bool:
     """True for 'plot that', 'forecast it', 'compare both': the previous RESULT is the referent."""
     return bool(_ACTS_ON_PREVIOUS_RESULT_RE.search(latest or ""))

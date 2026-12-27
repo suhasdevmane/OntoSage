@@ -263,6 +263,7 @@ def test_somebody_sent_to_a_closed_building_is_told_in_one_last_sentence():
     )
     assert word("Where can I print?", answer="It is closed.") == ""
     assert word("Which floor is the printer on?") == ""
+    assert word("The fire alarm is going off, what do I do?") == ""
     assert word("How warm is my room?", steps=[{"tool": "read_now", "status": "ok"}]) == ""
     assert word("Where can I print?", now=datetime(2026, 8, 20, 9, 0)) == ""
 
@@ -308,3 +309,47 @@ def test_a_room_free_of_bookings_in_a_closure_comes_with_the_closure(monkeypatch
 )
 def test_a_closure_touches_a_period_by_its_hours(start, end, found):
     assert len(asyncio.run(closures.between(box(), start, end))) == found
+
+
+def _warranties():
+    book = reg.Registers()
+    book.rows["Warranty"] = [
+        reg.Record(
+            f"b#{i}",
+            "Warranty",
+            i,
+            {"effectiveFrom": "2024-01-01", "effectiveTo": to, "recordStatus": state,
+             "coveredScope": scope},
+        )
+        for i, to, state, scope in (
+            ("W-1", "2026-09-30", "active", "Air handler 1"),
+            ("W-2", "2029-12-13", "active", "Solar panels"),
+            ("W-3", "2024-09-30", "expired", "Lift"),
+            ("W-4", "2026-03-14", "void", "Generator"),
+        )
+    ]  # fmt: skip
+    return book
+
+
+def test_a_register_in_a_few_lines_compares_its_last_days_with_today():
+    """Two units out of warranty for three months were listed as covered: their rows said so."""
+    glance = _warranties().at_a_glance("Warranty", now="2026-12-27 08:00")
+    held = glance["which_hold_now"]
+    assert [(r["id"], r["what"]) for r in held["in_force_now"]["rows"]] == [("W-2", "Solar panels")]
+    assert held["over_and_still_marked_as_on"] == [
+        {
+            "id": "W-1",
+            "what": "Air handler 1",
+            "ended": "2026-09-30",
+            "status_says": "active",
+        }
+    ]
+    assert held["already_over"] == 3
+    assert "not_finished" not in glance
+
+
+def test_a_log_whose_open_rows_have_no_end_keeps_its_list_of_unfinished_ones():
+    book = _warranties()
+    del book.rows["Warranty"][1].fields["effectiveTo"]
+    glance = book.at_a_glance("Warranty", now="2026-12-27 08:00")
+    assert "which_hold_now" not in glance and "not_finished" in glance

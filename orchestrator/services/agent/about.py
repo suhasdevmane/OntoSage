@@ -28,6 +28,8 @@ _NOT_A_FACT = frozenset({"label", "factbasis", "definition", "example"})
 _EMPTY_RE = re.compile(
     r"^\W*(?:n\.?/?a\.?|unkn?ow\w*(?:\W+n\.?/?a\.?)?|tbc|tbd|none|not\s+known)\W*$", re.I
 )
+#: The name of an unnamed node, which an export wrote down as if it were the value.
+_NODE_ID_RE = re.compile(r"^(?:_:)?[a-z]?[0-9a-f]{24,}(?:b\d+)?$")
 
 
 def _in_words(prop: str) -> str:
@@ -49,6 +51,8 @@ async def look(tools: Any) -> Dict[str, Any]:
             name = _in_words(str(row["p"]["value"]))
             said = " ".join(str(row["o"]["value"]).split())
             if name.replace(" ", "") in _NOT_A_FACT or not said or _EMPTY_RE.match(said):
+                continue
+            if _NODE_ID_RE.match(said):
                 continue
             if said not in recorded.setdefault(name, []):
                 recorded[name].append(said[:400])

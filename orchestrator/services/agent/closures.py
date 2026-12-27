@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from shared.utils import get_logger
 
-from . import question_notes
+from . import opening, question_notes
 
 logger = get_logger(__name__)
 
@@ -128,10 +128,19 @@ _GONE_BY_RE = re.compile(
 _FOR_THEMSELVES_RE = re.compile(r"\b(?:i|i'm|i\u2019m|we|my|me|us|our)\b", re.IGNORECASE)
 #: Somebody who means to go to a place, and not to know something about it.
 _GOES_THERE_RE = re.compile(
-    r"\bwhere\b|\b(?:can|could|may|should)\s+(?:i|we|my\s+\w+)\b(?!\s+(?:fit|seat|expect|call|contact))|"
+    r"\bwhere\b|\b(?:can|could|may|should)\s+(?:i|we|my\s+\w+)\b(?!\s+(?:fit|seat|expect|call|contact|"
+    r"have(?!\s+(?:an?|the|our)\s+(?:\w+\s+){0,2}(?:room|space|desk|place|table|hall|lab))|"
+    r"bring|take|smoke|vape|hang|paint|drill))|"
     r"\b(?:is|are)\s+there\s+(?:an?y?|some\w*)\b|\b(?:nearest|closest|somewhere|anywhere)\b|"
-    r"\b(?:i|we)(?:'m|'re|\u2019m|\u2019re|\s+am|\s+are)?\s+(?:need|want|look(?:ing)?\s+for|coming|going|meeting)\b|"
+    r"(?<!\bdo\s)(?<!\bdid\s)\b(?:i|we)(?:'m|'re|\u2019m|\u2019re|\s+am|\s+are)?\s+(?:need|want|look(?:ing)?\s+for|coming|going|meeting(?=\s+(?:in|at|with|my|a|the\s+team|some\w+|up)\b))\b|"
     r"\bwhat\s+do\s+i\s+do\b",
+    re.IGNORECASE,
+)
+#: Somebody who is there, whatever the hours say, and has no use for them.
+_IN_AN_EMERGENCY_RE = re.compile(
+    r"\b(?:alarms?|fire|smoke|gas\s+(?:leak|smell)|smell\w*\s+(?:of\s+)?gas|emergency|evacuat\w+|"
+    r"injur\w+|hurt|bleeding|unconscious|collapsed|fainted|ambulance|first[\s-]aid\w*|defibrillator|"
+    r"flood\w*|trapped|stuck\s+in)\b",
     re.IGNORECASE,
 )
 #: Nothing was found to go to.
@@ -144,6 +153,10 @@ _HAS_NONE_RE = re.compile(
 _NAMES_A_PLACE = frozenset(
     {"find_facility_or_topic", "find_places", "find_rooms", "search_everything", "query_events"}
 )
+
+
+#: Where a lookup says the time it was made for.
+_WHEN_ASKED = ("free_from", "start", "date_from")
 
 
 def change_the_answer(question: str, history: Sequence[Dict[str, Any]] = ()) -> bool:
@@ -162,12 +175,14 @@ def change_the_answer(question: str, history: Sequence[Dict[str, Any]] = ()) -> 
 
 async def last_word(tools: Any, question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
     """One sentence for somebody sent to a place of a building that is closed now, or ""."""
-    if re.search(r"\bclos(?:ed|ure)", answer or "", re.IGNORECASE):
+    if re.search(r"\bclos(?:ed|ure)|\b(?:not|next)\s+opens?\b|opening\s+hours", answer or "", re.I):
         return ""
     if not _FOR_THEMSELVES_RE.search(question or "") or not _GOES_THERE_RE.search(question):
         return ""  # what the wifi is called, or how many a room holds, is so while it is shut
     if _HAS_NONE_RE.search((answer or "").strip().split("\n")[0]):
         return ""
+    if _IN_AN_EMERGENCY_RE.search(question):
+        return ""  # "the fire alarm is going off, what do I do?" is not told the opening hours
     if not any(s.get("tool") in _NAMES_A_PLACE and s.get("status") == "ok" for s in steps):
         return ""
     try:
@@ -176,13 +191,95 @@ async def last_word(tools: Any, question: str, answer: str, steps: Sequence[Dict
         return ""
     whole = [c for c in await between(tools, here, here) if c["_whole"]]
     if not whole:
-        return ""
+        return await _not_open_today(tools, question, here, steps)
     until = datetime.strptime(whole[0]["to"], "%Y-%m-%d %H:%M")
     asked = [str((s.get("arguments") or {}).get("free_from") or "") for s in steps]
     if any(a[:10] > f"{until:%Y-%m-%d}" for a in asked if a):
         return ""  # a room for a day after it
     why = f" ({whole[0]['why']})" if whole[0]["why"] else ""
     return f"The building is closed until {until.day} {until:%B %Y, %H:%M}{why}."
+
+
+async def _not_open_today(
+    tools: Any, question: str, here: str, steps: Sequence[Dict[str, Any]]
+) -> str:
+    """The same for a day of the week on which the building's own hours have it shut, or ""."""
+    now = datetime.fromisoformat(here.replace(" ", "T"))
+    asked = [str((s.get("arguments") or {}).get(k) or "") for s in steps for k in _WHEN_ASKED]
+    if not any(d.date() == now.date() for d in opening.days_asked(question, now)):
+        return ""
+    if any(a[:10] != f"{now:%Y-%m-%d}" for a in asked if re.match(r"\d{4}-\d\d-\d\d", a)):
+        return ""  # a place for another day
+    hours = await opening.of_the_building(tools)
+    if hours.week is None or hours.week[now.weekday()]:
+        return ""  # late on a day it is open, whoever asks is inside or knows the time
+    again = opening.next_open(hours.week, now)
+    return f"The building's recorded opening hours have none for {opening.DAYS[now.weekday()]}" + (
+        f"; it next opens on {again}." if again else "."
+    )
+
+
+async def _hours_now(tools: Any, here: str, question: str = "") -> str:
+    """Whether the building is open, by its recorded hours, at the time asked about or now."""
+    hours = await opening.of_the_building(tools)
+    if hours.week is None:
+        return ""
+    now = datetime.fromisoformat(here.replace(" ", "T"))
+    return (
+        f'Recorded opening hours: "{hours.text}", which is {opening.in_words(hours.week)}. '
+        + " ".join(opening.at_the_time_asked(hours, question, now))
+        + " When the time asked about is outside them, say so in one sentence. That is not the "
+        "whole answer: go on to the rooms, the places, the person or the figure asked for, as on "
+        "a day it is open."
+    )
+
+
+async def _open_after(tools: Any, closure: Dict[str, Any]) -> str:
+    """The hours of the day a closure of the building ends on, by the recorded week.
+
+    "And the day after?" New Year's Day was answered with the hours of Monday to Friday. It is a
+    Saturday, and the closure ends at eight that morning.
+    """
+    hours = await opening.of_the_building(tools)
+    if hours.week is None:
+        return ""
+    until = datetime.strptime(closure["to"][:16], "%Y-%m-%d %H:%M")
+    ends = until.replace(hour=0, minute=0) + timedelta(days=1)
+    left = opening.open_then(hours.week, until, ends)
+    name = f"{until:%A %Y-%m-%d}"
+    if left and until < ends:
+        said = " and ".join(f"{a:%H:%M} to {b:%H:%M}" for a, b in left)
+        return f"; {name} is then open {said}"
+    again = opening.next_open(hours.week, until)
+    return f"; it next opens on {again}" if again else ""
+
+
+#: "The building is currently closed, so no new electricity readings are being taken."
+_CLOSED_SO_NONE_RE = re.compile(
+    r"(\b(?:closed|closure|shut)\b[^.!?\n]*?)\s*(?:[,;\u2014\u2013-]\s*)?\b(?:so|and\s+so|therefore|"
+    r"which\s+means|meaning|hence)\b[^.!?\n]*?\bno\b[^.!?\n]{0,40}\b(?:readings?|measurements?|data|"
+    r"sensors?|doors?|records?)\b[^.!?\n]*(?=[.!?\n]|$)",
+    re.IGNORECASE,
+)
+
+
+#: "Because the building is closed until 4 January, no current usage is recorded for that time."
+_NONE_AS_CLOSED_RE = re.compile(
+    r"(?:^|(?<=[.!?\n]))[ \t]*(?:because|since|as)\s+the\s+\w+\s+is\s+(?:currently\s+|now\s+)?(?:closed|shut)\b"
+    r"[^.!?\n]*?,\s*(?:there\s+(?:is|are)\s+)?no\b[^.!?\n]{0,40}\b(?:readings?|measurements?|data|usage|use|"
+    r"consumption|sensors?|records?)\b[^.!?\n]*[.!?]?",
+    re.IGNORECASE,
+)
+
+
+def not_the_reason(text: str) -> str:
+    """A text without a closure given as the reason that nothing was measured (BUG-2369).
+
+    Sensors, meters and door contacts go on in a closed building, and no record here says that
+    they stop. What is said of the closure itself is kept.
+    """
+    text = _CLOSED_SO_NONE_RE.sub(lambda m: m.group(1).rstrip(" ,;"), text or "")
+    return _NONE_AS_CLOSED_RE.sub("", text).strip() or text
 
 
 def first_day_open(question: str, whole: Sequence[Dict[str, Any]], here: str) -> str:
@@ -217,13 +314,23 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
     except Exception:  # a toolbox without a clock is a test's
         return ""
     found = await between(tools, here, ahead)
+    shut_now = any(c["_whole"] and c["from"] <= here for c in found)
+    hours = "" if shut_now else await _hours_now(tools, here, question)
     if not found:
-        return ""
+        return hours
     later = first_day_open(question, [c for c in found if c["_whole"]], here)
+    asked = opening.moments_asked(question, datetime.fromisoformat(here.replace(" ", "T")))
     lines = []
     for c in found[:_SHOW]:
         when = "CLOSED NOW" if c["from"] <= here else "still to come"
-        lines.append(f"- {when}: {c['closed']}, from {c['from']} to {c['to']} ({c['why']})")
+        then = await _open_after(tools, c) if c["_whole"] else ""
+        if asked and not any(
+            c["from"] < f"{b:%Y-%m-%d %H:%M}" and c["to"] > f"{a:%Y-%m-%d %H:%M}" for a, b in asked
+        ):
+            # "Will the doors be open at 6 pm on Saturday?" was told of the holiday that ends that
+            # morning, and that at 18:00 on the Thursday before "the doors will still be closed".
+            then = "; the time asked about is NOT in it, so it is no reason and is left out"
+        lines.append(f"- {when}: {c['closed']}, from {c['from']} to {c['to']} ({c['why']}){then}")
     return (
         "Closures this building has recorded. They override its normal opening hours, and an "
         "empty timetable or booking log does not make a closed place free to use:\n"
@@ -232,5 +339,7 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
         "its dates and what it still allows; it settles whether the place can be used then. Then "
         "answer the question itself: the usual hours, the place, the person or the figure asked "
         "for, as it holds when the building is open. An answer that gives only the closure "
-        "answers nothing but 'is it open?'." + (f"\n{later}" if later else "")
+        "answers nothing but 'is it open?'."
+        + (f"\n{later}" if later else "")
+        + (f"\n{hours}" if hours else "")
     )

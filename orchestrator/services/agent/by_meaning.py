@@ -243,6 +243,21 @@ def of_documents(found: Iterable[passages.Passage]) -> List[Entry]:
     return out
 
 
+_PLACING_WORDS = frozenset("each every both near next with from this that floor floors".split())
+
+
+def places_it_already(says: str, where: str) -> bool:
+    """Whether a text names every place its location field does, in the words around each.
+
+    "A defibrillator is held at reception, with first-aid kits in every floor's lift lobby" stood
+    beside "reception and each floor's lift lobby", and people were told of a defibrillator in
+    the lift lobby of every floor.
+    """
+    said = {re.sub(r"s$", "", w) for w in re.findall(r"[a-z0-9]{2,}", says.lower())}
+    named = [w for w in re.findall(r"[a-z]{4,}|\d+", where.lower()) if w not in _PLACING_WORDS]
+    return bool(named) and all(re.sub(r"s$", "", w) in said for w in named)
+
+
 def of_topics(facts: Iterable[Any]) -> List[Entry]:
     """What the building says of itself: facilities, and what to do when."""
     out = []
@@ -258,7 +273,8 @@ def of_topics(facts: Iterable[Any]) -> List[Entry]:
         shown = {"topic": label, "says": (answer or where)[:900]}
         for key in ("location", "phone", "email", "report_to", "service_status"):
             value = getattr(fact, key, None)
-            if value and str(value) not in shown["says"]:
+            told = key == "location" and places_it_already(shown["says"], str(value or ""))
+            if value and str(value) not in shown["says"] and not told:
                 shown[key] = str(value)[:200]
         out.append(Entry("topic", label, texts, shown, "find_facility_or_topic"))
     return out
@@ -559,6 +575,9 @@ async def in_documents(tools: Any, text: str, most: int = 4) -> List[Dict[str, A
 _IN_WORDS = ("topic", "place")
 
 
+_NUMBER_RE = re.compile(r"\d[\w.]*\w|\d")
+
+
 def that_mention(tools: Any, name: str, most: int = 3) -> List[Dict[str, str]]:
     """The topics and described places whose words hold this name, each with the sentence.
 
@@ -568,12 +587,25 @@ def that_mention(tools: Any, name: str, most: int = 3) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
     if held is None or not wanted:
         return out
+    # "Room 8411" is spoken of where its number is, and not in every sentence with a room in it.
+    numbers = [
+        re.compile(rf"(?<![\w.]){re.escape(n)}(?![\w]|\.\d)") for n in _NUMBER_RE.findall(name)
+    ]
     for entry in held.entries:
         if entry.source not in _IN_WORDS:
             continue
         # The texts it is searched by hold all of it; what is shown is cut.
         parts = (p for t in entry.texts for p in re.split(r"(?<=[.;:])\s+", t))
-        says = next((p for p in parts if p.rstrip(".") != entry.name and wanted <= stems(p)), "")
+        says = next(
+            (
+                p
+                for p in parts
+                if p.rstrip(".") != entry.name
+                and wanted <= stems(p)
+                and all(n.search(p) for n in numbers)
+            ),
+            "",
+        )
         if says:
             out.append({entry.source: entry.name, "says": says[:300]})
         if len(out) == most:

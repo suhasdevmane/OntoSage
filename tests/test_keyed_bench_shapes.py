@@ -193,3 +193,60 @@ def test_a_day_is_named_in_the_ways_an_answer_names_it():
 
     cues = day_cues(date(2026, 9, 3))
     assert {"3 September 2026", "2026-09-03", "3 Sep", "September 3"} <= set(cues)
+
+
+@pytest.mark.parametrize(
+    "counts, days",
+    [
+        # Stored each minute: a part of a day is enough, as it was for the first building.
+        ([("d1", 1440), ("d2", 320), ("d3", 40)], ["d1", "d2"]),
+        # Stored every ten minutes: 144 rows are a whole day, and 300 are never reached.
+        ([("d1", 144), ("d2", 144), ("d3", 70), ("d4", 2)], ["d1", "d2"]),
+        # Hourly.
+        ([("d1", 24), ("d2", 24), ("d3", 5)], ["d1", "d2"]),
+        ([], []),
+    ],
+)
+def test_a_day_is_covered_by_the_series_own_interval(counts, days):
+    from scripts.keyed_bench.building import covered_days
+
+    assert covered_days(counts, 300) == days
+
+
+def test_a_window_needs_what_its_series_can_give():
+    from scripts.keyed_bench.generate import enough_rows
+
+    assert enough_rows(180, 1440) == 20  # each minute: as before
+    assert enough_rows(180, 144) == 14 and enough_rows(60, 144) == 5
+    assert enough_rows(180, 24) == 4
+
+
+@pytest.mark.parametrize(
+    "said, label",
+    [
+        ("RM027 had the higher average, 1307.85 ppm; RM119 averaged 998.03 ppm.", "W"),
+        ("RM119 was higher, at 1307.85 ppm against 998.03 ppm.", "U"),
+    ],
+)
+def test_a_room_is_read_without_the_word_room(said, label):
+    key = {
+        "quantity": "co2",
+        "winner": "a",
+        "options": {
+            "a": {"cues": ["RM027 room", ""], "values": [1307.9]},
+            "b": {"cues": ["RM119 room", None], "values": [998.0]},
+        },
+    }
+    assert score.score_choice(key, said)["label"] == label
+
+
+def test_a_room_said_without_the_word_room_is_named_in_a_list_too():
+    from scripts.keyed_bench.generate import room_code
+    from scripts.keyed_bench.score_shapes import said_at
+
+    assert room_code("RM027 room") == "RM027"
+    assert room_code("RM007B storage") == "RM007B"
+    assert said_at("- rm027: 1307.9 ppm", ["RM027 room"]) is not None
+    assert said_at("- rm0271: 1307.9 ppm", ["RM027 room"]) is None
+    # A kind with no number of its own is not a name.
+    assert said_at("the meeting was long", ["Meeting room"]) is None

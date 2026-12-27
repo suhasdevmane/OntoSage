@@ -151,7 +151,7 @@ Rules:
 6. To count records use query_records and report "matched" or "counts"; do not count rows yourself. Give it dates only when the question names a period. If it says "rows_not_shown", the rows are not the whole list: give the names it lists, or say how many more there are. For room bookings, work orders and arrivals in a period use query_events; everything else that is scheduled, timetabled or due is in a register. To compare two fields of a record, to find the oldest or the longest, or to find what happens again and again, use query_tables.
 7. Do not treat a related quantity as the one asked about: occupancy is not capacity, an empty room is not a room that is free to book, and what an asset is worth is not what its repair costs. If only the related one is recorded, say that the one asked about is not.
 8. When records disagree, say so and give each record's date. Do not pick one silently.
-9. Whether a reading is good, comfortable, too high or too low is judged by the result's "recommended_range", and the answer names its source. If the result has none, give the reading and say no limit is held for it.
+9. Whether a reading is good, comfortable, too high or too low is judged by the result's "the_buildings_documents_say" when it has one, and else by its "recommended_range", and the answer names the source. If the result has neither, give the reading and say no limit is held for it.
 10. If the question cannot be fully answered, say what the tools did establish and what they did not.
 11. If the question is about a place it does not name ("my office", "in here") and nothing above says which place that is: when the answer differs from room to room (a reading, a size, a booking), ask which one, in one sentence, and look nothing up; when it is the same for every room (how a thing works, whether it is automatic, what is allowed, who looks after it), look it up and answer it without asking. For "the nearest" with no place known, name the ones there are and where each is, and then ask which floor the person is on.
 12. A follow-up ("and there?", "what about the day before?") keeps the subject, the place, the quantity and the period of the question before it, except for the part it changes. Say which place and period you used.
@@ -319,7 +319,10 @@ def established(steps: List[Dict[str, Any]], text: str = "") -> Dict[str, Any]:
         return base
     last = (data or ran)[-1]
     found_some = any(s.get("status") == OK for s in data)
-    declines = bool(text) and _reads_as_a_refusal(text)
+    # "No room is recorded as holding 20" is what the lookup itself said, beside the free rooms.
+    told = [s.get("result") for s in data]
+    said_so = any(isinstance(r, dict) and r.get("_goes_with_too") for r in told)
+    declines = bool(text) and not said_so and _reads_as_a_refusal(text)
     if not declines and (last.get("status") == OK or found_some):
         return {**base, "found": True}
     for status in (NO_ROWS, NOT_FOUND, NOTHING_MATCHED):

@@ -31,10 +31,10 @@ def _exec_factory(exists_uris, suggest_uris):
     """Return an async SPARQL exec that answers existence vs suggestion queries."""
 
     async def _exec(query: str) -> dict:
-        # The suggestion query is the only one that reads every triple; the labels are read by "?l".
+        # The suggestion query is the only one that stops at 400; the labels are read by "?l".
         if "rdfs:label ?l" in query:
             return {"results": {"bindings": [{"l": {"value": u}} for u in exists_uris]}}
-        if "?s ?p ?o" in query:
+        if "LIMIT 400" in query:
             return _sparql_json(*suggest_uris)
         return _sparql_json(*exists_uris)
 
@@ -245,3 +245,43 @@ async def test_a_word_shaped_token_that_DOES_exist_still_resolves():
     )
     assert res.status == rr.RESOLVED
     assert res.referent == "Atrium"
+
+
+# ── A building whose rooms are not numbered "5.28" ───────────────────────────
+
+
+@pytest.fixture
+def rooms_named_by_code(monkeypatch):
+    """The map of a building whose rooms are RM101, RM102 ... on two floors."""
+    from orchestrator.services.agent import catalogue
+
+    places = {
+        f"{_NS}RM{n}": catalogue.Place(f"{_NS}RM{n}", "room", label=f"RM{n}", floor=n // 100)
+        for n in (101, 102, 149, 201, 202, 249)
+    }
+    held = type("Book", (), {"places": places})()
+    monkeypatch.setattr(catalogue._KEPT, "held", lambda _ns: held)
+
+
+async def test_rooms_that_are_like_it_are_offered_whatever_their_form(rooms_named_by_code):
+    """BUG-2419: every triple was read, 11 s, for a room "5.28", which no room here is like."""
+    asked = []
+
+    async def _exec(query):
+        asked.append(query)
+        return _sparql_json()
+
+    res = await ReferentResolver(_exec).resolve("CO2 level in Room 1499", [], _NS, "A Building")
+    assert res.status == NOT_FOUND and "RM149" in res.suggestions
+    assert "Did you mean one of these" in res.message and "**" in res.message
+    assert not any("?s ?p ?o" in q for q in asked), "no scan of every triple"
+    far = await ReferentResolver(_exec).resolve("CO2 level in Room 8888", [], _NS, "A Building")
+    assert "Rooms here are named like **RM101" in far.message
+
+
+async def test_a_room_on_the_map_is_known_without_a_query(rooms_named_by_code):
+    async def _exec(_q):
+        raise AssertionError("the map holds it")
+
+    res = await ReferentResolver(_exec).resolve("temperature in Room 149", [], _NS)
+    assert res.status == RESOLVED

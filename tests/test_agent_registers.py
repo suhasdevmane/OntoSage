@@ -494,3 +494,22 @@ def test_one_row_shown_of_several_comes_with_the_names_of_all():
     assert list(said).index("names_of_all") < list(said).index("one_of_them")
     (alone,) = book.saying("chair")
     assert alone["name"] == "Chair" and "names_of_all" not in alone
+
+
+def test_a_row_called_due_whose_day_has_passed_is_said_to_be_late_whatever_is_asked():
+    """ "The biggest risks" had two that were "due", months after their day."""
+    book = reg.Registers()
+    book.rows["Risk"] = [
+        reg.Record("b#R-1", "Risk", "Lone working", {"dueDate": "2026-09-20", "recordStatus": "due"}),
+        reg.Record("b#R-2", "Risk", "Legionella", {"dueDate": "2027-02-02", "recordStatus": "current"}),
+    ]  # fmt: skip
+    book.titles["Risk"] = "Risk"
+
+    async def held():
+        return book, []
+
+    tools = tb.Toolbox(sparql=None, reader=None, question="What are the biggest risks?")
+    tools._book = held
+    tools._now = lambda: datetime(2026, 12, 25, 21, tzinfo=timezone.utc)
+    late = asyncio.run(tools.query_records("Risk"))["past_their_due_date"]
+    assert [r["name"] for r in late["rows"]] == ["Lone working"]

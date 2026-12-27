@@ -399,9 +399,31 @@ def _positions(text: str, cues: Sequence[str]) -> List[int]:
 _LOCATIVE_TAIL_RE = r"^\s*(?:[a-z]+\s+){0,2}(?:in|at|for|during|on)\s+(?:the\s+)?$"
 
 
+#: "Because 1239.81 ppm is higher than 1233.36 ppm, 10 August was higher": two figures are compared,
+#: and the name after them is the subject of what follows.
+_FIGURES_COMPARED_RE = re.compile(
+    r"\b(?:because|since|as)?\s*[\d.,]+\s*[^\s\d]{0,8}\s+(?:is|was)\s+\w+\s+than\s+[\d.,]*\d"
+    r"(?:\s*[^\s\d,.;]{1,8})?(?=\s*[,;.]|\s*$)[,;]?"
+)
+
+
+#: "Within the range for a lively space but above the limit for an office" sets a side against a
+#: guideline, not against the other side.
+_AGAINST_A_LIMIT_RE = re.compile(
+    r"\b(?:above|below|over|under|within|exceed(?:s|ed|ing)?|(?:higher|lower|more|less|greater)\s+than)"
+    r"\s+(?:the\s+|its\s+|a\s+)?(?:[\w-]+\s+){0,3}(?:limits?|ranges?|thresholds?|guidelines?|targets?|"
+    r"levels?\s+recommended|recommendations?|maximum|minimum|standards?)\b[^,;]*"
+)
+
+
 def _tight_ranges(text: str) -> str:
     """``13:00 - 17:00`` written as ``13:00-17:00``, so a time range matches however it is spaced."""
     return re.sub(r"(?<=\d)\s+(?:-|to)\s+(?=\d)", "-", text)
+
+
+def _only_the_two(sentence: str) -> str:
+    """A sentence without what it compares other than the two sides."""
+    return _AGAINST_A_LIMIT_RE.sub(" ", _FIGURES_COMPARED_RE.sub(" ", sentence))
 
 
 def _first_after(spot: int, pos_a: Sequence[int], pos_b: Sequence[int]) -> Optional[str]:
@@ -460,6 +482,15 @@ def _choice_in(sentence: str, cues_a: Sequence[str], cues_b: Sequence[str]) -> O
     return other[subject] if flip else subject
 
 
+def also_without_its_kind(cues: Sequence[Optional[str]]) -> List[str]:
+    """The names a side goes by, and "RM027" beside "RM027 room", which is how it is said."""
+    said = [c for c in cues if c]
+    short = [re.sub(r"\s+(?:room|zone|space)$", "", c, flags=re.IGNORECASE) for c in said]
+    names = list(dict.fromkeys([*said, *(s for s in short if re.search(r"\d", s))]))
+    # "RM163K" is another room than "RM163K-B", and a key had cut the one to the other.
+    return [n for n in names if not any(o.lower().startswith(f"{n.lower()}-") for o in names)]
+
+
 def choice(text: str, cues_a: Sequence[str], cues_b: Sequence[str]) -> Optional[str]:
     """Which of two named things the text says was higher: ``"a"``, ``"b"`` or None.
 
@@ -477,7 +508,7 @@ def choice(text: str, cues_a: Sequence[str], cues_b: Sequence[str]) -> Optional[
             continue
         if re.search(_UNDECIDED_RE, sentence):
             continue
-        found = _choice_in(sentence, tight_a, tight_b)
+        found = _choice_in(_only_the_two(sentence), tight_a, tight_b)
         if found:
             verdicts.append(found)
     if not verdicts or len(set(verdicts)) > 1:

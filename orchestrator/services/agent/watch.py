@@ -70,8 +70,14 @@ _SETS_ONE_RE = re.compile(
     r"as|above|below|over|under|exceeds?)\b"
     r"|\b(?:set|create|add|make|put)\s+(?:up\s+|on\s+)?(?:me\s+)?(?:an?|another|one\s+more)\s+"
     r"(?:\w+\s+){0,3}(?:alert|notification|warning)\b"
-    r"|\blet\s+me\s+know\s+(?:when(?:ever)?|if|once|as\s+soon\s+as)\b.{0,80}?\b(?:goes|gets|rises|"
-    r"falls|drops|climbs|exceeds?|reaches|(?:is|are)\s+(?:above|below|over|under))\b",
+    r"|\b(?:let\s+(?:me|us)\s+know|(?:text|email|e-mail|phone|buzz)\s+(?:me|us)|give\s+(?:me|us)\s+a\s+"
+    r"(?:shout|nudge|heads[- ]?up))\s+(?:when(?:ever)?|if|once|as\s+soon\s+as)\b.{0,80}?\b(?:goes|"
+    r"gets|rises|falls|drops|climbs|exceeds?|reaches|hits|passes|(?:is|are)\s+(?:above|below|over|"
+    r"under))\b"
+    # "Tell me if it is above 25" asks how it is now; "tell me when it goes above 25" is an order.
+    r"|\b(?:tell\s+(?:me|us)|(?:want|like)\s+to\s+(?:know|be\s+told))\s+(?:when(?:ever)?|once|as\s+soon"
+    r"\s+as|if)\b.{0,80}?\b(?:goes|gets|rises|falls|drops|climbs|exceeds|reaches|hits|passes)\b"
+    r"(?=.{0,30}\d)",
     re.IGNORECASE | re.DOTALL,
 )
 _ABOUT_MINE_RE = re.compile(
@@ -82,6 +88,15 @@ _ABOUT_MINE_RE = re.compile(
     r"|\b(?:what|which|how\s+many|any)\s+(?:\w+\s+)?(?:alerts?|notifications?)\s+(?:do|have|did)\s+I\b"
     r"|\b(?:do|have|did)\s+I\s+(?:\w+\s+){1,3}(?:alerts?|notifications?)\b"
     r"|\balerts?\s+(?:that\s+)?I(?:['’]ve|\s+have)?\s+set\b",
+    re.IGNORECASE,
+)
+
+
+#: Said after an alert was set or shown, with nothing else that "it" could be.
+_STOP_IT_RE = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|no|and|now|please|can\s+you|could\s+you)\W+)*(?:delete|remove|cancel|stop|drop|"
+    r"clear|get\s+rid\s+of|turn\s+off|switch\s+off)\s+(?:it|that|this|that\s+one|this\s+one|(?:the|that|my)\s+"
+    r"alert)(?:\s+(?:please|now|again|for\s+me|off|thanks?|thank\s+you))*\W*$",
     re.IGNORECASE,
 )
 
@@ -942,6 +957,10 @@ async def goes_on(state: Any, ask: Optional[Ask] = None) -> bool:
     docs = await _alerts_of(
         get_user_alert_store(), str(bus["user_id"]), str(settings.BUILDING_ID or "")
     )
+    if len(docs) == 1 and _STOP_IT_RE.match(message):
+        # Read by the model, "delete it please" was something else, and the alert stayed.
+        bus[ORDERS_KEY] = [["stop_alerts", {"ids": [str(docs[0].get("id"))]}]]
+        return True
     known = await _known(bus, message)
     orders = await read(message, first_attempt.history(state.messages), docs, known, ask)
     if not orders or all(what == "something_else" for what, _ in orders):

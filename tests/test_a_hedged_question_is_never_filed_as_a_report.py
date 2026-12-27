@@ -25,7 +25,13 @@ OCC = [{"brick_classes": ["brick:Occupancy_Sensor"]}]
 
 
 def _all_stages(question, start, concepts=()):
-    n = {"intent": start, "entities": [], "analytics": False, "general": False, "concepts": list(concepts)}
+    n = {
+        "intent": start,
+        "entities": [],
+        "analytics": False,
+        "general": False,
+        "concepts": list(concepts),
+    }
     for stage in ("parse", "post", "concept"):
         apply_contract(question, n, stage=stage)
     return n["intent"]
@@ -60,7 +66,9 @@ def test_a_real_fault_statement_is_still_a_report(q):
     assert rs.clarification_for(q) is None
 
 
-@pytest.mark.parametrize("start", ["safety_report", "maintenance", "complaint", "general", "sensor_data", "capability"])
+@pytest.mark.parametrize(
+    "start", ["safety_report", "maintenance", "complaint", "general", "sensor_data", "capability"]
+)
 def test_the_verdict_message_reaches_a_clarification_from_every_label(start):
     assert _all_stages("if the building are safe or not", start, OCC) == "clarification"
 
@@ -93,11 +101,18 @@ def test_the_safety_reply_says_nothing_was_filed():
 
 @pytest.mark.parametrize("start", ["automation_capability", "alert"])
 def test_an_automation_label_without_the_shape_goes_to_capability(start):
-    assert _all_stages("Can a managed test client roam between access points?", start) == "capability"
+    assert (
+        _all_stages("Can a managed test client roam between access points?", start) == "capability"
+    )
 
 
 @pytest.mark.parametrize(
-    "q", ["Can the system automatically turn off lights?", "Notify me when CO2 exceeds 1000", "Tell me if the lift stops"]
+    "q",
+    [
+        "Can the system automatically turn off lights?",
+        "Notify me when CO2 exceeds 1000",
+        "Tell me if the lift stops",
+    ],
 )
 def test_a_real_automation_or_alert_question_keeps_its_lane(q):
     assert _all_stages(q, "automation_capability") in ("automation_capability", "alert")
@@ -122,7 +137,13 @@ def test_asking_the_assistant_to_transact_is_a_scope_statement(q):
 
 
 @pytest.mark.parametrize(
-    "q", ["How do I book a room?", "Can I book a room?", "Which rooms are booked this afternoon?", "Show me the bookings"]
+    "q",
+    [
+        "How do I book a room?",
+        "Can I book a room?",
+        "Which rooms are booked this afternoon?",
+        "Show me the bookings",
+    ],
 )
 def test_a_procedure_or_a_records_question_is_not_a_transaction(q):
     assert out_of_scope_kind(q) != KIND_TRANSACTION, q
@@ -145,12 +166,53 @@ def test_a_capacity_question_is_a_building_fact_not_a_reading(q):
         assert _all_stages(q, start, OCC) == "capability", (q, start)
 
 
-@pytest.mark.parametrize("q", ["How many people are in the building right now?", "What is the occupancy today?"])
+@pytest.mark.parametrize(
+    "q", ["How many people are in the building right now?", "What is the occupancy today?"]
+)
 def test_a_live_head_count_is_still_a_reading(q):
     assert detect_facet(q) != "capacity"
 
 
 def test_the_capacity_answer_is_labelled_a_recorded_figure():
-    p = BuildingProfile(facts={"Capacity": "about 500 people"}, facets={"capacity": "about 500 people"}, resolved=True)
+    p = BuildingProfile(
+        facts={"Capacity": "about 500 people"},
+        facets={"capacity": "about 500 people"},
+        resolved=True,
+    )
     text = render(p, "capacity", "Abacws")
     assert "about 500 people" in text and "not a live head-count" in text
+
+
+# ── a way into a question, and then the question ────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "said, asks",
+    [
+        ("Start with the oldest. What's wrong in floor 3?", True),
+        ("I'll take that one. Has it been reported before?", True),
+        ("OK, thanks. Which one is closest?", True),
+        # Who asks and why they came is no fault (BUG-2452).
+        ("I am here to service the lift, what is its history?", True),
+        ("I'm here to service the lift, what's its history?", True),
+        ("I'm new, where are the lifts?", True),
+        ("I'm here, the tap drips, who do I tell?", False),
+        ("I'm the caretaker, the lift is stuck, what do I do?", False),
+        ("I'm in 3.02 and it is leaking, who do I tell?", False),
+        ("The lift is broken, what do I do?", False),
+        # Each of these tells of something, in a word the fault list has or has not.
+        ("The lift is broken. What do I do?", False),
+        ("Right, the tap in 3.02 drips. Who do I tell?", False),
+        ("OK. The stairs are dark. Who do I tell?", False),
+        ("Ok. Can someone come and fix the door?", False),
+        ("What's wrong there?", False),  # one sentence: the older test reads it
+    ],
+)
+def test_a_question_after_a_way_into_it_is_not_filed(said, asks):
+    """BUG-2362: "Start with the oldest. What's wrong there?" was logged as a repair."""
+    from orchestrator.services.agent import first_attempt
+    from orchestrator.services.report_statement import leads_up_to_a_question
+
+    assert leads_up_to_a_question(said) is asks
+    if asks:
+        assert first_attempt._asks_and_reports_nothing("maintenance", said)

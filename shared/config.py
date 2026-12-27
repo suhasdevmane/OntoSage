@@ -1046,6 +1046,15 @@ class Settings(BaseSettings):
             "model call, about three seconds, for follow-ups that lean on the turns before."
         ),
     )
+    AGENT_DRAWS: bool = Field(
+        default=False,
+        description=(
+            "Let the tool loop answer a question that asks for a chart or for a file to download: "
+            "the program draws what its lookups returned, or writes the readings they read to a "
+            "file. No model writes the drawing or copies a figure. Forecasts, floor plans and "
+            "reports keep their own lanes."
+        ),
+    )
     AGENT_REREADS_ITS_ANSWER: bool = Field(
         default=False,
         description=(

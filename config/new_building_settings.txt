@@ -1,0 +1,19 @@
+# How a new building answers. scripts/new_building.py puts these values in its .env file.
+#
+# The model looks things up in the building's own graph, records and readings before anything else
+# is tried. This is the way of answering that was tested on buildings the program had not seen.
+# The defaults in .env.example leave it off: they keep the configuration of the 2026 study.
+RECORD_LABEL_SELECTS_REGISTER=true
+AGENT_FIRST_ENABLED=true
+AGENT_FIRST_EARLY=true
+AGENT_FIRST_NO_WAIT=true
+AGENT_FIRST_CALL_EFFORT=low
+AGENT_FIRST_TIME_LIMIT_S=140
+AGENT_CALL_TOKEN_LIMIT=900
+AGENT_SEARCH_BY_MEANING=true
+AGENT_FOLLOW_UPS_IN_FULL=true
+AGENT_DRAWS=true
+INTENT_REASONING_EFFORT=low
+USUAL_PLACE_ENABLED=true
+SHOW_LOOKUPS_LIVE=true
+ARBITER_V2_ROUTING=live

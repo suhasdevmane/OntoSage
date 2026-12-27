@@ -87,6 +87,22 @@ _HOW_TO_GET_A_FILE_RE = re.compile(
 )
 
 
+#: "Can you make charts?", with nothing said that one is wanted of: it was told, as general
+#: knowledge, that charts cannot be made here.
+_CAN_IT_MAKE_RE = re.compile(
+    r"^\W*(?:(?:can|could|do|will)\s+(?:you|it|this)|are\s+you\s+able\s+to|is\s+it\s+possible\s+to)\s+"
+    r"(?:also\s+)?(?:make|draw|create|give|show|produce|do|plot|export|generate|get|provide|send)\s+"
+    r"(?:(?:me|us|any|some|a|an)\s+)*(?:charts?|graphs?|plots?|files?|spreadsheets?|exports?|downloads?|"
+    r"csvs?|data)(?:\s+(?:files?|too|as\s+well|or\s+\w+|and\s+\w+))*\W*$",
+    re.IGNORECASE,
+)
+
+
+def whether_it_makes_them(question: str) -> bool:
+    """Whether somebody asks if charts or files can be made here, and not for one of them."""
+    return bool(_CAN_IT_MAKE_RE.match(question or ""))
+
+
 #: An order to change what a record says: "assign the first one to the plumber". It was looked
 #: for as something the documents might say.
 _CHANGE_A_RECORD_RE = re.compile(
@@ -131,6 +147,21 @@ def said_that_nothing_changed(question: str, answer: str) -> str:
     )
 
 
+#: "How do I complain about it properly?" was told that no procedure is documented, by the
+#: assistant that takes the complaint.
+_HOW_TO_REPORT_RE = re.compile(
+    r"\b(?:how|where|who)\s+(?:do|can|should|would|could|must)\s+(?:i|we|someone|people|you)\s+(?:\w+\s+){0,2}?"
+    r"(?:complain|make\s+(?:a|an|my)\s+(?:\w+\s+)?(?:complaint|suggestion|report)|(?:report|log|flag|raise|"
+    r"file|register|submit)\s+(?:it|this|that|them|these|a|an|my|the|something|problems?|faults?|issues?))\b",
+    re.IGNORECASE,
+)
+
+
+def asks_how_to_report(question: str) -> bool:
+    """Whether somebody asks how a complaint, a fault or an idea is handed in."""
+    return bool(_HOW_TO_REPORT_RE.search(question or ""))
+
+
 def asked(question: str) -> bool:
     """Whether a question asks what the assistant or the building's systems can do."""
     text = question or ""
@@ -143,6 +174,8 @@ def asked(question: str) -> bool:
         or _WARNED_RE.search(text)
         or _CONTROL_RE.search(text)
         or _HOW_TO_GET_A_FILE_RE.search(text)
+        or whether_it_makes_them(text)
+        or asks_how_to_report(text)
     )
 
 
@@ -284,6 +317,14 @@ async def look(tools: Any) -> Dict[str, Any]:
         result["warnings"] = _warnings(building_id)
     except Exception as exc:  # what could not be read is not stated either way
         logger.warning(f"[agent.abilities] alert rules not read: {type(exc).__name__}: {exc}")
+    if asks_how_to_report(str(getattr(tools, "question", ""))):
+        result["how_to_answer"] = (
+            "Say first that it can be said here, in this chat, in a sentence with what is wrong and "
+            "where (give one as an example, about what they spoke of), and that it is recorded for "
+            "the building team with a reference. Then whom to contact, if a record gives it. File "
+            "nothing now: they asked how."
+        )
+        return result
     result["how_to_answer"] = (
         "Say first yes, no or in part to exactly what was asked, for this assistant and for this "
         "building's own systems, which are not the same: what a record says the building does by "

@@ -37,7 +37,7 @@ _USUAL_RE = re.compile(
     r"|\b(?:is|are|do|does|uses?|used|get|gets|has|have|run|runs)\b"
     r"(?:[^.?!]|\.(?=\d))*\b(?:at\s+night(?!\s+on)|"
     r"in\s+the\s+(?:mornings|afternoons|evenings))\b"
-    r"|\b(?:which|what|do|does)\b(?:[^.?!]|\.(?=\d))*\b(?:gets?|becomes?)\s+(?:\w+\s+){1,3}(?:in\s+the\s+"
+    r"|\b(?:which|what|do|does)\b(?:[^.?!]|\.(?=\d))*\b(?:gets?|becomes?)\s+(?:\w+\s+){0,3}(?:in\s+the\s+"
     r"(?:morning|afternoon|evening)|at\s+(?:lunch\s*time|midday|noon))\b",
     re.IGNORECASE,
 )
@@ -58,6 +58,15 @@ _ONE_PERIOD_RE = re.compile(
 )
 
 
+#: "Is Suite 101 stuffy during the day?", asked on a Sunday, was looked up for that Sunday.
+_BY_DAY_RE = re.compile(
+    r"\b(?:is|are|do|does|gets?|becomes?|runs?|stays?)\b(?:[^.?!]|\.(?=\d))*\b(?:during\s+the\s+day(?!\s+of)|"
+    r"(?:in|during)\s+(?:the\s+)?day-?time|(?:during|in|outside|out\s+of)\s+(?:normal\s+)?(?:working|"
+    r"office|opening|business)\s+hours)\b",
+    re.IGNORECASE,
+)
+
+
 def asks_which_hour(question: str) -> bool:
     """Whether a question asks for the time of day at which something is most or least."""
     text = question or ""
@@ -70,7 +79,11 @@ def asks_what_is_usual(question: str) -> bool:
     """Whether a question is about a kind of day and not about one day."""
     text = question or ""
     return bool(
-        _USUAL_RE.search(text) or (_WHICH_HOUR_RE.search(text) and not _ONE_PERIOD_RE.search(text))
+        _USUAL_RE.search(text)
+        or (
+            (_WHICH_HOUR_RE.search(text) or _BY_DAY_RE.search(text))
+            and not _ONE_PERIOD_RE.search(text)
+        )
     )
 
 
@@ -87,10 +100,10 @@ _NUMBERS = {
     "": 1, "one": 1, "a": 1, "couple": 2, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
     "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12,
 }  # fmt: skip
-#: "In the next two weeks", "over the coming month": from today, and no week of the calendar.
+#: "In the next two weeks", "over the coming year": from today, and no year of the calendar.
 _AHEAD_RE = re.compile(
     r"\b(?:in|over|within|during|for|through)\s+the\s+(?:next|coming|following)\s+(?:(?P<n>\d{1,3}|"
-    r"[a-z]+)\s+(?:of\s+)?)??(?P<unit>day|week|fortnight|month)s?\b",
+    r"[a-z]+)\s+(?:of\s+)?)??(?P<unit>day|week|fortnight|month|quarter|year)s?\b",
     re.IGNORECASE,
 )
 _NEXT_ONE_RE = re.compile(r"\b(?:next|coming)\s+(?P<unit>week|month|quarter|year)\b", re.IGNORECASE)
@@ -149,7 +162,50 @@ _LAST_FEW_RE = re.compile(
     re.IGNORECASE,
 )
 _WEEKENDS_RE = re.compile(r"\bweekends\b|\b(?:a|any|every|usual|normal|typical)\s+weekend\b", re.I)
-_DAYS_OF = {"day": 1, "week": 7, "fortnight": 14, "month": 30}
+_DAYS_OF = {"day": 1, "week": 7, "fortnight": 14, "month": 30, "quarter": 91, "year": 365}
+
+
+_CLOCKS_RE = re.compile(
+    r"\b(?:clocks?\s+(?:(?:were|was|are|have|had)\s+)?(?:chang\w*|go(?:es)?|went|gone|turn\w*|mov\w*|put)|"
+    r"(?:change|turn)\w*\s+(?:of\s+)?the\s+clocks?|daylight[\s-]saving\w*|(?:start|end)\s+of\s+"
+    r"(?:summer|winter)\s+time)\b",
+    re.IGNORECASE,
+)
+_CLOCKS_TO_COME_RE = re.compile(r"\b(?:will|next|when\s+do(?:es)?|going\s+to|coming)\b", re.I)
+
+
+def clocks_changed(question: str, now: datetime, tz: str = "") -> List[str]:
+    """The day the clocks changed here, or change next, when a question speaks of it.
+
+    "The weekend when the clocks changed" was read as the weekend before.
+    """
+    if not _CLOCKS_RE.search(question or ""):
+        return []
+    from zoneinfo import ZoneInfo
+
+    from orchestrator.services import requested_interval as ri
+
+    name = tz or ri.building_tz()
+    if not name:
+        return []
+    zone = ZoneInfo(name)
+    noon = now.replace(hour=12, minute=0, second=0, microsecond=0, tzinfo=None)
+
+    def ahead_of_utc(day: datetime) -> timedelta:
+        return day.replace(tzinfo=zone).utcoffset() or timedelta()
+
+    way = 1 if _CLOCKS_TO_COME_RE.search(question) else -1
+    for i in range(0 if way < 0 else 1, 370):
+        day = noon + timedelta(days=i * way)
+        moved = ahead_of_utc(day) - ahead_of_utc(day - timedelta(days=1))
+        if moved:
+            saturday = day - timedelta(days=(day.weekday() - 5) % 7)
+            return [
+                f"the clocks {'go' if way > 0 else 'went'} {'forward' if moved > timedelta() else 'back'} "
+                f"on {day:%A %Y-%m-%d}, and that weekend is {saturday:%Y-%m-%d} to "
+                f"{saturday + timedelta(days=1):%Y-%m-%d}"
+            ]
+    return ["the clocks do not change here"]
 
 
 def spans_named(question: str, now: datetime) -> List[str]:
@@ -161,12 +217,12 @@ def spans_named(question: str, now: datetime) -> List[str]:
     """
     from orchestrator.services import requested_interval as ri
 
-    text, said = question or "", feasts_named(question, now)
+    text, said = question or "", [*feasts_named(question, now), *clocks_changed(question, now)]
     ahead = _AHEAD_RE.search(text)
     if ahead:
         word = str(ahead.group("n") or "").lower()
         many = int(word) if word.isdigit() else _NUMBERS.get(word, 0)
-        if many:
+        if many and (word or not ahead.group(0).lower().endswith("s")):  # not "the coming weeks"
             until = now + timedelta(days=many * _DAYS_OF[ahead.group("unit").lower()])
             said.append(f"'{ahead.group(0)}' is {now:%Y-%m-%d} to {until:%Y-%m-%d}")
     coming = None if ahead else _NEXT_ONE_RE.search(text)
@@ -277,6 +333,18 @@ _USUAL_NOTE = (
     "building's description."
 )
 
+#: "Where are the fire exits?" was answered with "leave by the nearest one", and with no place.
+_WHERE_IS_IT_RE = re.compile(
+    r"^\W*(?:(?:and|so|ok(?:ay)?|hi|hello)\W+)*where(?:['\u2019]?s|\s+is|\s+are)\s+(?:the|your|our|all|any)\b",
+    re.IGNORECASE,
+)
+_WHERE_IS_IT_NOTE = (
+    "It asks where something is: give the room, the floor or the spot. A text that speaks of the "
+    "thing and does not say where it is, is no answer: then begin by saying that the building's "
+    "records do not say where it is, and add only what helps to find it."
+)
+
+
 _NOTES: Tuple[Tuple["re.Pattern[str]", str], ...] = (
     (
         re.compile(
@@ -338,6 +406,7 @@ _NOTES: Tuple[Tuple["re.Pattern[str]", str], ...] = (
         "both figures and the difference. If one side has readings for a part only, say so and "
         "draw no conclusion from its total.",
     ),
+    (_WHERE_IS_IT_RE, _WHERE_IS_IT_NOTE),
 )
 
 
@@ -363,6 +432,31 @@ _VERDICT_IN_LAW_RE = re.compile(
 )
 
 _NOTES += (
+    (
+        # "What could be left running there?" was answered with the kWh of the floor (BUG-2378).
+        re.compile(
+            r"\bwhat\b[^.?!]{0,40}\b(?:left|still|kept|staying|stays)\s+(?:running|on|switched\s+on)\b"
+            r"|\bwhat(?:['\u2019]s|\s+is|\s+could\s+be|\s+might\s+be)\s+(?:using|drawing|eating|burning)\b",
+            re.IGNORECASE,
+        ),
+        "A meter counts what a floor or the building uses and tells no machine apart. Look for "
+        "what is recorded of the equipment there: its operating regime, its running hours, its "
+        "state. Name only what a row says runs at those hours. When no row says it, begin with "
+        "that: nothing recorded says what is left on there. The usual figure may follow.",
+    ),
+    (
+        # "How full does it get?", asked on a Sunday, was answered "0 people" (BUG-2342).
+        re.compile(
+            r"\bhow\s+(?!far\b|long\b|soon\b|often\b|do\b|does\b|many\s+(?:steps|stairs)\b)[\w-]+\s+(?:do|does|will|"
+            r"would|can|could)\s+(?:it|they|that|this|we|(?:the\s+|our\s+)?[\w. -]{2,30}?)\s+(?:\w+ly\s+|ever\s+)?get\b"
+            r"(?!\s+(?:to|from|there|here|into|out|a\b|an\b|"
+            r"in\b(?!\s+(?:the\s+)?(?:morning|afternoon|evening|summer|winter|spring|autumn|term|week))))",
+            re.IGNORECASE,
+        ),
+        "This asks how far it goes over time, and not how it is now. Read a period: the highest and "
+        "when it was, from read_period over the last few weeks, and what is usual at its busiest "
+        "hour from what_is_usual. Where a capacity or a limit is recorded, set the figure beside it.",
+    ),
     (
         # "Is any inspection overdue because of that?" was answered yes, with six inspections
         # said to be required by an incident that no record joins to them.
@@ -471,6 +565,47 @@ _LIGHTS_LEFT_ON_RE = re.compile(
 )
 
 
+_NOBODY = (
+    r"(?:nobody|no[\s-]one|no\s+people|without\s+(?:people|anyone|anybody)|empty|unoccupied|vacant|"
+    r"not\s+(?:in\s+use|occupied|being\s+used)|unused)"
+)
+#: "Are the lights on in rooms with nobody in them?": two readings of every room at once.
+_LIT_AND_EMPTY_RE = re.compile(
+    rf"\b(?:lights?|lighting|lit)\b[^.?!]{{0,60}}\b{_NOBODY}\b|\b{_NOBODY}\b[^.?!]{{0,40}}\b(?:lights?|"
+    r"lighting|lit)\b",
+    re.IGNORECASE,
+)
+_AT_NIGHT_RE = re.compile(
+    r"\b(?:night|nights|overnight|usually|often|ever|always)\b", re.IGNORECASE
+)
+#: Half of the least that is recommended for a desk. A lamp or the sun gives it; dusk does not.
+LIT_LUX = 150
+
+
+def asks_for_lit_and_empty(question: str) -> bool:
+    """Whether a question asks which rooms have light and nobody in them now."""
+    text = question or ""
+    return bool(_LIT_AND_EMPTY_RE.search(text)) and not _AT_NIGHT_RE.search(text)
+
+
+#: "Which rooms have nobody in them but the window open?"
+_OPEN_AND_EMPTY_RE = re.compile(
+    rf"\b(?P<a>windows?|doors?)\b[^.?!]{{0,40}}\bopen(?:ed)?\b[^.?!]{{0,60}}\b{_NOBODY}\b|"
+    rf"\b{_NOBODY}\b[^.?!]{{0,60}}\b(?P<b>windows?|doors?)\b[^.?!]{{0,30}}\bopen\b|"
+    rf"\b{_NOBODY}\b[^.?!]{{0,60}}\bopen\s+(?P<c>windows?|doors?)\b|"
+    rf"\bopen\s+(?P<d>windows?|doors?)\b[^.?!]{{0,60}}\b{_NOBODY}\b",
+    re.IGNORECASE,
+)
+
+
+def open_and_empty(question: str) -> str:
+    """ "window contact" or "door contact" when rooms with one open and nobody there are asked for."""
+    found = _OPEN_AND_EMPTY_RE.search(question or "")
+    if not found or _AT_NIGHT_RE.search(question):
+        return ""
+    return f"{next(g for g in found.groups() if g).lower().rstrip('s')} contact"
+
+
 def asks_if_lights_stay_on(question: str) -> bool:
     """Whether a question asks if lights are on when they need not be."""
     return bool(_LIGHTS_LEFT_ON_RE.search(question or ""))
@@ -482,6 +617,12 @@ _NOTES += (
         "How current something is, is the date of its newest row or reading beside today's. Give "
         "that date and how long ago it is, and say that nothing later is recorded. That every row "
         "of a period was counted says nothing about it.",
+    ),
+    (
+        _LIT_AND_EMPTY_RE,
+        f"No sensor tells whether a lamp is on. A room above {LIT_LUX} lux is lit, by its lamps or by "
+        "daylight: say so, with how many rooms are lit and empty now and which they are. A room "
+        "with nobody in it for a moment is empty as well.",
     ),
     (
         _LIGHTS_LEFT_ON_RE,
@@ -687,9 +828,15 @@ def _asks_what_was_emitted(question: str) -> bool:
 #: "The next oldest is from 3 August" is an order of rows, and no date to come.
 _NEXT_SAID_RE = re.compile(
     r"\b(?:next(?!\s+(?:to|(?:old|long|high|low|larg|small|bigg|few|great|warm|cool|cold|hott|near|clos|"
-    r"busi|quiet|full|empti|short|cheap|lat|earli)est|most|least|best|worst)\b)|upcoming|will\s+be|"
+    r"busi|quiet|full|empti|short|cheap|lat|earli)est|most|least|best|worst|readings?|values?|records?|"
+    r"entr(?:y|ies)|rows?)\b)|upcoming|will\s+be|"
     r"is\s+due|are\s+due)\b",
     re.I,
+)
+#: "Nothing is due now": no date is given as one to come (BUG-2364).
+_NONE_IS_DUE_RE = re.compile(
+    r"\b(?:nothing|none|no(?:\s+[\w-]+){1,3})\s+(?:(?:of\s+\w+\s+)?(?:is|are))\s+(?:currently\s+)?due\b",
+    re.IGNORECASE,
 )
 _SAID_GONE_RE = re.compile(
     r"\b(?:overdue|passed|past|was\s+due|were\s+due|missed|late|out\s+of\s+date|not\s+been\s+updated|"
@@ -723,7 +870,8 @@ def said_gone(text: str) -> bool:
 
 def next_is_gone(answer: str, dates: Iterable[str], today: str) -> str:
     """Dates an answer gives as still to come that are all behind us, in words, or ""."""
-    said = _NEXT_SAID_RE.search(answer or "")
+    answer = _NONE_IS_DUE_RE.sub(" ", answer or "")
+    said = _NEXT_SAID_RE.search(answer)
     # Up to the end of the paragraph that says 'next': "other bins are overdue" further
     # down says nothing of the seven listed as the next ones.
     until = re.search(r"\n\s*\n", (answer or "")[said.end() :]) if said else None
@@ -788,3 +936,20 @@ def cautions(question: str) -> str:
     said += [_USUAL_NOTE] if asks_what_is_usual(question) else []
     said += [_EMISSIONS_NOTE] if _asks_what_was_emitted(question or "") else []
     return "\n\n".join(said)
+
+
+#: "What's running at night?", "is anything left on overnight?"
+_RUNS_AT_NIGHT_RE = re.compile(
+    r"\b(?:what(?:['\u2019]?s|\s+is|\s+are|\s+(?:equipment|plant|machines?|systems?)(?:\s+is|\s+are|\s+stays?)?)|"
+    r"(?:is|are)\s+(?:there\s+)?(?:any\s?thing|something|any\s+(?:equipment|plant|machines?|systems?)))\s+"
+    r"(?:still\s+|always\s+|being\s+|left\s+|kept\s+)*(?:running|runs?|on|switched\s+on|using\s+(?:power|"
+    r"electricity|energy))\b[^.?!]{0,30}\b(?:at\s+night|overnight|(?:during|through)\s+the\s+night|every\s+"
+    r"night|out\s+of\s+hours|after\s+hours|when\s+(?:we|it|the\s+building)(?:['\u2019]re|['\u2019]s|\s+are|\s+is)\s+"
+    r"(?:closed|shut|empty))\b",
+    re.IGNORECASE,
+)
+
+
+def asks_what_runs_at_night(question: str) -> bool:
+    """Whether the question is what is left running when nobody is in."""
+    return bool(_RUNS_AT_NIGHT_RE.search(question or ""))

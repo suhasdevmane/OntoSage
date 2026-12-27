@@ -157,7 +157,9 @@ def test_one_earlier_week_does_not_make_a_habit(box):  # noqa: F811
     result = call(
         box(ByWeek({"08-11": 25.0, "08-04": 21.0})), "compare_with_usual", **MINE, **WINDOW
     )
-    assert result["status"] == tb.OK and result["this_is"] == "not comparable"
+    # An answer that says so has found that nothing is held, and is not one that found nothing.
+    assert result["status"] == tb.NO_ROWS and result["this_is"] == "not comparable"
+    assert result["average"] == 25.0
     assert "usual_average" not in result
 
 
@@ -236,3 +238,15 @@ def test_a_large_total_is_written_as_a_person_writes_it():
 )
 def test_figures_keep_four_digits_until_a_thousand(value, written):
     assert judgement.plain(value) == written
+
+
+def test_a_difference_of_nothing_is_no_figure():
+    """BUG-2412: "0.01496 ppm below the usual 688.7 ppm"."""
+    stands = judgement.against(688.71, [688.64, 688.81])
+    assert "difference_from_usual_average" not in stands
+    assert stands["this_is"] == "about the same as in each of the 2 earlier periods"
+    said = judgement.in_words(688.71, "ppm", stands, "2 earlier weeks")
+    assert "about the same as the usual" in said and "0.0" not in said
+    apart = judgement.against(720.0, [688.64, 688.81])
+    assert round(apart["difference_from_usual_average"], 1) == 31.3
+    assert "above the usual" in judgement.in_words(720.0, "ppm", apart, "2 earlier weeks")

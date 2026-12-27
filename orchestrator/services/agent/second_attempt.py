@@ -23,8 +23,10 @@ say was working (`counts`).
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import re
+import unicodedata
 from datetime import date, datetime, timedelta
 from itertools import groupby
 from typing import (
@@ -42,24 +44,39 @@ from typing import (
 
 from shared.utils import get_logger
 
-from . import abilities, another_period, by_meaning, closures, examples
+from . import abilities, another_period, at_hours, by_meaning
+from . import catalogue as cat
+from . import closures, days_ahead, drawn, examples
 from . import loop as agent_loop
-from . import question_notes, reread
+from . import of_them, of_which_row, out_of_use, question_notes, reread, why_so
 from .complete import (
-    amount_given_as_a_load,
+    _plain,
     a_record_of_another,
+    amount_given_as_a_load,
     called_well_or_ill_wrongly,
+    coming_left_out,
+    ended_left_out,
+    floors_without_figure,
     current_though_old,
     ground_floor_taken_for_another,
+    judged_without_a_reading,
+    late_and_called_in_order,
     late_left_out,
     nearest_given_as_all,
+    night_use_left_out,
     none_without_reading,
+    not_the_longest_overdue,
     only_how_many,
     part_given_as_whole,
+    rooms_found_and_left_out,
     rooms_left_out,
     rows_left_out,
     state_left_out,
+    still_to_be_said,
     usual_left_out,
+    without_a_count_nobody_kept,
+    without_a_who_nobody_recorded,
+    work_on_other_things,
 )
 from .held import in_words as held_in_words
 from .held import measured as measured_here
@@ -200,7 +217,32 @@ def seconds_left(bus: Optional[Dict[str, Any]], deadline_s: float) -> float:
 
 
 #: A thousands gap written as a thin or no-break space ("45 288"), which reads as two figures.
-_THIN_GAP_RE = re.compile("(?<=[0-9])[\u00a0\u2009\u202f](?=[0-9]{3}(?![0-9]))")
+_THIN_GAP_RE = re.compile("[\u00a0\u2009\u202f](?=[0-9]{3}(?![0-9]))")
+#: Digits that begin a number of thousands; those of "floor 2", "RM101" and "2026" do not.
+_BEGINS_THOUSANDS_RE = re.compile(r"(?<![\w.,])[-+]?[\W_]?\d{1,3}(?:[\u00a0\u2009\u202f]\d{3})*$")
+_NUMBERED_RE = re.compile(
+    r"\b(?:floors?|levels?|store?ys?|rooms?|zones?|blocks?|bays?|units?|meters?|sensors?|lifts?|phases?|gates?|"
+    r"no\.?|numbers?|CO|PM)[\s_*]*\d{1,3}$",
+    re.IGNORECASE,
+)
+
+
+def _close_gaps(text: str) -> str:
+    """The text with a thousands gap closed ("45 288"), and one after a floor's number widened.
+
+    "Floor 2 425.95 ppm", with a thin space between, was read as 2,425.95 ppm that no lookup
+    gave, and the right answer was thrown away (BUG-2434).
+    """
+    text = text or ""
+
+    def one(m: "re.Match[str]") -> str:
+        before = text[max(0, m.start() - 40) : m.start()]
+        is_one = _BEGINS_THOUSANDS_RE.search(before) and not _NUMBERED_RE.search(before)
+        return "" if is_one else " "
+
+    return _THIN_GAP_RE.sub(one, text)
+
+
 #: A telephone number, however its groups are spaced. It is one name and not three figures: with
 #: thin spaces the recorded emergency number was read as a figure no lookup gave, and the answer
 #: was sent back to have it taken out.
@@ -233,6 +275,16 @@ def _phones_in(text: str) -> Set[str]:
     return {re.sub(r"\D", "", m.group(0)) for m in _PHONE_RE.finditer(text or "")}
 
 
+def _phones_said(history: Sequence[Dict[str, Any]]) -> str:
+    """The telephone numbers earlier answers gave, one to a line.
+
+    "Who do I tell if something breaks?", answered with the number of the turn before, was
+    refused for a number that no lookup of this turn gave (BUG-2439).
+    """
+    said = "\n".join(str(m.get("content") or "") for m in history if m.get("role") == "assistant")
+    return "\n".join(m.group(0) for m in _PHONE_RE.finditer(said))
+
+
 def _without_known_phones(answer: str, known: Set[str]) -> str:
     """The answer without the telephone numbers its question or its lookups gave."""
 
@@ -248,7 +300,7 @@ def _said_before(text: str, on_24h: bool = False) -> Tuple[Set[float], Set[int]]
     A person's "2:55" is either half of the day. ``on_24h`` says the text writes 14:55 for the
     afternoon, as lookups and their arguments do, and then "2:55" is the night.
     """
-    plain = _ISO_T_RE.sub(" ", _THIN_GAP_RE.sub("", text or "").replace(",", ""))
+    plain = _ISO_T_RE.sub(" ", _close_gaps(text or "").replace(",", ""))
     clocks: Set[int] = set()
     for m in _CLOCK_RE.finditer(plain):
         hour = int(m.group(1) or m.group(4))
@@ -286,6 +338,41 @@ _A_WHOLE_DATE = (
 _WEEKDAY_OF_RE = re.compile(
     rf"\b(?P<said>{'|'.join(_WEEKDAYS)})(?P<gap>,?\s+(?:the\s+)?)(?P<date>{_A_WHOLE_DATE})\b"
 )
+
+
+def with_the_day_that_was_read(text: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """The day a lookup read, where the answer gives the one it was first asked for.
+
+    A room for "Tuesday" was asked for on the Tuesday gone by and looked up for the one to come;
+    the answer still said that 43 rooms were free on the 22nd.
+    """
+    for step in steps:
+        moved = (step.get("result") or {}).get("_day_moved") or ()
+        try:
+            asked, read = (datetime.fromisoformat(str(d)) for d in moved)
+        except ValueError:
+            continue
+        month = asked.strftime("%B")
+        short = f"(?:{month}|{month[:3]})"
+        year = rf"(?P<y>,?\s+{asked.year})?"
+        for pattern, form in (
+            (rf"\b{asked.year}[-\u2010\u2011]{asked:%m}[-\u2010\u2011]{asked:%d}\b", "iso"),
+            (rf"\b{asked.day}(?:st|nd|rd|th)?\s+(?:of\s+)?{short}\b{year}", "day first"),
+            (rf"\b{short}\s+{asked.day}(?:st|nd|rd|th)?\b{year}", "month first"),
+        ):
+            text = re.sub(pattern, lambda m, f=form: _day_as(read, f, m), text, flags=re.I)
+    return text
+
+
+def _day_as(day: datetime, form: str, said: "re.Match[str]") -> str:
+    if form == "iso":
+        return f"{day:%Y-%m-%d}"
+    year = f" {day.year}" if said.group("y") else ""
+    return (
+        f"{day.day} {day:%B}{year}"
+        if form == "day first"
+        else f"{day:%B} {day.day}{year and ','}{year}"
+    )
 
 
 def with_the_right_weekday(text: str) -> str:
@@ -383,6 +470,68 @@ def in_its_currency(text: str, question: str, steps: Sequence[Dict[str, Any]]) -
         return m.group(0) if one in question or f"{one}" in given else sign
 
     return _A_SIGN_RE.sub(put_right, text or "")
+
+
+def _or_none(step: Callable[..., str], *given: Any) -> str:
+    """What a last step has to add, or "" when it fails: the answer stands without it."""
+    try:
+        return step(*given) or ""
+    except Exception as exc:
+        _COUNTS["last_step_failed"] = _COUNTS.get("last_step_failed", 0) + 1
+        logger.warning(f"[second_attempt] a last step failed: {exc!r}", exc_info=True)
+        return ""
+
+
+def _finished(text: str, *steps: Callable[[str], str]) -> str:
+    """An accepted answer through the steps that only word it.
+
+    One that fails is passed over and counted. A step that could not read a numbered field threw
+    away every answer from a daily series, and one of them then ran out of time (BUG-2336).
+    """
+    for step in steps:
+        text = _or_none(step, text) or text
+    return text
+
+
+#: "2,000.83 kW" of a day's use: the figure is right and its unit is the other one of the pair.
+_POWER_OR_ENERGY_RE = re.compile(
+    r"(?<![\w.,])(?P<n>\d[\d, \u2009\u202f\u00a0]*(?:\.\d+)?)(?P<gap>[\s\u202f\u00a0]*\**[\s\u202f\u00a0]*)"
+    r"(?P<unit>kWh?|MWh?)\b(?!\s*/)"
+)
+
+
+def in_the_unit_read(text: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """The answer with kW and kWh as the lookup that gave each figure has them.
+
+    A day's total of 2,000.83 kWh was given as "the highest demand, 2,000.83 kW" (BUG-2330). Only a
+    figure that one unit alone was read for is changed.
+    """
+    read: Dict[float, Set[str]] = {}
+
+    def note(value: Any, unit: str) -> None:
+        if isinstance(value, dict):
+            own = str(value.get("unit") or unit)
+            for key, v in value.items():
+                # Some fields are numbered by slice; those begin a private field and are not shown.
+                if str(key).startswith("_"):
+                    continue
+                note(v, str(value.get("total_unit") or own) if str(key)[:5] == "total" else own)
+        elif isinstance(value, list):
+            for v in value:
+                note(v, unit)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool) and unit:
+            read.setdefault(round(float(value), 2), set()).add(unit)
+
+    for step in steps:
+        note(step.get("result"), "")
+
+    def put_right(m: "re.Match[str]") -> str:
+        said = float(re.sub(r"[^\d.]", "", m.group("n")))
+        units = read.get(round(said, 2)) or set()
+        other = m.group("unit")[:-1] if m.group("unit").endswith("h") else m.group("unit") + "h"
+        return f"{m.group('n')}{m.group('gap')}{other}" if units == {other} else m.group(0)
+
+    return _POWER_OR_ENERGY_RE.sub(put_right, text or "")
 
 
 #: "Parking is free to use", from a record that says no charge is recorded and none may be assumed.
@@ -523,9 +672,7 @@ def _dates_in(text: str) -> Set[str]:
     """The whole dates a text states, as YYYY-MM-DD."""
     from orchestrator.services import claim_binder as cb
 
-    return {c.iso_date for c in cb.extract_claims(text or "") if c.iso_date} | {
-        m.group(0) for m in _ISO_DATE_RE.finditer(text or "")
-    }
+    return cb.dates_in(text or "")
 
 
 def _as_day(iso: str) -> Optional[date]:
@@ -587,6 +734,67 @@ def _in_a_name_given(raw: str, answer: str, given: str) -> bool:
     return bool(said) and set(said) <= kept
 
 
+#: "Change every three months", as a manual writes it.
+_EVERY_RE = re.compile(
+    r"\b(?:every|each)\s+(?:(?P<n>\d{1,3}|two|three|four|five|six|nine|ten|twelve)\s+)?"
+    r"(?P<unit>day|week|month|year)s?\b|\b(?P<one>week|month|quarter|year)ly\b"
+    r"|\b(?P<once>annual(?:ly)?)\b",
+    re.IGNORECASE,
+)
+_SMALL = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "nine": 9, "ten": 10, "twelve": 12}
+
+
+def _intervals_said(text: str) -> Set[Tuple[int, str]]:
+    """The intervals a sentence states in words, as (how many, day, week, month or year)."""
+    out: Set[Tuple[int, str]] = set()
+    for m in _EVERY_RE.finditer(text):
+        one = (m.group("one") or m.group("once") or "").lower()
+        if one:
+            out.add(
+                (1, "year") if m.group("once") else {"quarter": (3, "month")}.get(one, (1, one))
+            )
+        else:
+            n = (m.group("n") or "1").lower()
+            out.add((int(n) if n.isdigit() else _SMALL[n], m.group("unit").lower()))
+    return out
+
+
+def _is_after(start: date, day: date, spans: Set[Tuple[int, str]]) -> bool:
+    """Whether a day is one of these intervals after another."""
+    for many, unit in spans:
+        if unit in ("day", "week"):
+            if start + timedelta(days=many * (7 if unit == "week" else 1)) == day:
+                return True
+            continue
+        months = many * (12 if unit == "year" else 1)
+        apart = (day.year - start.year) * 12 + day.month - start.month
+        if start.day == day.day and apart == months:
+            return True
+    return False
+
+
+def _the_coming(raw: str, answer: str, given: str, today: str) -> bool:
+    """Whether a year is that of the next or the last of a month a lookup names without one.
+
+    "Drills are held in April and October" makes the next one that of April 2027, and the answer
+    was sent back for a 2027 that no lookup gave.
+    """
+    now = _as_day(today)
+    if now is None or not re.fullmatch(r"(?:19|20)\d\d", raw.strip()):
+        return False
+    year = int(raw)
+    names = "|".join(calendar.month_name[1:])
+    said = re.findall(rf"\b({names})\s+{year}\b", answer, re.IGNORECASE)
+    if not said or len(said) < len(re.findall(rf"\b{year}\b", answer)):
+        return False
+    held = {n.lower() for n in re.findall(rf"\b({names})\b", given, re.IGNORECASE)}
+    month = {n.lower(): i for i, n in enumerate(calendar.month_name) if n}
+    return all(
+        name.lower() in held and abs((year - now.year) * 12 + month[name.lower()] - now.month) < 12
+        for name in said
+    )
+
+
 def _counted_on(iso: str, rows: List[Dict[str, Any]]) -> bool:
     """Whether a date is a recorded date and a recorded interval: last visited, plus 180 days.
 
@@ -602,17 +810,57 @@ def _counted_on(iso: str, rows: List[Dict[str, Any]]) -> bool:
         unit = _INTERVAL_FIELD_RE.search(field)
         if unit and re.fullmatch(r"\d{1,4}", str(value).strip()):
             spans.add((int(str(value)), unit.group(1).lower()))
-        held |= {d for d in map(_as_day, _dates_in(str(value))) if d}
-    for start in held:
-        for many, unit in spans:
-            if unit in ("day", "week"):
-                if start + timedelta(days=many * (7 if unit == "week" else 1)) == day:
-                    return True
-                continue
-            months = many * (12 if unit == "year" else 1)
-            if start.day == day.day and (day.year - start.year) * 12 + day.month - start.month == (
-                months
-            ):
+        here = {d for d in map(_as_day, _dates_in(str(value))) if d}
+        held |= here
+        # An interval in words is that of the dates it is written beside.
+        if here and any(_is_after(d, day, _intervals_said(str(value))) for d in here):
+            return True
+    return any(_is_after(start, day, spans) for start in held)
+
+
+#: "Book one day before", "two weeks' notice", "48 hours in advance", as a rule writes it.
+_NOTICE_RE = re.compile(
+    r"\b(?P<n>\d{1,3}|an?|one|two|three|four|five|six|nine|ten|twelve)\s+(?:(?:working|business|full|"
+    r"clear)\s+)?(?P<unit>hour|day|week|month)s?(?:'|\u2019)?\s+(?:before|in\s+advance|ahead|notice|"
+    r"prior|earlier)\b",
+    re.IGNORECASE,
+)
+
+
+#: "Will the doors be open on Saturday?" is of the one to come.
+_OF_WHAT_COMES_RE = re.compile(
+    r"\b(?:will|shall|going\s+to|next|coming|i\s+have\s+an?|we\s+have\s+an?|can\s+(?:i|we)|need\s+to|"
+    r"are\s+you\s+open|is\s+it\s+open|bringing|arriving|booked?)\b",
+    re.IGNORECASE,
+)
+
+
+def _named_weekdays(question: str, today: str) -> Set[str]:
+    """The coming and the last date of each weekday a question names: "on Wednesday"."""
+    now = _as_day(today)
+    said = (question or "").lower()
+    out: Set[str] = set()
+    for number, name in enumerate(calendar.day_name):
+        if now and re.search(rf"\b{name.lower()}s?\b", said):
+            ahead = (number - now.weekday()) % 7
+            turns = (0, 1) if _OF_WHAT_COMES_RE.search(question) else (-1, 0, 1)
+            out |= {str(now + timedelta(days=ahead + 7 * k)) for k in turns}
+    return out
+
+
+def _as_much_before(iso: str, given: str, days: Set[str]) -> bool:
+    """Whether a date is a day of the question less the notice that a rule asks for."""
+    day = _as_day(iso)
+    if day is None:
+        return False
+    for m in _NOTICE_RE.finditer(given):
+        n, unit = m.group("n").lower(), m.group("unit").lower()
+        many = int(n) if n.isdigit() else 1 if n in ("a", "an", "one") else _SMALL[n]
+        each = {"hour": many / 24, "day": many, "week": 7 * many}.get(unit)
+        for start in filter(None, map(_as_day, days)):
+            if each is None and _is_after(day, start, {(many, "month")}):
+                return True
+            if each is not None and each == int(each) and day + timedelta(days=int(each)) == start:
                 return True
     return False
 
@@ -644,6 +892,26 @@ _LESS_RE = re.compile(
 )
 
 
+def _numbers_in(rows: Any) -> Set[float]:
+    """Every number the lookups returned."""
+    return {
+        float(v)
+        for _field, v in _fields(rows)
+        if isinstance(v, (int, float)) and not isinstance(v, bool)
+    }
+
+
+#: A field that is itself a difference: compare's own, and a change over a period.
+_DIFFERENCE_FIELD_RE = re.compile(r"differ|change|more|less|higher|lower|above|below|percent", re.I)
+
+
+def _names_a_difference(rows: Any) -> bool:
+    return any(
+        _DIFFERENCE_FIELD_RE.search(field) and isinstance(v, (int, float))
+        for field, v in _fields(rows)
+    )
+
+
 def _part_totals(rows: Any) -> Set[float]:
     """The totals in the results that a lookup says cover only a part of their period."""
     found: Set[float] = set()
@@ -655,6 +923,48 @@ def _part_totals(rows: Any) -> Set[float]:
         for held in rows:
             found |= _part_totals(held)
     return found
+
+
+def _cut_short(claim: Any, held: Set[float]) -> bool:
+    """Whether a figure is one of these with its last digits left off: 113,886 of 113886.6.
+
+    Rounded it is 113,887, so it was sent back as a figure no lookup gave, and the answer that
+    came in its place no longer said by how much.
+    """
+    if claim.value is None or abs(claim.value) < 100:
+        return False
+    fold = 10 ** int(claim.decimals or 0)
+    return any(int(abs(v) * fold + 1e-6) == round(abs(claim.value) * fold) for v in held)
+
+
+#: "0.44 fewer people on average", "12.5 % more", "by 3.2 kWh": a figure given as a difference.
+_A_DIFFERENCE_RE = re.compile(
+    r"(?<![\w.,\-])(\d[\d,]*\.\d+)\s+(?:fewer|more|less|higher|lower|warmer|cooler|colder)\b"
+    r"(?!\s+than\s+\d)",
+    re.IGNORECASE,
+)
+
+
+def no_such_difference(answer: str, figures: Set[float]) -> List[str]:
+    """The figures given as a difference that no two figures of the lookups or the answer make.
+
+    "0.44 fewer people per room", of 3.43 against 3.47, passed because one of the rooms happened
+    to have 0.44 people in it (BUG-2323).
+    """
+    text = _close_gaps(answer or "")
+    said = [m.group(1) for m in _A_DIFFERENCE_RE.finditer(text)]
+    if not said:
+        return []
+    stated = {float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)}
+    known = sorted((figures | (stated - {float(s.replace(",", "")) for s in said})) - {0.0})
+    if len(known) > 400:
+        return []
+    out: List[str] = []
+    for raw in said:
+        value, slack = float(raw.replace(",", "")), 0.6 * 10 ** -len(raw.split(".")[1])
+        if not any(abs(abs(a - b) - value) <= slack for a in known for b in known if a != b):
+            out.append(raw)
+    return out
 
 
 def _worked_out(claim: Any, held: Sequence[Any], part: Set[float] = frozenset()) -> bool:
@@ -692,10 +1002,72 @@ def _worked_out(claim: Any, held: Sequence[Any], part: Set[float] = frozenset())
     return False
 
 
+_SO_MANY_RE = re.compile(
+    r"\b(?P<way>next|coming|within|last|past|previous)\s+(?:the\s+)?(?:next\s+|last\s+)?(?P<n>\d{1,3}|an?|one|two|"
+    r"three|four|five|six|seven|eight|nine|ten|twelve|fourteen)?\s*(?P<unit>day|week|month|year)s?\b",
+    re.IGNORECASE,
+)
+_SO_MANY = dict(
+    zip("a an one two three four five six seven eight nine ten twelve fourteen".split(),
+        (1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14))
+)  # fmt: skip
+
+
+def _ends_of_so_many(question: str, today: date) -> Set[str]:
+    """The far end of "the next three months" and "the last ten days", counted from today.
+
+    "Which contracts run out in the next three months?" was told with the day the three months are
+    over, and sent back for it each time: ten seconds and a model call (BUG-2396).
+    """
+    out: Set[str] = set()
+    for m in _SO_MANY_RE.finditer(question or ""):
+        said = (m.group("n") or "one").lower()
+        many = _SO_MANY.get(said) or (int(said) if said.isdigit() else 0)
+        if not many:
+            continue
+        unit = m.group("unit").lower()
+        many = -many if m.group("way").lower() in ("last", "past", "previous") else many
+        if unit in ("day", "week"):
+            end = today + timedelta(days=many * (7 if unit == "week" else 1))
+        else:
+            month = today.month - 1 + many * (12 if unit == "year" else 1)
+            year, month = today.year + month // 12, month % 12 + 1
+            end = date(year, month, min(today.day, calendar.monthrange(year, month)[1]))
+        # Whether today is one of the days is said either way.
+        out |= {(end + timedelta(days=d)).isoformat() for d in (-1, 0, 1)}
+    return out
+
+
+def _ends_of_the_period(question: str) -> Set[str]:
+    """The first and the last day of a period a question names in words: "last week", "October"."""
+    from orchestrator.services.requested_interval import building_local_now
+
+    now = building_local_now()
+    try:
+        named = why_so.period_of(question, now)
+    except Exception:  # words that name no period
+        named = {}
+    ends = {v[:10] for v in named.values()} | _ends_of_so_many(question, now.date())
+    ahead = days_ahead.asked(question, now.date())
+    if ahead is not None:  # "before February" is told as "before 1 February"
+        ends |= {(now.date() + timedelta(days=ahead + d)).isoformat() for d in (0, 1)}
+    for month in another_period.months_asked(question, now):
+        first = date.fromisoformat(f"{month}-01")
+        after = (first + timedelta(days=32)).replace(day=1)
+        ends |= {first.isoformat(), (after - timedelta(days=1)).isoformat()}
+    return ends
+
+
 def _today() -> str:
     from orchestrator.services.requested_interval import building_local_now
 
     return building_local_now().strftime("%Y-%m-%d")
+
+
+def _now_here() -> str:
+    from orchestrator.services.requested_interval import building_local_now
+
+    return building_local_now().strftime("%Y-%m-%d %H:%M")
 
 
 def _left_out(result: Dict[str, Any]) -> List[str]:
@@ -709,7 +1081,7 @@ def _left_out(result: Dict[str, Any]) -> List[str]:
 #: a list as a figure of its own, and an answer that repeated the record's very words was refused
 #: (BUG-1971).
 _FLOORS_SAID_RE = re.compile(
-    r"(?:floors?|levels?)[\s\"':_]{0,4}(\d{1,2}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or|to)\s+|\s*[-\u2013&]\s*)"
+    r"(?:floors?|levels?)[\s\"':_]{0,4}(\d{1,2}(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or|to|through)\s+|\s*[-\u2013&]\s*)"
     r"(?:floors?\s+|levels?\s+)?\d{1,2}(?!\d|[.:]\d))*)(?!\d|[.:]\d)",
     re.IGNORECASE,
 )
@@ -720,13 +1092,23 @@ def _floors_in(text: str) -> Set[str]:
     found: Set[str] = set()
     for said in _FLOORS_SAID_RE.findall(text or ""):
         found |= set(re.findall(r"\d+", said))
-        for low, high in re.findall(r"(\d+)\s*(?:to|-|\u2013)\s*(\d+)", said):
+        for low, high in re.findall(r"(\d+)\s*(?:to|through|-|\u2013)\s*(\d+)", said):
             found |= {str(n) for n in range(int(low), min(int(high), int(low) + 60) + 1)}
     return found
 
 
 #: "From 21 December 00:00 to 27 December 23:59" states two days and no reading.
 _ENDS_OF_A_DAY = frozenset({"00:00", "23:59", "24:00", "00:00:00", "23:59:59"})
+
+
+def _the_year_of_a_month(raw: str, answer: str, days: Set[str]) -> bool:
+    """Whether a year stands only in "February 2027", a month that a day known here falls in."""
+    year = raw.strip()
+    if not re.fullmatch(r"20\d\d", year):
+        return False
+    said = re.findall(rf"(?:\b([A-Za-z]+)\s+)?(?<!\d){year}(?!\d)(?![-\u2010\u2011]\d)", answer)
+    known = {f"{date.fromisoformat(d):%B %Y}".lower() for d in days if d[:4] == year}
+    return bool(said) and all(f"{m} {year}".lower() in known for m in said)
 
 
 def bind(
@@ -775,15 +1157,15 @@ def bind(
         # A DATE IS ONE FIGURE. Compared by its parts, an invented 2026-12-16 passed because
         # 2026, 12 and 16 each stood somewhere in the question or the answer before (BUG-1865).
         asked_days = _dates_in(f"{question}\n{stated}\n{put}") | {today or _today()}
+        asked_days |= _ends_of_the_period(question)
+        asked_days |= _named_weekdays(question, today or _today())
         said_days = _dates_in(answer) | {today or _today()}
         given = json.dumps(rows, default=str, ensure_ascii=False)
         # "2026-09-17T13:19:01", copied from a row, was read as the times 19:01 and sent back
         # twice for a 19 that no lookup gave: 106 s for a list of alarms.
         answer = moments_in_words(answer or "")
         answer = _without_known_phones(answer, _phones_in(f"{question}\n{stated}\n{given}"))
-        answer = _without_known_days(
-            answer, asked_days | {m.group(0) for m in _ISO_DATE_RE.finditer(given)}
-        )
+        answer = _without_known_days(answer, asked_days | _dates_in(given))
         answer = _ranges_in_words(answer)
 
         floors = _floors_in(json.dumps(rows, default=str, ensure_ascii=False))
@@ -793,20 +1175,24 @@ def bind(
             if raw.strip() in _ENDS_OF_A_DAY:
                 return True
             if claim.iso_date:
-                return claim.iso_date in asked_days | listed_days or _counted_on(
-                    claim.iso_date, rows
+                return (
+                    claim.iso_date in asked_days | listed_days
+                    or _counted_on(claim.iso_date, rows)
+                    or _as_much_before(claim.iso_date, given, asked_days)
                 )
             return (
                 _repeats(raw, figures, clocks)
                 or _between_dates(raw, said_days)
+                or _the_coming(raw, answer, given, today or _today())
                 or _counts_its_own_list(raw, answer)
                 or _part_of_a_name(raw, str(claim.sentence), named)
                 or _in_a_name_given(raw, answer, given)
                 or raw.strip() in _floors_in(str(claim.sentence)) & floors
+                or _the_year_of_a_month(raw, answer, asked_days | _dates_in(given))
             )
 
         report = cb.analyse(
-            _without_known_times(_THIN_GAP_RE.sub("", answer), clocks),
+            _without_known_times(_close_gaps(answer), clocks),
             results,
             mode=cb.MODE_RECORD,
             lane="sql_result",
@@ -821,12 +1207,15 @@ def bind(
         ]
         # A week read in part is not subtracted from a whole one, whoever does it (BUG-1880).
         part = _part_totals(rows)
+        shown = _numbers_in(rows)
         loose = [
             str(c.raw)
             for c in numeric
-            if (c in unheld and not _worked_out(c, held))
+            if (c in unheld and not (_worked_out(c, held) or _cut_short(c, shown)))
             or (part and c.binding != "bound" and _worked_out(c, held, part))
         ]
+        if not _names_a_difference(rows):
+            loose += [x for x in no_such_difference(answer, shown) if x not in loose]
         limit = limit_nobody_gave(answer, steps, question, stated)
         loose += [x for x in (limit, wrong_way_round(answer)) if x and x not in loose]
         tally = report.counts()
@@ -911,6 +1300,11 @@ def looked_at(steps: List[Dict[str, Any]]) -> List[str]:
     return said
 
 
+#: An answer without one of these tells what was found.
+_DENIES_RE = re.compile(
+    r"\b(?:no|not|none|nothing|never|neither|cannot|unable|without|lacks?|missing)\b|n['\u2019]t\b",
+    re.IGNORECASE,
+)
 _KIND_FOR_NOTHING = {
     NOTHING_MATCHED: (
         "not_in_model",
@@ -970,6 +1364,153 @@ def name_not_found(steps: List[Dict[str, Any]], answer: str) -> str:
     return ""
 
 
+#: "What time do they stop taking deliveries?", "when does the desk open?"
+_ASKS_ITS_HOURS_RE = re.compile(
+    r"\b(?:what\s+time|when(?!\s+(?:was|were|did|has|have|had)\b)|until\s+when|how\s+(?:late|early)|(?:opening|closing)\s+(?:times?|hours))\b"
+    r"(?=.*\b(?:open|clos|stop|start|finish|serv|tak|accept|cut-?\s?off|last|staffed|hours|times?)\w*)",
+    re.IGNORECASE | re.DOTALL,
+)
+#: Words of such a question that name no thing with hours of its own.
+_NO_THING_RE = re.compile(
+    r"^(?:building|place|site|times?|hours?|open\w*|clos\w+|stop\w*|start\w*|finish\w*|serv\w+|"
+    r"tak(?:e|es|ing)|accept\w*|until|today|tonight|tomorrow|yesterday|\w+days?|weeks?|weekends?|"
+    r"mornings?|afternoons?|evenings?|nights?|christmas|holidays?|usually|normally|there|their|they|"
+    r"these|those|which|would|could|should|still|people|person|anyone|anybody|someone|students?|"
+    r"staff|visitors?|staffed|again|after|before|about|does|doors?|entrance|january|february|march|"
+    r"april|june|july|august|september|october|november|december)$"
+)
+_CLOCK_SAID_RE = re.compile(
+    r"\b(\d{1,2})(?:[:.](\d\d))?\s*([ap])\.?m\b|\b([01]?\d|2[0-3])[:.]([0-5]\d)\b", re.IGNORECASE
+)
+
+
+def _clock_times(text: str) -> Set[int]:
+    """The times of day in a text, as minutes."""
+    out = set()
+    for m in _CLOCK_SAID_RE.finditer(text or ""):
+        if m.group(3):
+            hour = int(m.group(1)) % 12 + (12 if m.group(3).lower() == "p" else 0)
+            out.add(60 * hour + int(m.group(2) or 0))
+        else:
+            out.add(60 * int(m.group(4)) + int(m.group(5)))
+    return out
+
+
+def _cards(held: Any) -> List[str]:
+    """The text of each record in a result: its own fields, without the records inside it."""
+    if isinstance(held, dict):
+        own = " ".join(f"{k} {v}" for k, v in held.items() if not isinstance(v, (dict, list)))
+        return [own, *(c for v in held.values() for c in _cards(v))]
+    if isinstance(held, list):
+        plain = " ".join(str(v) for v in held if not isinstance(v, (dict, list)))
+        return [plain, *(c for v in held for c in _cards(v))]
+    return []
+
+
+def hours_of_something_else(question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say to the building's hours given as those of a thing with none recorded, or "".
+
+    "What time do they stop taking deliveries?" was answered "deliveries are accepted until the
+    building's closing time, 22:00". No record says when deliveries are taken (BUG-2357).
+    """
+    if not _ASKS_ITS_HOURS_RE.search(question or ""):
+        return ""
+
+    def plain(text: str) -> str:
+        folded = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode()
+        return folded.lower()
+
+    things = [w for w in re.findall(r"[a-z]{4,}", plain(question)) if not _NO_THING_RE.match(w)]
+    things = [
+        w for w in things if w not in ("what", "when", "time", "does", "will", "have", "your")
+    ]
+    stems = [w[: max(4, len(w) - 3)] for w in things]
+    times = _clock_times(answer)
+    if not stems or not times:
+        return ""
+    with_them = [
+        plain(card)
+        for s in steps
+        if s.get("status") == "ok"
+        for card in _cards(s.get("result"))
+        if times & _clock_times(card)
+    ]
+    if not with_them or any(stem in card for card in with_them for stem in stems):
+        return ""
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n", plain(answer)):
+        if any(stem in sentence for stem in stems) and re.search(
+            r"\b(?:no|not|none|n't|nothing|unknown)\b", sentence
+        ):
+            return ""
+    thing = things[-1]
+    return (
+        f"no result above gives hours for {thing}: the hours in the answer are recorded of something "
+        f"else. Say first that no hours are recorded for {thing}, then give those hours as what they "
+        "are (the building's, or whose they are), and who could tell"
+    )
+
+
+async def no_such_floor(tools: Any, question: str) -> str:
+    """That the floors a question names are not there, and which are, or "".
+
+    "It's noisy where I sit on the third floor", in a building of three floors that end at the
+    second, took 71 seconds and was told of "the nearest rooms with floor numbers" (BUG-2422).
+    """
+    asked = cat.floors_named(question) - {0}  # "the ground floor" is floor 1 in some countries
+    if not asked or not hasattr(tools, "_map"):
+        return ""
+    book = await tools._map()
+    held = {p.floor for p in book.places.values() if p.floor is not None}
+    if not held or asked & held or not book.rooms_on(None):
+        return ""
+    if by_meaning_on() and any(by_meaning.that_mention(tools, f"floor {n}") for n in asked):
+        return ""  # a document speaks of it, though the model has no such floor
+    named = {p.floor: p.said for p in book.places.values() if p.kind == "floor"}
+    here = [named.get(n) or ("the basement" if n < 0 else f"floor {n}") for n in sorted(held)]
+    gone = " or ".join("basement" if n < 0 else f"floor {n}" for n in sorted(asked))
+    if len(here) == 1:
+        return f"There is no {gone} in this building's model. It has only {here[0]}."
+    return (
+        f"There is no {gone} in this building's model. It has {', '.join(here[:-1])} and "
+        f"{here[-1]}. Which of them do you mean?"
+    )
+
+
+_NOT_THERE_RE = re.compile(
+    r"\bno\s+(?:such\s+)?(?:room|office|lab\w*|place|space)\b|"
+    r"(?:\b(?:not|cannot)|n['\u2019]t)\b[^.!?\n]{0,30}\b(?:find|found|exist\w*|listed|called|named|"
+    r"in\s+(?:the|this)\s+(?:building|model))\b|"
+    r"\b(?:which|did\s+you\s+mean)\b[^.!\n]*\?",
+    re.IGNORECASE,
+)
+
+
+def no_such_place_unsaid(steps: List[Dict[str, Any]], answer: str) -> str:
+    """What to say to an answer that lacks a reading of a room that is not there, or "".
+
+    "When does it usually get to 21?", of a room 3.24 that the building does not have: "the
+    documents do not contain a usual temperature record for room 3.24" (BUG-2356).
+    """
+    if any(s.get("status") == "ok" and s.get("tool") in _READ_SENSORS for s in steps):
+        return ""
+    for step in steps:
+        near = (step.get("result") or {}).get("rooms_with_the_nearest_numbers")
+        if step.get("status") != "not_found" or not near:
+            continue
+        given = step.get("arguments") or {}
+        place = str(given.get("place") or given.get("text") or "")
+        number = re.search(r"\d[\w.]*", place)
+        said = [s for s in re.split(r"(?<=[.!?])\s+|\n", answer or "") if _NOT_THERE_RE.search(s)]
+        if not number or any(number.group(0) in s and not _NO_READING_RE.search(s) for s in said):
+            return ""
+        return (
+            f"the building has no {place}, and the answer does not say so: it speaks of a missing "
+            f"record. Say first that there is no {place} here, name the nearest "
+            f"({', '.join(str(n) for n in near[:4])}) and ask which one is meant"
+        )
+    return ""
+
+
 _UPCOMING_RE = re.compile(r"\b(?:upcoming|still\s+to\s+come|coming\s+up|will\s+be)\b", re.I)
 
 
@@ -995,6 +1536,18 @@ _NEXT_DUE_RE = re.compile(
 )
 
 
+#: "Electrical safety (due 2026-10-05)", of a thing that no word of its line calls late or done.
+_DUE_ON_RE = re.compile(
+    r"(?<!was )(?<!were )(?<!been )(?<!-)\bdue\b(?:\s+(?:date|on|by|for\s+\w+))*[:\s*]{1,4}"
+    r"(?P<day>\d{4}[\u2010-\u2015-]\d{2}[\u2010-\u2015-]\d{2}|\d{1,2}\s+[A-Z][a-z]+\s+\d{4})\b(?!\s*\()",
+    re.IGNORECASE,
+)
+_LATE_OR_DONE_RE = re.compile(
+    r"over-?due|\blate\b|passed|missed|lapsed|\bago\b|completed|\bdone\b|closed|finished",
+    re.IGNORECASE,
+)
+
+
 def due_dates_gone_by(answer: str) -> str:
     """An answer with "(this date has passed)" put after each 'next due' day behind us.
 
@@ -1009,7 +1562,15 @@ def due_dates_gone_by(answer: str) -> str:
             return m.group(0)
         return f"{m.group(0)} (this date has passed)"
 
-    return _NEXT_DUE_RE.sub(mark, answer or "")
+    def mark_plain(m: "re.Match[str]") -> str:
+        start, end = m.string.rfind("\n", 0, m.start()) + 1, m.string.find("\n", m.end())
+        line = m.string[start : end if end > 0 else None]
+        days = _dates_in(re.sub("[\u2010-\u2015]", "-", m.group("day")))
+        if not days or max(days) >= _today() or _LATE_OR_DONE_RE.search(line):
+            return m.group(0)
+        return f"{m.group(0)}, which has passed"
+
+    return _DUE_ON_RE.sub(mark_plain, _NEXT_DUE_RE.sub(mark, answer or ""))
 
 
 def with_the_dates_gone_by(answer: str) -> str:
@@ -1027,6 +1588,38 @@ def with_the_dates_gone_by(answer: str) -> str:
         f"{answer.rstrip()}\n\nThese dates have passed: today is {_today()}, and the records I read "
         "give no later one."
     )
+
+
+def ended_just_before(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """A line with what ran out shortly before a period to come, when an answer has none of it.
+
+    "Which contracts run out in the next three months?" was answered "none", three days after the
+    lift contract had, with its row still marked active in the lookup.
+    """
+    said = _plain(answer)
+    for step in reversed(steps):
+        of = (step.get("result") or {}).get("ran_out_shortly_before_this_period") or {}
+        rows = [r for r in of.get("rows") or [] if isinstance(r, dict)]
+        names = {str(r.get("id")): _plain(str(r.get("name") or r.get("id"))) for r in rows}
+        if not rows or any(_plain(i) in said or n in said for i, n in names.items()):
+            continue
+        lines = []
+        for r in rows:
+            ended = next((v for k, v in r.items() if re.search(r"(?i)(?:to|until|end\w*|expir\w*)$", k)
+                          and re.match(r"\d{4}-\d\d-\d\d", str(v))), "")  # fmt: skip
+            what = r.get("coveredScope") or r.get("name") or ""
+            state = str(r.get("recordStatus") or "")
+            still = (
+                f", still marked {state}" if re.match(r"(?i)active|current|valid", state) else ""
+            )
+            lines.append(f"- {what} ({r.get('id')}): ended {str(ended)[:10]}{still}")
+        more = int(of.get("matched") or 0) - len(rows)
+        return (
+            "Already past, in the 90 days before today:\n"
+            + "\n".join(lines)
+            + (f"\n- and {more} more" if more > 0 else "")
+        )
+    return ""
 
 
 def kinds_in_words(kinds: Sequence[Tuple[str, str]]) -> str:
@@ -1095,7 +1688,15 @@ def absence_not_looked_for(steps: List[Dict[str, Any]], answer: str) -> str:
     """
     looked = " ".join(
         json.dumps(
-            [s.get("arguments"), s.get("result") if s.get("tool") != "find_places" else None],
+            [
+                s.get("arguments"),
+                # Rooms offered in place of one that is not there were not read (BUG-2355).
+                (
+                    s.get("result")
+                    if s.get("tool") != "find_places" and s.get("status") != "not_found"
+                    else None
+                ),
+            ],
             ensure_ascii=False,
             default=str,
         )
@@ -1143,16 +1744,14 @@ _NUMBER_WORD_RE = re.compile(
 )
 
 
-def limit_nobody_gave(
-    answer: str, steps: List[Dict[str, Any]], question: str, stated: str = ""
-) -> str:
-    """A limit the model chose for itself and the answer gives as if it were the person's, or "".
+def _limits_nobody_gave(steps: List[Dict[str, Any]], question: str, stated: str = "") -> Set[float]:
+    """The limits lookups were made with that are neither the person's nor a recommended range's.
 
     The arguments of a lookup count as asked, because they are the question's period and place in
     another form. A limit is not: it is the person's, or the building's recommended range.
     """
     if _NUMBER_WORD_RE.search(f"{question} {stated}"):
-        return ""  # "above a thousand ppm": the figure was given, in words
+        return set()  # "above a thousand ppm": the figure was given, in words
     known = _said_before(f"{question}\n{stated}")[0]
     chosen: Set[float] = set()
 
@@ -1174,9 +1773,47 @@ def limit_nobody_gave(
                 if "range" in str(key):
                     read(held, "", True)
         read(step.get("arguments") or {})
+    return {v for v in chosen if v > 1 and v not in known}
+
+
+def limit_nobody_gave(
+    answer: str, steps: List[Dict[str, Any]], question: str, stated: str = ""
+) -> str:
+    """A limit the model chose for itself and the answer gives as if it were the person's, or ""."""
+    made_up = _limits_nobody_gave(steps, question, stated) & _said_before(answer)[0]
+    return f"{min(made_up):g}" if made_up else ""
+
+
+def counted_over_a_limit_unsaid(
+    answer: str, steps: List[Dict[str, Any]], question: str, stated: str = ""
+) -> str:
+    """Hours or shares counted over a limit the model chose, in an answer that does not say it.
+
+    "None of the rooms was above 26 °C" was followed by "Room 5.58 was above the threshold for
+    64.3 hours", counted over 24 (BUG-2443).
+    """
+    made_up = _limits_nobody_gave(steps, question, stated)
     said = _said_before(answer)[0]
-    made_up = sorted(v for v in chosen if v > 1 and v not in known and v in said)
-    return f"{made_up[0]:g}" if made_up else ""
+    for step in steps if made_up else []:
+        limit = (step.get("result") or {}).get("limit")
+        if not isinstance(limit, dict):
+            continue
+        at = next((limit[k] for k in ("above", "below") if limit.get(k) in made_up), None)
+        rows = [r for r in limit.get("those_rooms") or [] if isinstance(r, dict)]
+        counted = {
+            v
+            for r in [limit, *rows]
+            for k, v in r.items()
+            if re.match(r"(?:about_)?hours_(?:above|below)|percent_of", k) and v
+        }
+        if at is not None and counted & said:
+            return (
+                f"its hours are counted over {at:g}, a limit the person did not give and no "
+                "recommended range states, and it does not say so. Count them over the recommended "
+                "range, or over the limit your last answer used; where nothing was over that, say "
+                "that none was, and which room was the highest and how high"
+            )
+    return ""
 
 
 #: A figure with its unit, and nothing that belongs to another figure between the two compared.
@@ -1225,6 +1862,49 @@ _LENGTHS_OF_TIME = re.compile(
 )
 
 
+#: "Floor 1 is the warmest, 22.48 °C, with floor 0 slightly cooler, averaging 22.67 °C."
+_MOST_OF_ALL_RE = re.compile(
+    r"\b(?:(?P<most>warmest|hottest|highest|loudest|noisiest|brightest|busiest|stuffiest|fullest)|"
+    r"(?P<least>coolest|coldest|lowest|quietest|darkest|emptiest|driest))\b",
+    re.I,
+)
+_AND_THEN_RE = re.compile(
+    rf"\b(?:(?P<less>cooler|colder|lower|quieter|darker|less|fewer|emptier)|"
+    rf"(?P<more>warmer|hotter|higher|louder|noisier|brighter|busier|more|stuffier))\b"
+    rf"(?!\s+than)[^.;:\d\n]{{0,40}}{_MEASURED}",
+    re.I,
+)
+
+
+def _the_most_is_not(said: str) -> str:
+    """A "warmest" whose next one down has the higher figure, as it is put, or "" (BUG-2386)."""
+
+    def number(text: str) -> float:
+        return float(text.replace(",", ""))
+
+    def unit(text: str) -> str:
+        return re.sub(r"\s", "", text).lower()
+
+    for line in said.split("\n"):
+        top = _MOST_OF_ALL_RE.search(line)
+        if not top:
+            continue
+        figures = list(re.finditer(_MEASURED, line[top.end() :]))
+        for m in _AND_THEN_RE.finditer(line, top.end()):
+            value, of = m.group(3), unit(m.group(4))
+            if of in ("am", "pm") or _LENGTHS_OF_TIME.match(of):
+                continue
+            first = next((f for f in figures if unit(f.group(2)) == of), None)
+            if not first or top.end() + first.start() >= m.start():
+                continue
+            apart = number(value) - number(first.group(1))
+            if (top.group("most") and m.group("less") and apart > 0) or (
+                top.group("least") and m.group("more") and apart < 0
+            ):
+                return " ".join(line[top.start() : m.end()].split())[:200]
+    return ""
+
+
 def wrong_way_round(answer: str) -> str:
     """A comparison the answer's own figures contradict, as it is put, or "".
 
@@ -1232,7 +1912,7 @@ def wrong_way_round(answer: str) -> str:
     results, and the advice that followed was about air that is within the limit (BUG-1887).
     Only a figure that is itself the subject is read, and only against one in the same unit.
     """
-    said = _ranges_in_words(_THIN_GAP_RE.sub("", answer or ""))
+    said = _ranges_in_words(_close_gaps(answer or ""))
     said = _STANDARD_RE.sub(r"\1", said)  # the 55 of "the ASHRAE 55 range" is a name
 
     def number(text: str) -> float:
@@ -1272,7 +1952,7 @@ def wrong_way_round(answer: str) -> str:
         ]
         if read and all((x < number(limit)) if above else (x > number(limit)) for x in read):
             return " ".join(m.group(0).split())
-    return ""
+    return _the_most_is_not(said)
 
 
 #: "Need door clearances, lift dimensions. No tool for that. Probably not recorded. I could not ..."
@@ -1505,6 +2185,89 @@ def one_figure_for_many_days(question: str, answer: str, steps: Sequence[Dict[st
     )
 
 
+def judged_by_a_closed_hour(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say to a verdict on a reading of a closed building, or "".
+
+    A boiler at 119.8 F on a Saturday at midnight was "below the recommended range" of 150 to 165,
+    which its note gives for working days; on the last one it had been at 152 (BUG-2340).
+    """
+    for s in steps:
+        result = s.get("result") or {}
+        then = result.get("in_the_last_opening_hours") or {}
+        said = [float(n) for n in re.findall(r"(?<![\d.])\d+(?:\.\d+)?", answer or "")]
+        if then.get("average") is None or any(abs(n - then["average"]) < 1 for n in said):
+            continue
+        return (
+            f"it judges {result.get('place') or 'it'} by a reading taken while the building was closed, and the "
+            "document's figure is for when it is open. Judge the last opening hours: from "
+            f"{then.get('from')} to {then.get('to')} the average was {then['average']} "
+            f"{then.get('unit') or ''}. Say whether that is as the document says, then give the "
+            "newest reading and that the building was closed then"
+        )
+    return ""
+
+
+_NOT_MEASURED_RE = re.compile(
+    r"\bno\s+(?:\w+\s+){0,2}?(?:reading|measurement|data)s?\b[^.]{0,60}\b(?:available|confirm|verify|show|"
+    r"check)|\b(?:cannot|can['’]t|not\s+possible\s+to)\s+(?:be\s+)?(?:confirm|verif|check)\w*",
+    re.IGNORECASE,
+)
+
+
+def read_and_said_not_to_be(question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What to say to "no reading shows whether it does" after the reading that does, or "".
+
+    "Does it really keep to 64 when nobody is here?": every room's usual temperature from midnight
+    to five was in the first lookup.
+    """
+    from orchestrator.services.agent import first_attempt
+
+    shows = first_attempt._what_would_show_it(question)
+    if not shows or not _NOT_MEASURED_RE.search(answer or ""):
+        return ""
+    for s in steps:
+        rooms = (s.get("result") or {}).get("rooms") if s.get("tool") == shows[0][0] else None
+        figures = [r["usual"] for r in rooms or [] if isinstance(r.get("usual"), (int, float))]
+        if figures:
+            return (
+                f"it was read: the usual {shows[0][1]['quantity']} of {len(figures)} rooms in those "
+                f"hours is {min(figures)} to {max(figures)}. Give that beside what is written, and "
+                "say whether they agree"
+            )
+    return ""
+
+
+_NO_SUCH_DATA_RE = re.compile(
+    r"\b(?:no|not\s+any)\s+(?:[\w\u2010-\u2014-]+\s+){0,4}?(?:data|readings?|records?|information|figures?|sensors?)\b"
+    r"[^.;\n]{0,40}?\b(?:recorded|held|stored|exists?|available)\b|"
+    r"\bno\s+(?:register|sensor|meter|document)[^.;\n]{0,40}\b(?:contains?|holds?|records?|measures?)\b|"
+    r"\b(?:is|are)\s+not\s+(?:recorded|measured|metered)\b",
+    re.IGNORECASE,
+)
+
+
+def a_stopped_series_told_as_none(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """That a series ended on a day, where the answer says that the building has none, or "".
+
+    "No register, sensor, or document contains that figure" was told of a meter that had read
+    until August: whoever looks after it is then not told that it has stopped (BUG-2392).
+    """
+    if not _NO_SUCH_DATA_RE.search(answer or ""):
+        return ""
+    for s in steps:
+        result = s.get("result")
+        last = str((result or {}).get("last_reading_before_it") or "")[:10] if result else ""
+        if s.get("status") != "no_rows_in_window" or not last:
+            continue
+        if last not in _dates_in(answer):
+            what = result.get("sensor") or result.get("place") or "it"
+            return (
+                f"it says that none is recorded, and there is a sensor for it ({what}) whose last "
+                f"reading is of {last}: say that nothing has been stored since then"
+            )
+    return ""
+
+
 #: Lookups of one stretch of time, and how many days of it show what is usual.
 _OF_ONE_PERIOD = frozenset({"read_now", "read_period", "rank_places", "find_rooms"})
 _DAYS_THAT_SHOW_IT = 14
@@ -1574,6 +2337,37 @@ def says_a_line_again_and_again(answer: str) -> str:
     return "its list repeats one line over and over. Say each thing once, and how many there are"
 
 
+#: A limit beside the thing it is said of: "offices with noise levels below 50 dB(A)", "(under 20 °C)".
+_A_LIMIT = (
+    r"(?P<lead>,?[ \t]*(?:\((?:all[ \t]+)?|\b(?:with|at)[ \t]+(?:an?[ \t]+)?(?:[\w-]+[ \t]+){0,3}?|"
+    r"\b(?:all|each|both|that[ \t]+(?:is|are)|which[ \t]+(?:is|are))[ \t]+)?)"
+    r"(?:below|under|less[ \t]+than|lower[ \t]+than|up[ \t]+to|at[ \t]+most|no[ \t]+more[ \t]+than|above|over|"
+    r"more[ \t]+than|[<>\u2264\u2265])[ \t]*\**%s\**[\s]?(?:dB(?:\(?A\)?)?|ppm|\u00b0?[ \t]?[CF]\b|%%|lux|people|"
+    r"\u00b5g/m[3\u00b3]|kWh?)?\**\)?"
+)
+_IS_JUST_BEFORE_RE = re.compile(
+    r"\b(?:is|are|was|were|be|been|stay\w*|remain\w*|fell|drop\w*|goes|went|not)[ \t]*$",
+    re.IGNORECASE,
+)
+
+
+def without_a_limit_of_its_own(answer: str, loose: Sequence[str]) -> str:
+    """The answer without a limit that no lookup gave and nobody asked for, or "".
+
+    "The quietest offices, all below 50 dB(A), are ..." was thrown away whole for the 50, and
+    the lane that answered instead "could not find a specific room" (BUG-2433).
+    """
+    text = str(answer or "")
+    for raw in loose:
+        said = list(re.finditer(_A_LIMIT % re.escape(raw), text, re.IGNORECASE))
+        if not said or any(_IS_JUST_BEFORE_RE.search(text[: m.start()]) for m in said):
+            return ""
+        for m in reversed(said):
+            rest = text[m.end() :]
+            text = text[: m.start()] + (rest[1:] if m.group(0)[0] + rest[:1] == ",," else rest)
+    return re.sub(r"[ \t]+([,.:;])", r"\1", text).strip() if loose else ""
+
+
 def without_the_loose(answer: str, loose: Sequence[str]) -> str:
     """The answer without the later sentences that hold a figure no lookup gave, or "".
 
@@ -1637,6 +2431,28 @@ _NO_USUAL_RE = re.compile(
 )
 
 
+def only_that_it_is_closed(
+    question: str, answer: str, steps: Sequence[Dict[str, Any]], measured: Dict[str, int]
+) -> str:
+    """What to say to a closure given as the answer to what is usual, or "".
+
+    "How busy does that floor get in the afternoon?", asked in the Christmas closure, was
+    answered "the building is closed now, so Floor 3 is not open" (BUG-2370).
+    """
+    if not measured or any(s.get("tool") in _READ_SENSORS for s in steps):
+        return ""
+    if not question_notes.asks_what_is_usual(question) or not _IS_CLOSED_RE.search(answer or ""):
+        return ""
+    return (
+        "it gives the closure, and the question is how it usually is, on the days the building is "
+        f"open: call what_is_usual ({', '.join(measured)}), for the hours that are meant, and give "
+        "its figures first"
+    )
+
+
+_IS_CLOSED_RE = re.compile(r"\b(?:closed|closure|shut|not\s+open)\b", re.IGNORECASE)
+
+
 def measured_and_not_read(
     answer: str, steps: Sequence[Dict[str, Any]], measured: Dict[str, int]
 ) -> str:
@@ -1651,6 +2467,8 @@ def measured_and_not_read(
         )
     if not measured or any(s.get("tool") in _READ_SENSORS for s in steps):
         return ""
+    if any((s.get("result") or {}).get("rooms_with_the_nearest_numbers") for s in steps):
+        return ""  # the room asked about does not exist, so there is nothing to read of it
     if not agent_loop._says_not_recorded(answer):
         return ""
     what = " and ".join(f"{name} ({n} sensors)" for name, n in measured.items())
@@ -1725,6 +2543,9 @@ def objection_to(
             f"it says '{turned}', and those two figures stand the other way round. Put the "
             "comparison right, and leave out any advice that rested on it"
         )
+    unsaid = counted_over_a_limit_unsaid(answer, steps, question, stated)
+    if unsaid:
+        return unsaid
     if limit:
         return (
             f"it gives {limit} as a limit, which the person did not say and no recommended range "
@@ -1753,15 +2574,35 @@ def objection_to(
         or asks_which_though_each_was_read(answer, steps)
         or a_mention_left_out(answer, steps)
         or one_figure_for_many_days(question, answer, steps)
+        or read_and_said_not_to_be(question, answer, steps)
+        or at_hours.read_now_instead(question, steps, _now_here())
+        or judged_by_a_closed_hour(answer, steps)
+        or no_such_place_unsaid(steps, answer)
+        or hours_of_something_else(question, answer, steps)
         or an_ended_register_read_as_none(answer, steps)
         or none_here_and_held_there(answer, steps)
         or none_there_though_unrecorded(answer, steps)
         or none_without_reading(answer, steps)
+        or judged_without_a_reading(answer, steps)
+        or (
+            question_notes.asks_what_runs_at_night(full or question)
+            and night_use_left_out(answer, steps)
+        )
+        or not_the_longest_overdue(answer, steps)
+        or late_and_called_in_order(answer, steps)
+        or a_stopped_series_told_as_none(answer, steps)
+        or out_of_use.given_though_out_of_use(answer, steps)
+        or out_of_use.an_outage_nobody_recorded(answer, steps)
+        or only_that_it_is_closed(full or question, answer, steps, measured or {})
         or measured_and_not_read(answer, steps, measured or {})
         or a_cause_nobody_recorded(question, answer)
         or question_notes.left_out(question, answer)
         or one_period_given_as_usual(question, answer, steps, stated)
         or rows_left_out(question, answer, steps)
+        or coming_left_out(question, answer, steps)
+        or ended_left_out(question, answer, steps)
+        or floors_without_figure(question, answer, steps)
+        or rooms_found_and_left_out(answer, steps)
         or only_how_many(question, answer, steps)
         or nearest_given_as_all(question, answer, steps)
         or which_was_left_unsaid(question, answer)
@@ -1774,9 +2615,13 @@ def objection_to(
         or called_well_or_ill_wrongly(answer, steps)
         or said_to_be_free(answer, steps)
         or a_record_of_another(full or question, answer, steps)
+        or work_on_other_things(full or question, answer, steps)
         or says_a_line_again_and_again(answer)
         or part_given_as_whole(answer, steps)
         or another_period.given_as_asked(answer, steps)
+        or another_period.read_and_left_out(answer, steps)
+        or of_which_row.told_of_another(answer, steps)
+        or of_which_row.over_and_called_current(answer, steps, _today())
         # Of another question, the passed dates are marked in the answer afterwards: sent back
         # for them, a list of tasks came back as two sentences about dates, without the tasks.
         or (
@@ -1944,6 +2789,12 @@ def decide(
         }
     if nothing in _KIND_FOR_NOTHING:
         name, why = _KIND_FOR_NOTHING[nothing]
+        said = str(out.get("answer") or "")
+        given = nothing == NOTHING_MATCHED and re.search(r"\d", said)
+        if given and not _DENIES_RE.search(said):
+            # "Last inspected on 22 January 2026", from a row shown beside a condition that
+            # matched none, was counted as a refusal.
+            name, why = "answered", "answered from what a lookup showed beside what it looked for"
         return {
             "accepted": True,
             "tally": "accepted_typed_nothing",
@@ -2033,7 +2884,23 @@ async def run(
         toolbox.asked_before = " ".join(
             str(t.get("content") or "") for t in history if t.get("role") == "user"
         )
+        missing = await no_such_floor(toolbox, full or question)
+        if missing:
+            why = "the building has no floor of that number"
+            record.update(
+                accepted=True,
+                text=missing,
+                reason=why,
+                kind={"kind": "not_in_model", "established": True, "why": why},
+                focus=[{"tool": agent_loop.WAITING, "arguments": {"question": full or question}}],
+            )
+            _COUNTS["no_such_floor"] = _COUNTS.get("no_such_floor", 0) + 1
+            logger.info(f"[second_attempt] ACCEPTED: {why}")
+            return record
+        read_before = [(f.get("arguments") or {}).get("register") for f in earlier_focus]
+        toolbox.registers_before = [str(r) for r in read_before if r]
         toolbox.in_full = full
+        toolbox.making = making = drawn.asked(question) or drawn.asked(full)
         with_before = full or _with_what_it_goes_on_from(question, history)
         if hasattr(toolbox, "places_in"):
             named = [await toolbox.places_in(question)]
@@ -2059,7 +2926,7 @@ async def run(
                         toolbox, with_before, bool(history or earlier_focus) and not full
                     ),
                 ]
-            named.append(question_notes.form_asked(question))
+            named += [question_notes.form_asked(question), drawn.NOTE.get(making, "")]
             context = "\n\n".join(x for x in (context, *named) if x)
         kinds = by_meaning.kinds_held_nowhere(toolbox, full or question) if by_meaning_on() else []
         context = "\n\n".join(x for x in (context, kinds_in_words(kinds)) if x)
@@ -2080,7 +2947,7 @@ async def run(
             now_local = building_local_now().strftime("%Y-%m-%d %H:%M (%A)")
         # The time it is, which the model was given: "23 people at 00:27" was sent back as a
         # figure no lookup returned, and came again as "23 people work here" (BUG-1975).
-        stated = f"{stated}\n{now_local}\n{full}"
+        stated = f"{stated}\n{now_local}\n{full}\n{_phones_said(history)}"
         _COUNTS["ran"] += 1
         record["ran"] = True
         about_itself = any(tool == _ABILITIES for tool, _ in begin_with)
@@ -2103,7 +2970,8 @@ async def run(
                     time_limit_s=cap,
                     check=lambda text, done: objection_to(
                         text, done, question, stated, measured, kinds, full
-                    ),
+                    )
+                    or of_them.objection(question, text, history),
                     begin_with=begin_with,
                     may_ask=bool(place_unsaid or thing_unsaid or history or earlier_focus),
                     last_look=(
@@ -2126,14 +2994,18 @@ async def run(
         binding = bind(str(out.get("answer") or ""), steps, question, stated)
         verdict = decide(out, binding, place_unsaid, thing_unsaid)
         if verdict["tally"] == "rejected_unbound_figure":
-            shorter = without_the_loose(out["answer"], binding.get("unbound") or [])
-            checked = bind(shorter, steps, question, stated) if shorter else {}
-            if checked.get("checked") and not checked.get("unbound_figures"):
+            loose = binding.get("unbound") or []
+            for cut in (without_a_limit_of_its_own, without_the_loose):
+                shorter = cut(out["answer"], loose)
+                checked = bind(shorter, steps, question, stated) if shorter else {}
+                if not checked.get("checked") or checked.get("unbound_figures"):
+                    continue
                 again = decide({**out, "answer": shorter}, checked, place_unsaid, thing_unsaid)
                 if again["accepted"]:
-                    record["left_out"] = binding.get("unbound")
+                    record["left_out"] = loose
                     out["answer"], binding, verdict = shorter, checked, again
                     _COUNTS["sentence_left_out"] += 1
+                    break
         unheld = kind_given_as_held(out["answer"], kinds) if verdict["accepted"] else ""
         if unheld and not verdict.get("text"):
             # Told once and said again: the sentence is written here.
@@ -2158,14 +3030,31 @@ async def run(
         _uses_the_models_text = bool(verdict["accepted"]) and not verdict.get("text")
         if _uses_the_models_text:
             form = question_notes.form_asked(question)
-            rooms = "" if form else rooms_left_out(question, out["answer"], steps)
+            asked = full or question
+            rooms = "" if form else _or_none(rooms_left_out, asked, out["answer"], steps)
             more = await closures.last_word(toolbox, question, out["answer"], steps)
-            text = without_the_question(without_repeated_lines(out["answer"]), question)
-            text = in_its_currency(in_the_right_half(text, question, steps), question, steps)
-            text = with_the_dates_gone_by(abilities.said_that_nothing_changed(question, text))
-            text = without_a_verdict_in_law(full or question, with_the_right_weekday(text))
-            said = [moments_in_words(text), rooms, more]
+            text = _finished(
+                out["answer"],
+                without_repeated_lines,
+                lambda t: without_the_question(t, question),
+                lambda t: in_the_right_half(t, question, steps),
+                lambda t: in_its_currency(t, question, steps),
+                lambda t: in_the_unit_read(t, steps),
+                lambda t: with_the_day_that_was_read(t, steps),
+                lambda t: without_a_count_nobody_kept(t, steps),
+                lambda t: without_a_who_nobody_recorded(question, t),
+                lambda t: abilities.said_that_nothing_changed(question, t),
+                with_the_dates_gone_by,
+                with_the_right_weekday,
+                lambda t: without_a_verdict_in_law(asked, t),
+            )
+            gone = "" if form else _or_none(ended_just_before, text, steps)
+            with_it = "" if form else _or_none(still_to_be_said, text, steps)
+            said = [moments_in_words(text), rooms, with_it, gone, more]
             out["answer"] = (" " if form else "\n\n").join(x for x in said if x)
+            if making:
+                record["made"] = await drawn.make(toolbox, making, full or question, steps)
+                out["answer"] = drawn.words_beside(out["answer"], record["made"])
         record.update(
             {
                 "accepted": bool(verdict["accepted"]),
@@ -2229,18 +3118,27 @@ _TOOLS_IN_WORDS = {
     "search_everything": "the building's records",
 }  # fmt: skip
 _TOOL_SAID_RE = re.compile(
-    r"(?:\b(?:the|a)\s+)?[`*]*\b(" + "|".join(_TOOLS_IN_WORDS) + r")\b[`*]*(?:\(\))?"
-    r"(?:\s+(?:results?|tool|lookup|output|call|data)\b)?"
+    r"(?:\b(?:the|(?P<the>The)|a)\s+)?[`*\"\u201c\u2018]*\b(?P<tool>"
+    + "|".join(_TOOLS_IN_WORDS)
+    + r")\b[`*\"\u201d\u2019]*(?:\(\))?"
+    r"(?:\s+(?:results?|tool|lookup|output|call|data|report|function)\b)?"
 )
 #: "...which can be retrieved with read_now for the current value, read_period for a range":
 #: a sentence that lists tools says how the assistant works, and nothing of the building.
 _SENTENCE_RE = re.compile(r"[^.!?\n]+(?:[.!?](?!\s|$)[^.!?\n]*)*(?:[.!?]+|(?=\n)|$)[ \t]*")
 
 
+def _tools_named(text: str) -> Set[str]:
+    return {m.group("tool") for m in _TOOL_SAID_RE.finditer(text)}
+
+
+def _in_place_of_a_tool(said: "re.Match[str]") -> str:
+    words = _TOOLS_IN_WORDS[said.group("tool")]
+    return words[:1].upper() + words[1:] if said.group("the") else words
+
+
 def _without_lists_of_tools(text: str) -> str:
-    kept = _SENTENCE_RE.sub(
-        lambda m: "" if len(set(_TOOL_SAID_RE.findall(m.group(0)))) > 1 else m.group(0), text
-    )
+    kept = _SENTENCE_RE.sub(lambda m: "" if len(_tools_named(m.group(0))) > 1 else m.group(0), text)
     return kept.rstrip() if len(kept.split()) >= 5 else text
 
 
@@ -2317,7 +3215,7 @@ def in_plain_words(text: str, steps: Sequence[Dict[str, Any]]) -> str:
     returned by what_is_wrong_now", were told to people (BUG-1914). A field's name is taken
     only when a result has it: an asset may be called Lift_Main.
     """
-    text = without_the_working(text)
+    text = closures.not_the_reason(without_the_working(text))
     text = _THE_TOOL_RE.sub(lambda m: "The lookup" if m.group(0)[0] == "T" else "the lookup", text)
     text = _RUN_ON_RE.sub(" ", text)
     if "_" not in text:
@@ -2336,7 +3234,7 @@ def in_plain_words(text: str, steps: Sequence[Dict[str, Any]]) -> str:
     for step in steps:
         _collect(step.get("result"))
     text = _without_lists_of_tools(text)
-    text = _TOOL_SAID_RE.sub(lambda m: _TOOLS_IN_WORDS[m.group(1)], text)
+    text = _TOOL_SAID_RE.sub(_in_place_of_a_tool, text)
     return _FIELD_SAID_RE.sub(
         lambda m: (
             m.group(0).strip("`*").replace("_", " ")

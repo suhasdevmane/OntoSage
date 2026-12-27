@@ -10,6 +10,9 @@ example model and a README that says what goes where; an .env file for its passw
 file with the demonstration publisher switched off, so that no reading is ever made up for it.
 Nothing that exists is overwritten and nothing is started.
 
+The passwords of the system's own parts are made up here, each a new random one, and are only in the
+.env file. The ones it cannot know (the database with the readings, the model service) are named.
+
 Then: fill in the folder, run scripts/read_back.py on it, and scripts/use_building.py to start.
 """
 
@@ -17,12 +20,21 @@ from __future__ import annotations
 
 import argparse
 import re
+import secrets
 import shutil
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional
 
 REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from scripts.use_building import still_to_set  # noqa: E402
+
+#: Between the parts of the system and used nowhere else, so nobody has to think of them. With one
+#: at its example value the system does not start, and only a container's log said so.
+_OUR_OWN = ("POSTGRES_USER_PASSWORD", "GRAPHDB_PASSWORD", "SECRET_KEY", "WEBUI_SECRET_KEY",
+            "PIPELINE_API_KEY", "BACKUP_PASSPHRASE", "ADMIN_PASSWORD")  # fmt: skip
 #: Shared by every building and needed to know that a Conference_Room is a Room.
 _SCHEMAS = ("Brick_v1.4.ttl", "Brick+extensions.ttl")
 _PUBLISHER = "  data-publisher:\n"
@@ -48,15 +60,20 @@ def _env(root: Path, values: Dict[str, str]) -> str:
     config = root / "config"
     text = (root / ".env.example").read_text(encoding="utf-8")
     own = (config / "building_template" / "env.building").read_text(encoding="utf-8")
-    answers = (config / "new_building.env").read_text(encoding="utf-8")
+    answers = (config / "new_building_settings.txt").read_text(encoding="utf-8")
     for line in (_fill(own, values) + "\n" + answers).splitlines():
         if not line or line.startswith("#"):
             continue
         key = line.split("=", 1)[0]
-        text, found = re.subn(rf"(?m)^{key}=.*$", lambda _m, new=line: new, text)
-        if not found:
-            text += f"\n{line}\n"
-    return text
+        text = _set(text, key, line)
+    for key in _OUR_OWN:
+        text = _set(text, key, f"{key}={secrets.token_urlsafe(24)}")
+    return _set(text, "ADMIN_USERNAME", "ADMIN_USERNAME=admin")
+
+
+def _set(text: str, key: str, line: str) -> str:
+    text, found = re.subn(rf"(?m)^{key}=.*$", lambda _m: line, text)
+    return text if found else f"{text}\n{line}\n"
 
 
 def _compose(root: Path) -> Optional[str]:
@@ -141,6 +158,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     }
     for line in create(REPO, values):
         print(line)
+    env = REPO / f".env.{given.id}"
+    print(f"\nThe console's user and password are in {env.name}: ADMIN_USERNAME, ADMIN_PASSWORD.")
+    for line in still_to_set(env, REPO / given.id):
+        print(f"To set in {env.name}: {line}")
     print(f"\nNext: read {given.id}/README.md, then run: python scripts/read_back.py {given.id}")
     return 0
 

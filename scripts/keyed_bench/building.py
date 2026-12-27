@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -71,6 +71,15 @@ def _expand(value: Any, env: Dict[str, str]) -> Any:
         return env.get(name, os.environ.get(name, default if default is not None else ""))
 
     return _ENV_REF.sub(repl, value)
+
+
+def covered_days(counts: Sequence[Tuple[str, int]], min_rows: int) -> List[str]:
+    """The days with at least ``min_rows`` rows, or four fifths of a usual day when that is less."""
+    if not counts:
+        return []
+    usual = sorted(c for _, c in counts)[len(counts) // 2]
+    enough = min(min_rows, max(20, 0.8 * usual))
+    return [day for day, c in counts if c >= enough]
 
 
 class Graph:
@@ -197,16 +206,29 @@ class Stores:
         }
 
     def days(self, uuid: str, store: str, min_rows: int = 200) -> List[str]:
-        """ISO dates (UTC) on which the series holds at least ``min_rows`` rows."""
+        """ISO dates (UTC) on which the series holds at least ``min_rows`` rows.
+
+        A series stored every ten minutes has 144 rows on a whole day and never reached 300, so
+        no question about a period was drawn for a building that stores so: for such a series it
+        is four fifths of what one of its days usually holds.
+        """
+        return covered_days(self._per_day(uuid, store), min_rows)
+
+    def rows_a_day(self, uuid: str, store: str) -> int:
+        """How many rows one of the series' days usually holds; 0 for a series without any."""
+        counts = sorted(c for _, c in self._per_day(uuid, store))
+        return counts[len(counts) // 2] if counts else 0
+
+    def _per_day(self, uuid: str, store: str) -> List[Tuple[str, int]]:
         conn, table, tcol, val, params = self._shape(store, uuid)
         where = "WHERE uuid=%s AND" if params else "WHERE"
         sql = (
             f"SELECT DATE(`{tcol}`) d, COUNT({val}) c FROM `{table}` {where} {val} IS NOT NULL "  # nosec B608
-            f"GROUP BY d HAVING c >= %s ORDER BY d"
+            f"GROUP BY d ORDER BY d"
         )
         with conn.cursor() as cur:
-            cur.execute(sql, params + (min_rows,))
-            return [str(r[0]) for r in cur.fetchall()]
+            cur.execute(sql, params)
+            return [(str(d), int(c)) for d, c in cur.fetchall()]
 
     def first_row(self, uuid: str, store: str) -> Optional[datetime]:
         """The time of the earliest non-null reading of a series, or None."""

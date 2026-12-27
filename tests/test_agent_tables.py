@@ -506,3 +506,26 @@ def test_a_closure_is_not_said_of_a_day_after_it(monkeypatch):
 
 def test_the_words_the_day_is_named_in_do_not_reach_the_kind_of_day():
     assert usual._which("weekdays")[0] == "weekdays"
+
+
+def _sized(*sizes):
+    rows = [{"room": f"R{i}", "area_m2": a} for i, a in enumerate(sizes, 1)]
+    return {"rooms": (["room", "area_m2"], rows)}
+
+
+@pytest.mark.parametrize(
+    "sql, more",
+    [
+        ("SELECT room, area_m2 FROM rooms ORDER BY area_m2 DESC LIMIT 1", 2),
+        ("SELECT room FROM rooms ORDER BY area_m2 DESC LIMIT 1", 2),
+        ("SELECT room FROM rooms r ORDER BY r.area_m2 DESC LIMIT 3", 0),
+        ("SELECT room, area_m2 FROM rooms ORDER BY area_m2 LIMIT 1", 0),
+        ("SELECT room, area_m2 FROM rooms ORDER BY area_m2 DESC", 0),
+    ],
+)
+def test_the_first_of_several_equal_rows_is_not_the_biggest(sql, more):
+    """RM129 was "the largest free room" where every room is drawn with 20 m2."""
+    held = _sized(20, 20, 20, 12)
+    _cols, rows, _many = tables._run(held, sql)
+    got = tables.tied(held, sql, rows)
+    assert (got.get("others_equal_to_the_last_row") or {}).get("how_many_more", 0) == more

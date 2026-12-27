@@ -432,6 +432,7 @@ First `Read` target for a task — go straight to the symbol (line numbers drift
 | Kind of answer (did the turn answer; is a refusal established) | `services/answer_kind.py` · `stamp`, `classify`; returned as `ontosage_answer_kind` |
 | Tool loop asked before the lane (`AGENT_FIRST_ENABLED`, `AGENT_FIRST_LANES`) | `services/agent/first_attempt.py` · `wanted`, `run`; `workflow/_orchestrator.py` · `_agent_first_node`, `_respond_from_loop` |
 | Personal alerts set in the chat (with `AGENT_FIRST_ENABLED`) | `services/agent/watch.py` · `goes_on`, `turn`, `check`, `told`; `main.py` · `_with_their_alerts` |
+| Charts and files made of the loop's own lookups (`AGENT_DRAWS`) | `services/agent/drawn.py` · `asked`, `make`, `picture_of`, `words_beside` |
 | What a served model is shown of a tool | `services/agent/spelled_out.py` · `spelled_out`; `llm_manager.py` · `_tool_request` |
 | Second attempt by tool calls (`SECOND_ATTEMPT_ENABLED`) | `services/agent/second_attempt.py` · `wanted`, `run`, `decide`; `toolbox.py`; `loop.py`; `llm_manager.py` · `generate_with_tools` |
 | Two periods in one question | `services/comparison_windows.py` · `resolve_pair`, `clock_pair`; `comparison_lane.py` · `try_compare` |

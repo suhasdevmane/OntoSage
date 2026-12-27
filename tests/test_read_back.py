@@ -18,8 +18,9 @@ NS = "http://example.net/barn#"
 HEAD = f"""@prefix b: <{NS}> . @prefix brick: <https://brickschema.org/schema/Brick#> .
 @prefix ref: <https://brickschema.org/schema/Brick/ref#> . @prefix unit: <http://qudt.org/vocab/unit/> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix o: <http://ontosage.org/capabilities#> .
 """
-GOOD = """b:barn a brick:Building ; rdfs:label "The Barn" .
+GOOD = """b:barn a brick:Building ; rdfs:label "The Barn" ; o:openingHours "Mon-Fri 08:00-18:00" .
 b:f1 a brick:Floor ; rdfs:label "Floor 1" ; brick:isPartOf b:barn .
 b:r1 a brick:Room ; rdfs:label "Room 1" ; brick:isPartOf b:f1 ; brick:area [ brick:value 20 ; brick:hasUnit unit:M2 ] .
 b:t1 a brick:Zone_Air_Temperature_Sensor ; brick:isPointOf b:r1 ; brick:hasUnit unit:DEG_C ;
@@ -56,6 +57,19 @@ def test_a_complete_building_has_nothing_to_put_right():
     )
     assert r["sensors_with_readings"] == 1 and r["quantities"] == {"temperature": 1}
     assert r["to_put_right"] == [] and "Nothing to put right" in rb.in_words(r)
+
+
+@pytest.mark.parametrize(
+    "hours, what",
+    [
+        ("", "no opening hours are recorded"),
+        ('; o:openingHours "ask at the desk" ', 'not understood: "ask at the desk"'),
+    ],
+)
+def test_opening_hours_that_cannot_be_used_are_said(hours, what):
+    found = told(GOOD.replace('; o:openingHours "Mon-Fri 08:00-18:00" ', hours))
+    [said] = [w for w in found if "opening hours" in w]
+    assert what in said and found[said]["weight"] == rb.NARROWS
 
 
 def test_an_empty_model_stops_everything():

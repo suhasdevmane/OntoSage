@@ -1,0 +1,1245 @@
+{
+ "endpoint": "http://127.0.0.1:7200/repositories/bldg",
+ "taken_at": "2026-09-30T23:12:33+00:00",
+ "record_counts": {
+  "AVReadiness": 22,
+  "AccessEvent": 679,
+  "AccessPermission": 20,
+  "AccessibleRoute": 16,
+  "AlarmEvent": 270,
+  "AnomalyEvent": 0,
+  "ApprovalRecord": 32,
+  "AssetEngineeringProfile": 24,
+  "AssetStatus": 35,
+  "Booking": 16,
+  "CirculationTime": 21,
+  "CleaningTask": 30,
+  "ClosurePeriod": 10,
+  "CompetencyRecord": 7,
+  "ComplianceCheck": 82,
+  "ConditionSurvey": 10,
+  "ContinuityProvision": 12,
+  "Contract": 8,
+  "CoordinationFunction": 14,
+  "CostLine": 24,
+  "Department": 20,
+  "DisclosureRule": 0,
+  "DoorHardware": 16,
+  "EvacuationProvision": 12,
+  "EventActivity": 24,
+  "FireSafetyAsset": 30,
+  "HandoverRecord": 9,
+  "HazardControl": 12,
+  "IncidentRecord": 15,
+  "IntervalRecord": 2019,
+  "OperatingRegime": 10,
+  "PatrolCheckpoint": 18,
+  "Permit": 15,
+  "PublicEvent": 17,
+  "RiskAssessment": 6,
+  "ServiceSchedule": 25,
+  "StakeholderGroup": 82,
+  "StockItem": 29,
+  "SustainabilityTarget": 8,
+  "Tariff": 4,
+  "TimetabledSession": 686,
+  "Warranty": 7,
+  "WasteCollectionPoint": 24,
+  "WasteReturn": 42,
+  "WorkOrder": 24,
+  "WorkspaceProfile": 28
+ },
+ "amenities": {
+  "AED_Floor3": {
+   "lays": [],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "FirstAidPoint"
+   ]
+  },
+  "AED_Floor5": {
+   "lays": [],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "FirstAidPoint"
+   ]
+  },
+  "AED_Reception": {
+   "lays": [],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "FirstAidPoint"
+   ]
+  },
+  "Amenity_Cafe_Floor0": {
+   "lays": [
+    "cafe, cafes, canteen, cafeteria, coffee shop, coffee bar, get a coffee"
+   ],
+   "classes": [
+    "Amenity",
+    "Cafe",
+    "Capability"
+   ]
+  },
+  "Amenity_Parking_GroundLevel": {
+   "lays": [
+    "car park, car parking, parking space, parking spaces, parking bay, parking bays, free parking, park my car, where can i park, visitor parking, staff parking, parking charge, parking charges, parking cost, cost to park, parking fee, parking fees, parking tariff, pay to park, daily parking"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ParkingArea"
+   ]
+  },
+  "Amenity_PrayerRoom_Floor1": {
+   "lays": [
+    "prayer room, multi-faith room, faith room, reflection room, place to pray, somewhere to pray, where can i pray"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "PrayerRoom"
+   ]
+  },
+  "Amenity_StudyArea_Floor0": {
+   "lays": [
+    "study area, study space, workspace, quiet study, place to work, place to sit and work"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "StudyArea"
+   ]
+  },
+  "Amenity_StudyArea_Floor1": {
+   "lays": [
+    "study area, study space, workspace, quiet study, place to work, place to sit and work"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "StudyArea"
+   ]
+  },
+  "Amenity_StudyArea_Floor2": {
+   "lays": [
+    "study area, study space, workspace, quiet study, place to work, place to sit and work"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "StudyArea"
+   ]
+  },
+  "Amenity_StudyArea_Floor3": {
+   "lays": [
+    "study area, study space, workspace, quiet study, place to work, place to sit and work"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "StudyArea"
+   ]
+  },
+  "Amenity_StudyArea_Floor4": {
+   "lays": [
+    "study area, study space, workspace, quiet study, place to work, place to sit and work"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "StudyArea"
+   ]
+  },
+  "Amenity_StudyArea_Floor5": {
+   "lays": [
+    "study area, study space, workspace, quiet study, place to work, place to sit and work"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "StudyArea"
+   ]
+  },
+  "AssemblyPoint_SenghennyddRoad": {
+   "lays": [
+    "assembly point, muster point, muster station, fire assembly point, where do we assemble"
+   ],
+   "classes": [
+    "Amenity",
+    "AssemblyPoint",
+    "Capability"
+   ]
+  },
+  "AssistantIdentity": {
+   "lays": [
+    "your name, who are you, what are you, your purpose, what is your purpose, what can you do, who made you, who designed you, are you human, what do you do, about you, tell me about yourself"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_access_control": {
+   "lays": [
+    "access control, entry, card access, key fob, door lock, security, who can enter, authorised access, after hours, swipe card, smart card, door, unlock, badge, building access"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_accessibility": {
+   "lays": [
+    "wheelchair, lift, elevator, accessible, disability, disabled, step-free, hearing loop, induction loop, ramp, accessible toilet, accessible parking"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_bicycle_parking_detail": {
+   "lays": [
+    "bicycle, bike, cycling, cycle, bike rack, bicycle storage, bike lock, where to park bike, covered cycle, cycle parking, bike shelter, rear entrance, west entrance, cycle rack location"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_bookings_reservations": {
+   "lays": [
+    "book, booking, reserve, reservation, booking schedule, room schedule, timetable, meeting room, room booking, lab booking, how to book, who can book"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Cap_building_management_contact": {
+   "lays": [
+    "building manager, who manages, facilities manager, estate manager, contact, who is responsible, building management, facilities management, estates, property management, building contact, key holder, management team"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_catering_amenities": {
+   "lays": [
+    "cafe, canteen, food, coffee, vending machine, eating, lunch, refreshment, kitchen, water, drinking water, toilet, bathroom, WC, locker, shower, bike storage, parking"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_cctv_surveillance": {
+   "lays": [
+    "cctv, camera, surveillance, security camera, monitored, recording, watching"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic",
+    "Policy"
+   ]
+  },
+  "Cap_complaints_feedback": {
+   "lays": [
+    "complaint, complain, feedback, report issue, report problem, fault, broken, not working, raise issue, contact, who to contact, report, maintenance request"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Cap_data_privacy_gdpr": {
+   "lays": [
+    "gdpr, data privacy, personal data, who sees my data, data protection, smart building privacy, sensor privacy, location tracking, data collected, consent, privacy policy, information governance, data subject, right to know, occupant data, monitoring, surveillance, track my location, track your location, does the building track, building track, are sensors tracking, am i tracked, do sensors track, track people, sensors track, are you tracking, privacy sensors, sensor monitoring, location data, tracked by sensors, being tracked, data collection, collect about me, what data do you collect, what data does the system collect, what information is collected, what do you know about me, my data, is my data safe"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic",
+    "Policy"
+   ]
+  },
+  "Cap_data_sensors_coverage": {
+   "lays": [
+    "what sensors, sensor coverage, monitored, measured, tracked, what is measured, sensor types, building data, what data, information collected, instruments, iot sensors, active sensors, online sensors, how many sensors, sensor count, sensors installed, sensor network, environmental monitoring, smart sensors, what is monitored, parameters measured, sensor parameters, telemetry, what readings, available sensors, connected sensors, live sensors"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_emergency_contacts": {
+   "lays": [
+    "emergency, contact, who to call, phone number, first aid, medical, ambulance, police, help, urgent, accident, incident"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_emergency_evacuation": {
+   "lays": [
+    "evacuate, evacuation, emergency, assembly point, muster, escape route, emergency exit, disabled evacuation, PEEP, refuge"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Cap_fire_safety": {
+   "lays": [
+    "fire, fire alarm, evacuation, emergency exit, fire escape, smoke detector, sprinkler, fire safety, assembly point, muster point, fire warden, extinguisher, fire drill, fire door, fire exit, fire suppression"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic",
+    "Policy"
+   ]
+  },
+  "Cap_first_aid": {
+   "lays": [
+    "defibrillator, aed, first aid, emergency medical, heart attack, cardiac, resuscitation, first aider"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "FirstAidPoint"
+   ]
+  },
+  "Cap_floor_areas_and_layout": {
+   "lays": [
+    "floor area, area of floor, how big is floor, floor size, square metres, square meters, total area, building area, how many rooms, rooms per floor, spaces per floor, room count, floor layout, floor plan area, size of building, how large, net floor area, floor plate, biggest floor, largest floor, how many spaces, area per floor, gross area, total floor area"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_hvac_zoning": {
+   "lays": [
+    "hvac, heating, cooling, air conditioning, ventilation, zone, thermal control, temperature control, climate control, thermostat"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_lift_accessibility_detail": {
+   "lays": [
+    "lift dimensions, lift size, lift weight limit, lift capacity, lift features, braille lift, tactile buttons, lift mirror, lift announcer, lift indicator, left lift, main lift, lift door width, lift lobby, how big is the lift, can wheelchair fit in lift, lift access all floors"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_lighting": {
+   "lays": [
+    "lighting, light, lux, brightness, dim, bright, lights, led, natural light, daylight, blinds, shading, artificial light"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_lost_property": {
+   "lays": [
+    "lost property, lost and found, found item, lost item, missing item, report lost, left behind, lost my, find my"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Cap_maintenance_history": {
+   "lays": [
+    "maintenance history, service history, last serviced, when was it serviced, service record, maintenance log, repair history, last inspection, when was it last checked, servicing, maintenance record"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_occupancy_policies": {
+   "lays": [
+    "capacity, maximum occupancy, how many people, capacity limit, overcrowding, headcount, occupancy limit, room capacity, fire capacity"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_power_resilience": {
+   "lays": [
+    "power outage, power cut, backup power, generator, ups, electricity failure, power failure, can the building operate, emergency power"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_printing_scanning": {
+   "lays": [
+    "print, printer, printing, scan, scanning, copy, photocopier, mfd, multi-function, papercut, print credit, how to print, printing cost, a3, colour print, where is the printer, print room"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_quiet_study": {
+   "lays": [
+    "study, quiet, library, workspace, desk, book a room, meeting room, collaboration space, quiet area, hot desk, pod"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_reception_and_hours": {
+   "lays": [
+    "reception, opening times, open hours, what time does it open, when is it open, reception hours, is reception open, front desk, reception desk, sign in, monday hours, friday hours, weekend hours, opening hours, what hours, when does reception close"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_schools_and_key_facilities": {
+   "lays": [
+    "school of computer science, school of mathematics, mathematics department, computer science department, what is abacws, what schools, which department, makerspace, trading room, cybersecurity lab, simulation lab, student project, computer lab, lecture theatre, seminar room, industrial partner, research lab, what facilities, what rooms, it workshop, collaborative workspace, abacws features, who is in the building, what is taught here, financial mathematics"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_sensor_floor_availability": {
+   "lays": [
+    "which floors have sensors, sensors on floor, floor sensors, sensor floor, is there data for floor, data for ground floor, data for floor 1, floor 2 data, floor 3 data, floor 4 data, floor 5 sensors, ground floor sensors, no sensors, no data for floor, which floor is monitored, instrumented floor, live data floor, do other floors have sensors, only floor 5, floor five sensors, sensors installed where, can i get temperature on floor, is this floor monitored, why no data, temperature on ground floor, co2 on floor 2, humidity on floor 3, which floors are monitored, sensor availability, data availability by floor"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_shower_facilities_detail": {
+   "lays": [
+    "shower, shower room, shower location, shower accessibility, shower facilities, accessible shower, standard shower, where is the shower, shower floor, shower door width, shower card reader, level access shower, showers, shower rooms, shower cubicle, shower cubicles, any showers"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_smart_controls": {
+   "lays": [
+    "smart device, iot, iot sensor, internet of things, control, smart, automate, can i control, adjust, controllable, voice control, app control, building app, smart switch, building system, building systems, automated mode, automation, bms, building management system, automated control, smart building system, what systems are running, systems in automated mode"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_smoking_policy": {
+   "lays": [
+    "smoking, smoke, vape, vaping, e-cigarette, cigarette, smoking policy, where can i smoke, smoking area"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_sustainability": {
+   "lays": [
+    "sustainability, green, environment, carbon, recycling, energy efficiency, solar, renewable, breeam, epc, environmental, eco, waste, bins, green building, rainwater harvesting, harvest rainwater, collect rainwater, collect rain water, rain water collection, rain water harvesting"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_temperature_comfort_complaints": {
+   "lays": [
+    "too hot, too cold, uncomfortable, freezing, stuffy, overheating, draft, draughty, temperature complaint, not comfortable, cold room, hot room, thermal comfort, feels warm, feels cold, temperature adjustment"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Cap_toilet_facilities_by_floor": {
+   "lays": [
+    "toilet location, toilets by floor, where are toilets, accessible toilet floor, female toilet, male toilet, gender neutral toilet, which floor toilet, baby changing, baby change facility, changing table, accessible wc, disabled toilet, bathroom location, wc location, ladies toilet, mens toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_transport_parking": {
+   "lays": [
+    "parking, car park, transport, bus, train, cycle, cycling, arrive, get here, directions, how to get, travel, commute, public transport, tram, uber, taxi, disabled parking, blue badge, motorcycle, scooter, ev charging, electric vehicle, train station, cardiff central"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_visitor_guest_policy": {
+   "lays": [
+    "visitor, guest, external, invite, sign in, reception, visitor badge, visitor pass, external collaborator, external visitor, host visitor, can guests come, can i bring, can someone visit, meeting a visitor"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_wellbeing_facilities": {
+   "lays": [
+    "prayer room, quiet room, reflection, meditation, wellbeing, nursing, baby, mother, prayer, faith, religious, gender neutral, changing room, mental health, welfare, chaplain, counselling"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "Cap_wifi_it": {
+   "lays": [
+    "wifi, wireless, internet, network, it, broadband, eduroam, connectivity, it support, printer, it service desk, it helpdesk, computer"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Cap_working_hours": {
+   "lays": [
+    "opening hours, open, close, when does it open, what time, hours, is it open, 24 hours, weekend, holiday, bank holiday, out of hours"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Issue_AccessDoor": {
+   "lays": [
+    "broken door, door not working, door wont open, access card not working, card reader broken, cant get in, door fault, lock broken"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "MaintenanceIssue"
+   ]
+  },
+  "Issue_BlockedToilet": {
+   "lays": [
+    "blocked toilet, toilet not flushing, toilet broken, toilet blocked, toilet leaking, broken toilet, blocked drain"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "MaintenanceIssue"
+   ]
+  },
+  "Issue_BrokenLift": {
+   "lays": [
+    "lift broken, lift not working, elevator broken, lift out of order, lift stuck, elevator not working, is the lift broken"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "MaintenanceIssue"
+   ]
+  },
+  "Issue_BrokenLight": {
+   "lays": [
+    "broken light, light not working, flickering light, lighting fault, bulb out, no light, light broken, lights off"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "MaintenanceIssue"
+   ]
+  },
+  "Issue_HeatingCold": {
+   "lays": [
+    "no heating, heating not working, heating broken, radiator not working, no hot water, heating fault"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "MaintenanceIssue"
+   ]
+  },
+  "Issue_WaterLeak": {
+   "lays": [
+    "leak, leaking, leakage, water leak, water on the floor, flooding, dripping, burst pipe, water damage"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "MaintenanceIssue"
+   ]
+  },
+  "Lift_1": {
+   "lays": [
+    "lift, elevator, main lift, passenger lift, left lift, lift 1, is the lift working, lift status, is the elevator working"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "Lift"
+   ]
+  },
+  "Lift_2": {
+   "lays": [
+    "second lift, goods lift, right lift, lift 2, other lift, service lift"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "Lift"
+   ]
+  },
+  "Potability_DrinkingWater_Building": {
+   "lays": [
+    "is the water safe to drink, can I drink the water, is the water potable, drinkable, potable water, tap water safe, water quality, safe to drink, drinking water safe"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "PotabilityStatement"
+   ]
+  },
+  "Toilet_Accessible_Floor0_a": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor0_b": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor1_a": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor1_b": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor2_a": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor2_b": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor3_a": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor3_b": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor4_a": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor4_b": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor5_a": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Toilet_Accessible_Floor5_b": {
+   "lays": [
+    "accessible toilet, disabled toilet, wheelchair toilet, gender neutral toilet, unisex toilet, toilet, wc"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "AccessibleToilet",
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Topic_BookRoom": {
+   "lays": [
+    "book a room, room booking, reserve a room, how do i book, booking system, reserve a space"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Topic_BuildingHours": {
+   "lays": [
+    "building hours, access hours, when can i access the building, when is the building open, out of hours access, card access hours"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Topic_BuildingManagement": {
+   "lays": [
+    "building manager, who manages the building, facilities manager, estates, building management, who is responsible, management team, building contact"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Topic_EmergencyContacts": {
+   "lays": [
+    "emergency, who to call, emergency contact, first aid, medical emergency, ambulance, urgent help, emergency number, defibrillator, aed"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Topic_ITSupport": {
+   "lays": [
+    "it support, it help, it service desk, printer problem, computer issue, printing not working, cant print, it helpdesk"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Topic_LostProperty": {
+   "lays": [
+    "lost property, lost and found, found item, lost item, missing item, i lost my, left behind, report lost"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Topic_MakeComplaint": {
+   "lays": [
+    "complaint, complain, how do i make a complaint, how do i complain, raise a complaint, feedback, raise an issue, unhappy with"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Topic_ReceptionHours": {
+   "lays": [
+    "reception hours, opening times, opening hours, when is reception open, what time does it open, when does reception close, front desk hours, is reception open"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Topic_ReportFault": {
+   "lays": [
+    "report a fault, report an issue, report a problem, maintenance request, something is broken, report broken, log a ticket, how do i report"
+   ],
+   "classes": [
+    "Capability",
+    "KnowledgeTopic",
+    "Procedure"
+   ]
+  },
+  "Topic_Security": {
+   "lays": [
+    "security, security services, campus security, security desk, report a security concern, suspicious, theft"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Topic_Wifi": {
+   "lays": [
+    "wifi, wi-fi, wireless, internet, network access, eduroam, connect to wifi, wifi password"
+   ],
+   "classes": [
+    "Capability",
+    "InformationTopic",
+    "KnowledgeTopic"
+   ]
+  },
+  "Washroom_Female_Floor0": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, ladies, womens, female toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Female_Floor1": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, ladies, womens, female toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Female_Floor2": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, ladies, womens, female toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Female_Floor3": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, ladies, womens, female toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Female_Floor4": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, ladies, womens, female toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Female_Floor5": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, ladies, womens, female toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Male_Floor0": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, mens, gents, male toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Male_Floor1": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, mens, gents, male toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Male_Floor2": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, mens, gents, male toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Male_Floor3": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, mens, gents, male toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Male_Floor4": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, mens, gents, male toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "Washroom_Male_Floor5": {
+   "lays": [
+    "toilet, toilets, washroom, restroom, bathroom, wc, mens, gents, male toilet"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "ToiletFacility"
+   ]
+  },
+  "WaterPoint_Floor0_a": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor0_b": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor1_a": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor1_b": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor2_a": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor2_b": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor3_a": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor3_b": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor4_a": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor4_b": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor5_a": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Floor5_b": {
+   "lays": [
+    "water, drinking water, water fountain, water cooler, bottle filling, refill, fill my bottle, free water, tap water"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Room2.66": {
+   "lays": [
+    "water, drinking water, bottle filling, refill, fill my bottle, free water, tap water, kitchen, staff kitchen"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Room3.17": {
+   "lays": [
+    "water, drinking water, bottle filling, refill, fill my bottle, free water, tap water, common room, staff common room"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Room3.18": {
+   "lays": [
+    "water, drinking water, bottle filling, refill, fill my bottle, free water, tap water, kitchen"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "WaterPoint_Room5.26": {
+   "lays": [
+    "water, drinking water, bottle filling, refill, fill my bottle, free water, tap water, kitchen, staff kitchen"
+   ],
+   "classes": [
+    "Amenity",
+    "Capability",
+    "DrinkingWater"
+   ]
+  },
+  "access_hearing_loop_1": {
+   "lays": [
+    "hearing loop, induction loop, hard of hearing"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "access_hearing_loop_5": {
+   "lays": [
+    "hearing loop, induction loop, hard of hearing"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "access_power_assisted_door_2": {
+   "lays": [
+    "automatic door, push pad door"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "access_power_assisted_door_6": {
+   "lays": [
+    "automatic door, push pad door"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "access_step_free_entrance_3": {
+   "lays": [
+    "step free, level access, wheelchair entrance"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "Amenity",
+    "Capability"
+   ]
+  },
+  "access_step_free_entrance_7": {
+   "lays": [
+    "step free, level access, wheelchair entrance"
+   ],
+   "classes": [
+    "AccessibilityFeature",
+    "Amenity",
+    "Capability"
+   ]
+  }
+ }
+}

@@ -1371,6 +1371,11 @@ def aggregate_statements(
     return out
 
 
+def _ends(x: str, wanted: bool, i: Any = "") -> str:
+    """The lowest and the highest of an expression, as further columns of a bucket's row."""
+    return f", MIN({x}) AS lo{i}, MAX({x}) AS hi{i}" if wanted else ""
+
+
 def bucket_statements(
     layout: str,
     adapter: Any,
@@ -1378,8 +1383,11 @@ def bucket_statements(
     window: Window,
     bucket_seconds: int,
     bands: Optional[Dict[str, Tuple[float, float]]] = None,
+    extremes: bool = False,
 ) -> List[Statement]:
     """GROUP BY statements returning per-sensor (bucket, count, sum) over the whole window (v2, C5).
+
+    With ``extremes`` the lowest and the highest reading of each bucket as well.
 
     The same store-side reduction as ``aggregate_statements``, one row per fixed time bucket: a
     bucket is numbered from the window's START (``floor(seconds since start / size)``), so both
@@ -1406,8 +1414,8 @@ def bucket_statements(
                 inl = ", ".join(f"'{u}'" for u in part)
                 out.append(
                     Statement(
-                        f"SELECT `uuid`, {bucket} AS b, COUNT({x}) AS n, SUM({x}) AS sm "
-                        f"FROM `{table}` WHERE `uuid` IN ({inl}) AND `datetime` >= '{start}' "
+                        f"SELECT `uuid`, {bucket} AS b, COUNT({x}) AS n, SUM({x}) AS sm"
+                        f"{_ends(x, extremes)} FROM `{table}` WHERE `uuid` IN ({inl}) AND `datetime` >= '{start}' "
                         f"AND `datetime` <= '{end}' GROUP BY `uuid`, b",
                         "narrow_bucket",
                         tuple(part),
@@ -1423,7 +1431,7 @@ def bucket_statements(
             picks = []
             for i, u in enumerate(part):
                 x = _banded(f"`{u}`", bands.get(u))
-                picks.append(f"COUNT({x}) AS n{i}, SUM({x}) AS sm{i}")
+                picks.append(f"COUNT({x}) AS n{i}, SUM({x}) AS sm{i}{_ends(x, extremes, i)}")
             out.append(
                 Statement(
                     f"SELECT {bucket} AS b, {', '.join(picks)} FROM `{table}` "
@@ -1442,7 +1450,8 @@ def bucket_statements(
                 inl = ", ".join(f"'{u}'" for u in part)
                 out.append(
                     Statement(
-                        f'SELECT "{u_}" AS uuid, {bucket} AS b, COUNT({x}) AS n, SUM({x}) AS sm '
+                        f'SELECT "{u_}" AS uuid, {bucket} AS b, COUNT({x}) AS n, SUM({x}) AS sm'
+                        f"{_ends(x, extremes)} "
                         f'FROM "{t}" WHERE "{u_}" IN ({inl}) AND "{ts}" >= \'{start}\' '
                         f'AND "{ts}" <= \'{end}\' GROUP BY "{u_}", b',
                         "narrow_bucket",
@@ -1896,6 +1905,8 @@ class SensorBucket:
     index: int
     n: int
     total: float
+    low: Optional[float] = None
+    high: Optional[float] = None
 
 
 def parse_buckets(statement: Statement, rows: List[Dict[str, Any]]) -> List[SensorBucket]:
@@ -1910,12 +1921,14 @@ def parse_buckets(statement: Statement, rows: List[Dict[str, Any]]) -> List[Sens
             for i, u in enumerate(statement.uuids):
                 n = _i(row.get(f"n{i}"))
                 if n:
-                    out.append(SensorBucket(u, index, n, _f(row.get(f"sm{i}")) or 0.0))
+                    ends = _f(row.get(f"lo{i}")), _f(row.get(f"hi{i}"))
+                    out.append(SensorBucket(u, index, n, _f(row.get(f"sm{i}")) or 0.0, *ends))
         elif statement.kind == "narrow_bucket":
             u = str(row.get("uuid") or "")
             n = _i(row.get("n"))
             if u and n:
-                out.append(SensorBucket(u, index, n, _f(row.get("sm")) or 0.0))
+                ends = _f(row.get("lo")), _f(row.get("hi"))
+                out.append(SensorBucket(u, index, n, _f(row.get("sm")) or 0.0, *ends))
     return out
 
 
@@ -1925,10 +1938,13 @@ async def run_buckets(
     window: Window,
     bucket_seconds: int,
     bands: Optional[Dict[str, Tuple[float, float]]] = None,
+    extremes: bool = False,
 ) -> Tuple[List[SensorBucket], List[str]]:
     """(per-sensor bucket reductions, uuids whose statement failed) for one store."""
     layout = layout_of(adapter)
-    statements = bucket_statements(layout, adapter, uuids, window, bucket_seconds, bands)
+    statements = bucket_statements(
+        layout, adapter, uuids, window, bucket_seconds, bands, extremes=extremes
+    )
     done, failed = await _execute(adapter, statements)
     out: List[SensorBucket] = []
     for st, rows in done:

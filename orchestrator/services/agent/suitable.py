@@ -31,6 +31,8 @@ from .registers import _FILING, Record, Registers, _joined, plain, words
 
 #: Rooms shown in full. The count is always of all of them.
 SHOWN = 12
+#: Rooms that are at least named, when more than those meet every need.
+NAMED = 40
 #: Rooms that miss one need only, shown when none meets them all.
 CLOSEST = 5
 #: With fewer rooms than this that meet every need, those one need short are shown too.
@@ -97,6 +99,14 @@ def not_for_people(place: Place) -> bool:
         set(place.types) & (NON_OCCUPIABLE_KINDS | _ALSO_NOT_FOR_PEOPLE)
         or _WAY_OUT_RE.search(place.label or place.said)
     )
+
+
+def for_machines(place: Place) -> bool:
+    """Whether a room is kept for equipment or goods, so that no comfort range applies to it."""
+    from orchestrator.services.deliberation.candidates import NON_OCCUPIABLE_KINDS
+
+    for_a_visit = {"Restroom", "Toilet", "Stairwell"}
+    return bool(set(place.types) & (NON_OCCUPIABLE_KINDS - for_a_visit))
 
 
 def _so_called(rooms: Sequence[Place], pattern: Any, kind: str, general: str) -> List[Place]:
@@ -492,6 +502,10 @@ def row_of(place: Place, needs: Sequence[Need]) -> Dict[str, Any]:
     return row
 
 
+#: How many rooms are named beside a need that nothing is recorded for.
+NEARLY = 5
+
+
 def result_of(
     found: Combined, needs: Sequence[Need], pool: int, left_out: int, within: str, statuses: Any
 ) -> Dict[str, Any]:
@@ -523,11 +537,31 @@ def result_of(
             f"{n.said}: {n.note or 'nothing is recorded about this for any of these rooms'}"
             for n in found.not_checked
         ]
+    if found.meets and any(n.key == "holds" for n in found.not_checked):
+        # "Free for the whole day and can accommodate 20 people", of rooms whose size nobody knows.
+        some = [r for r in found.meets if not owned_by(r)][:NEARLY] or found.meets[:NEARLY]
+        others = " and ".join(n.said for n in found.checked)
+        result["_goes_with_too"] = {
+            "unless": "|".join(rf"\b{re.escape(r.said.lower())}\b" for r in found.meets),
+            "text": f"{len(found.meets)} room{'s are' if len(found.meets) > 1 else ' is'} otherwise "
+            f"suitable ({others})"
+            f"{', among them' if len(found.meets) > len(some) else ':'} "
+            f"{', '.join(r.said for r in some)}.",
+        }
+        result["_goes_with"] = {
+            "unless": r"\b(?:not|no|never|un\w+|cannot|can't|without)\b[^.]{0,90}\b(?:seats?|people|hold|"
+            r"capacit\w+|size|big|large|accommodate|record\w*)\b|\b(?:seats?|people|hold|capacit\w+|size)\b"
+            r"[^.]{0,60}\b(?:not|no|unknown)\b",
+            "text": "How many people these rooms hold is not recorded, so check the size before "
+            "you count on one.",
+        }
     if found.meets:
         shown = found.meets[:SHOWN]
         result["rooms"] = [row_of(r, needs) for r in shown]
         if len(found.meets) > len(shown):
             result["rooms_not_listed"] = len(found.meets) - len(shown)
+            if len(found.meets) <= NAMED:
+                result["all_that_meet_it"] = [r.said for r in found.meets]
         ordered = [n.said for n in found.checked if n.order]
         if ordered:
             result["best_first_by"] = (

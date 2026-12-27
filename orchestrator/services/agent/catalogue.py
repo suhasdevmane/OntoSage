@@ -37,6 +37,7 @@ building's own Turtle files (``tests/test_agent_catalogue_three_buildings.py``).
 from __future__ import annotations
 
 import asyncio
+import difflib
 import re
 import time
 from dataclasses import dataclass, field
@@ -222,6 +223,10 @@ _ZONE_NAME_RE = re.compile(r"(?:^|[^a-z])zone$", re.IGNORECASE)
 _SAME_WORD = {"lab": "laboratory", "labs": "laboratory", "laboratories": "laboratory"}
 
 
+#: "RM005 CO2 (simulated) [ppm]": how a sensor was made is no part of what it is called.
+_HOW_IT_WAS_MADE_RE = re.compile(r"\s*\((?:simulated|synthetic|virtual|dummy)\)", re.IGNORECASE)
+
+
 def local_name(iri: str) -> str:
     """The part of an IRI after its last ``#`` or ``/``."""
     return str(iri).rsplit("#", 1)[-1].rsplit("/", 1)[-1]
@@ -325,6 +330,29 @@ def tokens(name: str) -> Tuple[str, ...]:
     words = re.findall(r"[a-z0-9]+(?:[.'][a-z0-9]+)*", text)
     kept = tuple(_SAME_WORD.get(w, w) for w in words if w not in _KIND_WORDS)
     return kept or tuple(words)
+
+
+#: "RM101", "101", "AHU01", "101a": letters, a number without its first noughts, one letter.
+_CODE_RE = re.compile(r"([a-z]{0,4})(0*)([1-9]\d*|0)([a-z]?)")
+#: Letters and words before a number that only say it is a room.
+_ROOM_WORDS = frozenset(
+    ("", "r", "rm", "room", "office", "lab", "laboratory", "class", "classroom", "studio")
+)
+
+
+def codes(name: Sequence[str]) -> Set[Tuple[str, str, str, str]]:
+    """The numbered codes in a name's words: (letters, noughts, number, letter after it).
+
+    The word before a bare number is its letters, so that "AHU 1" and "AHU01" are one code.
+    """
+    found = set()
+    for i, word in enumerate(name):
+        match = _CODE_RE.fullmatch(word)
+        if match:
+            letters, noughts, number, after = match.groups()
+            before = name[i - 1] if i and not letters else ""
+            found.add((letters or (before if before.isalpha() else ""), noughts, number, after))
+    return found
 
 
 def is_outside(place: Any) -> bool:
@@ -468,6 +496,7 @@ class Catalogue:
         self.silent: Dict[str, Place] = {}
         #: The area the model states for a place, in square metres.
         self.area_m2: Dict[str, float] = {}
+        self.area_said: Dict[str, str] = {}
         self.rank: Dict[str, int] = {}
         #: The quantities the building's modality map names, to tell a point that is one of them
         #: from a point that is another as well. Set by whoever reads the catalogue.
@@ -555,7 +584,7 @@ class Catalogue:
             r["s"]: r["n"]
             for r in bindings(await run(_PREFIXES + "SELECT ?s ?n WHERE { ?s rec:levelNumber ?n }"))
         }
-        cat.area_m2 = await stated.areas(run)
+        cat.area_m2, cat.area_said = await stated.areas(run)
         part_rows = bindings(
             await run(_PREFIXES + "SELECT DISTINCT ?a ?b WHERE { " + _PART_OF + " }")
         )
@@ -641,6 +670,7 @@ class Catalogue:
             classes = tuple(sorted(kinds.get(iri, set()) - _VAGUE))
             # Not local_name: "L/s" is no IRI, and an air flow was told as "506 s" (BUG-2160).
             label, unit = (labels.get(iri) or [""])[0], _unit_local(r.get("unit", ""))
+            label = _HOW_IT_WAS_MADE_RE.sub("", label)
             if not resolve_unit(unit, label)[0]:
                 # Said once for the building in its building.yaml, or by every other sensor of
                 # its kind there: the shared default calls each of them °C.
@@ -832,7 +862,39 @@ class Catalogue:
                 if match.status == FOUND:
                     match.note = f"read '{asked}' as {match.said}"
                 return match
-        return Match(NONE, asked)
+        return self._by_its_number(asked, want)
+
+    def _by_its_number(self, asked: str, want: Sequence[str]) -> Match:
+        """A room or a machine by the number people say it by, however the model writes it.
+
+        "Room 101" was told that nothing is named so in a building whose rooms are RM101 and
+        RM027, and so was "AHU 1" where the unit is AHU01. Tried last, when no name fits.
+        """
+        said = codes(want)
+        if len(said) != 1:
+            return Match(NONE, asked)
+        [(letters, noughts, number, after)] = said
+
+        def alike(place: Place, its: str) -> bool:
+            if letters not in _ROOM_WORDS:
+                return its == letters
+            # "Room 101" may be RM101 or MR101; "RM101" is not MR101.
+            any_code = letters not in ("r", "rm") or its in _ROOM_WORDS
+            return place.kind in ("room", "zone") and any_code
+
+        near: Dict[str, Tuple[bool, bool]] = {}
+        for place in self.places.values():
+            for its, zeros, digits, tail in {c for name in place.names for c in codes(name)}:
+                if digits == number and tail in (after, after or tail) and alike(place, its):
+                    fit = (tail == after, zeros == noughts)
+                    near[place.iri] = max(near.get(place.iri, fit), fit)
+        if not near:
+            return Match(NONE, asked)
+        best = max(near.values())
+        match = self._one_place(asked, [self.places[i] for i, f in near.items() if f == best])
+        if match.status == FOUND:
+            match.note = f"read '{asked}' as {match.said}"
+        return match
 
     def unread(self, asked: str) -> Match:
         """``resolve`` among the equipment no reading is stored for, which the building does have.
@@ -1113,6 +1175,7 @@ class Kept:
         self._statements: Optional[int] = None
         self._checked_at = 0.0
         self._busy: Dict[str, "asyncio.Task[Any]"] = {}
+        self._first: Dict[Tuple[str, int], "asyncio.Task[Any]"] = {}
         self._edition = 0
 
     async def _read(
@@ -1137,7 +1200,16 @@ class Kept:
         """The kept copy, or a fresh one when none is held."""
         held = self._held.get(key)
         if held is None:
-            return await self._read(key, load)
+            # The start and the first question each read the building, at the same time: 30 s for
+            # what one of them reads in ten (BUG-2380). Shielded, for a turn that is given up
+            # must not take the reading from those who wait for it too.
+            which = (key, self._edition)
+            reading = self._first.get(which)
+            if reading is None or reading.done():
+                reading = asyncio.ensure_future(self._read(key, load))
+                reading.add_done_callback(lambda t: t.cancelled() or t.exception())
+                self._first = {which: reading}
+            return await asyncio.shield(reading)
         if time.monotonic() - self._checked_at >= MAX_AGE_S:
             running = self._busy.get(key)
             if running is None or running.done():
@@ -1177,6 +1249,45 @@ def numbered(namespace: str) -> Set[str]:
     if book is None:
         return set()
     return {n for p in book.places.values() for n in re.findall(r"\d{1,2}\.\d{1,2}", p.local)}
+
+
+def is_a_place(namespace: str, token: str) -> bool:
+    """Whether a place on the map is called exactly this ("RM149", "149"); False before it is read."""
+    book = _KEPT.held(namespace)
+    asked = str(token or "").strip().lower()
+    if book is None or not asked:
+        return False
+    for place in book.places.values():
+        said = place.said.lower()
+        code = said.rsplit(" ", 1)[-1]
+        # "Room 149" is RM149; the air handler AHU-149 is not "149".
+        bare = re.sub(r"^[a-z]+[-_]?(?=\d)", "", code) if place.kind == "room" else code
+        if asked in (place.local.lower(), said, code, bare):
+            return True
+    return False
+
+
+def rooms_like(namespace: str, token: str, most: int = 5) -> Tuple[List[str], bool]:
+    """The rooms whose numbers are nearest to one nobody has here, and whether any is near.
+
+    With none near, a few rooms from different floors show how rooms are named here. Nothing
+    before a map is read.
+    """
+    book = _KEPT.held(namespace)
+    rooms = [p for p in book.places.values() if p.kind == "room"] if book else []
+    numbered_as: Dict[str, str] = {}
+    for place in sorted(rooms, key=lambda p: (p.floor is None, p.floor or 0, p.said)):
+        number = re.search(r"\d[\d.]*[a-z]?$", place.said.lower())
+        if number:
+            numbered_as.setdefault(number.group(0), place.said)
+    asked = re.search(r"\d[\d.]*[a-z]?$", str(token or "").lower())
+    if not numbered_as or not asked:
+        return [], False
+    near = difflib.get_close_matches(asked.group(0), list(numbered_as), n=most, cutoff=0.7)
+    if near:
+        return [numbered_as[n] for n in near], True
+    names = list(numbered_as.values())
+    return names[:: max(1, len(names) // 3)][:3], False
 
 
 def invalidate() -> None:

@@ -31,7 +31,7 @@ def clone(tmp_path, monkeypatch):
     shutil.copytree(
         ROOT / "config" / "building_template", tmp_path / "config" / "building_template"
     )
-    shutil.copy(ROOT / "config" / "new_building.env", tmp_path / "config")
+    shutil.copy(ROOT / "config" / "new_building_settings.txt", tmp_path / "config")
     (tmp_path / ".env.example").write_text(
         "BUILDING_ID=bldg1\nBUILDING_TIMEZONE=Europe/London\nMYSQL_PASSWORD=change-me\n"
         "AGENT_FIRST_ENABLED=false\n",
@@ -69,7 +69,9 @@ def test_a_new_building_is_answered_by_looking_things_up_first(clone):
     new.create(clone, VALUES)
     lines = (clone / ".env.millhouse").read_text(encoding="utf-8").splitlines()
     assert "AGENT_FIRST_ENABLED=true" in lines and "AGENT_FIRST_ENABLED=false" not in lines
-    chosen = (ROOT / "config" / "new_building.env").read_text(encoding="utf-8").splitlines()
+    chosen = (
+        (ROOT / "config" / "new_building_settings.txt").read_text(encoding="utf-8").splitlines()
+    )
     names = [line.split("=", 1)[0] for line in chosen if line and not line.startswith("#")]
     assert len(names) > 10 and not [n for n in names if n not in Settings.model_fields]
 
@@ -129,6 +131,9 @@ def test_the_example_model_is_a_model_with_nothing_to_put_right(clone):
     r = asyncio.run(read_back.read_back(runner(g), VALUES["NAMESPACE"], ["readings"], "millhouse"))
     assert (r["building"], r["rooms"], r["sensors_with_readings"]) == ("Mill House", 1, 3)
     assert r["to_put_right"] == []
+    assert r["opening_hours"] == (
+        "Monday to Friday 07:00 to 19:00; Saturday 09:00 to 13:00; Sunday closed"
+    )
 
 
 def test_a_building_is_made_active_and_put_back(clone):
@@ -181,3 +186,67 @@ def test_the_buildings_own_timezone_wins(monkeypatch):
     assert s.BUILDING_TIMEZONE == "America/New_York"
     config._take_the_timezone(s, None)
     assert s.BUILDING_TIMEZONE == "America/New_York"
+
+
+def test_what_a_new_building_is_made_of_is_in_the_repository():
+    """The settings were called ``.env``, which git leaves out: only this computer had them."""
+    import subprocess
+
+    template = [p for p in (ROOT / "config" / "building_template").rglob("*") if p.is_file()]
+    needed = [*template, ROOT / "config" / "new_building_settings.txt", ROOT / ".env.example"]
+    assert all(p.is_file() for p in needed)
+    names = [p.relative_to(ROOT).as_posix() for p in needed]
+    try:
+        left_out = subprocess.run(
+            ["git", "check-ignore", *names], cwd=ROOT, capture_output=True, text=True, timeout=30
+        )
+    except OSError:
+        pytest.skip("git is not here to be asked")
+    if left_out.returncode == 128:
+        pytest.skip("not a git working copy")
+    assert left_out.stdout.split() == []
+
+
+def test_no_password_is_left_at_the_one_everybody_can_read(clone):
+    """The system would not start on two of them, and only a container's log said which."""
+    example = {k: v for k, v in use._settings(ROOT / ".env.example").items() if v}
+    (clone / ".env.example").write_text(
+        (ROOT / ".env.example").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    new.create(clone, VALUES)
+    held = use._settings(clone / ".env.millhouse")
+    assert len({held[k] for k in new._OUR_OWN}) == len(new._OUR_OWN)
+    assert not [k for k in new._OUR_OWN if len(held[k]) < 24 or held[k] == example.get(k)]
+    assert held["ADMIN_USERNAME"] == "admin"
+
+
+def test_what_only_the_buildings_people_know_is_named(clone):
+    (clone / ".env.example").write_text(
+        "MODEL_PROVIDER=hosted\nHOSTED_LLM_API_KEY=your-key-here\nOPENAI_API_KEY=your_key\n"
+        "MYSQL_PASSWORD=change-me   # a remark\nPG_PASSWORD=ontosage\n",
+        encoding="utf-8",
+    )
+    new.create(clone, VALUES)
+    env, folder = clone / ".env.millhouse", clone / "millhouse"
+
+    def left():
+        return [s.split(",")[0] for s in use.still_to_set(env, folder, clone / ".env.example")]
+
+    assert left() == ["MYSQL_PASSWORD", "HOSTED_LLM_API_KEY"]
+    filled = env.read_text(encoding="utf-8").replace("change-me", "s3cret-of-ours")
+    env.write_text(filled.replace("PROVIDER=hosted", "PROVIDER=local"), encoding="utf-8")
+    assert left() == []
+    registry = "databases:\n  bms:\n    password: ${PG_PASSWORD}\n    # password: ${OLD_PASSWORD}\n"
+    (folder / "database_registry.yaml").write_text(registry, encoding="utf-8")
+    assert left() == ["PG_PASSWORD"]
+
+
+@pytest.mark.parametrize("building", ["bldg1", "bldg2", "bldg3"])
+def test_the_readings_may_be_on_another_computer(building):
+    """The compose file named the address itself, whatever the .env file said (BUG-2302)."""
+    import yaml
+
+    text = (ROOT / f"docker-compose.{building}.yml").read_text(encoding="utf-8")
+    given = yaml.safe_load(text)["services"]["orchestrator"]["environment"]
+    for name in ("MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE"):
+        assert [g for g in given if g.startswith(f"{name}=${{{name}:-")], name

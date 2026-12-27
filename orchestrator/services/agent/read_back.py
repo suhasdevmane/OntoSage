@@ -18,6 +18,7 @@ from orchestrator.services.store_names import READ, cannot_be_read
 from shared.utils import get_logger
 
 from . import catalogue as cat
+from . import opening
 
 logger = get_logger(__name__)
 
@@ -127,7 +128,10 @@ def _sensors(
     book: cat.Catalogue, stores: Optional[Collection[str]], unlinked: Sequence[str]
 ) -> List[Dict[str, Any]]:
     """What is wrong with the sensors: their readings, their place, their unit, their kind."""
-    from orchestrator.services.aggregate_support import resolve_unit, unit_in_round_brackets
+    from orchestrator.services.aggregate_support import (
+        resolve_unit,
+        unit_in_round_brackets,
+    )
     from orchestrator.services.units import quantity_kind
 
     out: List[Dict[str, Any]] = []
@@ -328,7 +332,25 @@ async def read_back(
     book.quantities = box._known_specs()
     rows = cat.bindings(await sparql(_UNLINKED % namespace)) if namespace else []
     unlinked = sorted({cat.local_name(r["p"]) for r in rows})
-    return of_the_map(book, stores, unlinked, plans)
+    report = of_the_map(book, stores, unlinked, plans)
+    hours = await opening.Hours.load(sparql, namespace) if namespace else opening.Hours()
+    report["opening_hours"] = opening.in_words(hours.week) if hours.week else ""
+    if hours.week is None and book.places:
+        report["to_put_right"].append(_no_hours(hours.text))
+    return report
+
+
+def _no_hours(text: str) -> Dict[str, Any]:
+    """What to do about opening hours that are not recorded, or not understood."""
+    do = (
+        "write them on the building in the model, days and then times, for example "
+        'ontosage:openingHours "Mon-Fri 07:00-19:00; Sat 09:00-13:00"'
+    )
+    if text:
+        return _finding(NARROWS, f'the opening hours are not understood: "{text[:120]}"', do)
+    return _finding(
+        NARROWS, "no opening hours are recorded, so nobody is told when it is not open", do
+    )
 
 
 def in_words(report: Dict[str, Any]) -> str:
@@ -340,6 +362,8 @@ def in_words(report: Dict[str, Any]) -> str:
         f"{r['equipment']} pieces of equipment, {r['sensors_with_readings']} sensors with stored "
         f"readings and {r['sensors_without']} without",
     ]
+    if r.get("opening_hours"):
+        lines.append(f"Open: {r['opening_hours']}")
     if r["quantities"]:
         shown = list(r["quantities"].items())[:20]
         lines.append("Measured: " + ", ".join(f"{q.replace('_', ' ')} ({n})" for q, n in shown))

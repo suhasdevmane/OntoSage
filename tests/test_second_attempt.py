@@ -322,6 +322,18 @@ def test_a_place_that_does_not_measure_it_is_a_typed_nothing():
     assert out["accepted"] is True and out["kind"]["kind"] == "not_in_model"
 
 
+def test_what_was_shown_beside_a_condition_that_matched_none_is_an_answer():
+    """The right date of the last inspection was counted among the refusals."""
+    beside = {"status": tb.NOTHING_MATCHED, "rows": [], "fields": {"lastInspected": ["2026-01-22"]}}
+    looks = {"tool_calls": [call("query_records", {"register": "assets"})]}
+    for said, kind in (
+        ("The extinguishers were last inspected on 2026-01-22.", "answered"),
+        ("No inspection of them is recorded since 2026-01-22.", "not_in_model"),
+    ):
+        out = attempt(Model(looks, {"content": said}), Tools(query_records=beside))
+        assert out["accepted"] is True and out["kind"]["kind"] == kind, said
+
+
 @pytest.mark.parametrize(
     "text",
     [

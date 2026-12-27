@@ -182,6 +182,18 @@ def test_none_is_not_said_from_a_search_alone(answer, tools, sent_back):
     assert bool(said) is sent_back
 
 
+def test_no_register_of_work_orders_is_not_said_with_the_log_unread():
+    """BUG-2273: the building logs its work orders and has no register of that name."""
+    steps = [
+        {"tool": "query_records", "status": "nothing_matched"},
+        {"tool": "search_documents", "status": "ok"},
+    ]
+    answer = "The building does not keep a register of maintenance work orders."
+    assert "query_events" in complete.none_without_reading(answer, steps)
+    looked = [*steps, {"tool": "query_events", "status": "no_rows_in_window"}]
+    assert complete.none_without_reading(answer, looked) == ""
+
+
 def test_the_nearest_few_are_not_given_as_all_of_them():
     """Two of four were named as if they were all (BUG-2210)."""
     said = complete.nearest_given_as_all(

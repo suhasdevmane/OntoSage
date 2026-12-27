@@ -123,6 +123,9 @@ def test_yes_and_no_are_read_only_when_the_opening_says_so(text, expected):
         ("Between Room 7.31 and Room 7.02, Room 7.02 had the higher average.", "b"),
         ("The average was higher in Room 7.02 (24.5 °C) than in Room 7.31 (23.4 °C).", "b"),
         ("Room 7.31: 23.4 °C. Room 7.02: 24.5 °C.", None),
+        # The figures are compared first, and the name after them is the one that was higher.
+        ("Because 24.5 °C is higher than 23.4 °C, Room 7.02 had the higher average.", "b"),
+        ("As 23.4 is lower than 24.5, Room 7.31 was the cooler.", "b"),
     ],
 )
 def test_which_of_two_was_higher(text, expected):
@@ -755,3 +758,20 @@ def test_a_no_said_as_none_is_listed_is_read_and_must_name_the_floor():
     assert (
         score.score_turn(none_there, _turn("There is no defibrillator on floor 4."))["label"] == "W"
     )
+
+
+def test_a_side_set_against_a_guideline_is_not_set_against_the_other_side():
+    text = (
+        "Between 09:00 and 12:00, RM381 had a higher average noise level (50.32 dB) than RM385 "
+        "(37.74 dB). The difference was 12.58 dB. RM381's average is within the range for a lively "
+        "space but above the limit for an office. RM385's average is within the range for an office "
+        "and a lively space but above the limit for quiet study."
+    )
+    cues_a, cues_b = ["RM381 room", "RM381"], ["RM385 room", "RM385"]
+    assert textread.choice(text, cues_a, cues_b) == "a"
+    assert textread.choice("RM385 was above RM381, and over the limit.", cues_a, cues_b) == "b"
+
+
+def test_a_room_is_not_the_room_its_number_begins_with():
+    assert "RM163K" not in textread.also_without_its_kind(["RM163K-B room", "RM163K"])
+    assert textread.also_without_its_kind(["RM163K room", "RM163K"]) == ["RM163K room", "RM163K"]

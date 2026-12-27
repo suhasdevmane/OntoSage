@@ -26,7 +26,7 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, FrozenSet, Iterable, List, Optional
+from typing import Awaitable, Callable, FrozenSet, Iterable, List, Optional, Tuple
 
 from shared.utils import get_logger
 
@@ -368,6 +368,13 @@ def register_concept_terms(terms: Iterable[str]) -> None:
     _CONCEPT_SINGLE_WORDS = frozenset(t for t in _CONCEPT_TERMS if t.isalpha() and len(t) >= 6)
 
 
+_LEVEL_TAILS = ("", " level", " levels", " concentration")
+#: Second words of a name: "dioxide" alone is no quantity that anybody asks about.
+_NAMED_WITH_THE_WORD_BEFORE = frozenset(
+    {"dioxide", "monoxide", "oxide", "matter", "compound", "compounds", "pressure"}
+)
+
+
 def _explained_by_concepts(token: str) -> bool:
     """True if "<token> level(s)" is a lay term, or ``token`` is one (or one slip from one)."""
     if not _CONCEPT_TERMS:
@@ -469,6 +476,15 @@ def detect_referent(query: str, entities: Optional[List[str]] = None) -> Optiona
     return None
 
 
+#: "What's a heat pump?" asks what the words mean and names no unit of this building.
+_ASKS_WHAT_IT_IS_RE = re.compile(
+    r"^\s*(?:(?:hi|hello|please|sorry|so|and|ok|okay|remind\s+me|(?:can|could)\s+you\s+(?:tell\s+me|"
+    r"explain)|tell\s+me|explain)[\s,]+)*what(?:'s|\u2019s|\s+is|\s+exactly\s+is|\s+does)\s+an?\s+"
+    r"(?:[a-z-]+\s+){0,2}[a-z-]+(?:\s+(?:mean|do|for))?\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
+
+
 def detect_typed_referent(query: str) -> Optional[TypedReferent]:
     """Detect a floor / named space / equipment / measurand referent, or ``None``.
 
@@ -477,6 +493,8 @@ def detect_typed_referent(query: str) -> Optional[TypedReferent]:
     returns ``None`` and flows through the pipeline exactly as before.
     """
     q = query or ""
+    if _ASKS_WHAT_IT_IS_RE.match(q):
+        return None
 
     # A specifically-named OTHER building is checked first: "air quality in Building
     # 47" names both a measurand and a place, and the place is what makes it
@@ -543,9 +561,15 @@ def detect_typed_referent(query: str) -> Optional[TypedReferent]:
     for m in _MEASURAND_RE.finditer(q):
         quantity = m.group(1).lower()
         if quantity not in _STOP_QUANTITIES and _SAFE_TOKEN_RE.match(quantity):
-            return TypedReferent(
-                kind=KIND_MEASURAND, token=quantity, phrase=quantity, head=quantity
-            )
+            # "Carbon dioxide level" names no quantity called "dioxide": 'dioxide' was refused as
+            # something a building with 132 CO2 sensors does not measure.
+            before = re.findall(r"[a-z][a-z0-9-]*(?=\s)", q[: m.start()].lower())[-2:]
+            wholes = [" ".join([*before[i:], quantity]) for i in range(len(before))]
+            if any(f"{w}{tail}" in _CONCEPT_TERMS for w in wholes for tail in _LEVEL_TAILS):
+                continue
+            alone = quantity not in _NAMED_WITH_THE_WORD_BEFORE or not wholes
+            named = quantity if alone else wholes[-1]
+            return TypedReferent(kind=KIND_MEASURAND, token=quantity, phrase=named, head=quantity)
 
     return None
 
@@ -717,6 +741,9 @@ _PEOPLE_OF_THE_SITE_RE = re.compile(
     # is employed is the building, and was answered with "which room do you mean?" (BUG-2141).
     r"|\b(?:start(?:s|ed|ing)?|beg[iau]n(?:s|ning)?|join(?:s|ed|ing)?|new|first\s+(?:day|week)|"
     r"used\s+to|years?|months?|job|employed)\b[^.?!]{0,30}\b(?:work(?:ed|ing)?\s+)?here\b"
+    # "I'm meeting someone here at nine tomorrow": a visitor is not in the building yet (BUG-2444).
+    r"|\bi\s*['\u2019]?\s*a?m\s+(?:\w+\s+){0,2}?(?:meeting|visiting|coming|arriving|delivering|"
+    r"interviewing|attending|expected|due|invited)\b[^.?!]{0,30}\bhere\b"
     r"|(?<!can )(?<!may )(?<!could )(?<!should )(?<!shall )\b(?:i|we)\s+(?:both\s+|also\s+|only\s+)?(?:work|study|teach)\s+here\b",
     re.IGNORECASE,
 )
@@ -759,6 +786,15 @@ def floor_in_short(text: str) -> Optional[int]:
     return _SPELT.get(n) or int(n)
 
 
+#: "I'm here to service the lift", "I'm here for a meeting": why somebody came, not which room.
+_HERE_FOR_RE = re.compile(
+    r"\bi\s*['\u2019]?\s*a?m\s+(?:just\s+|only\s+|also\s+)?here\s+(?:today\s+|now\s+)?"
+    r"(?:to\s+(?!be\b)[a-z]+|for\s+(?:a|an|the|my|our|some|your)\b|about\b|from\s+[a-z]+|"
+    r"on\s+(?:a\s+visit|business|behalf)|as\s+(?:a|an|the|your)\b)",
+    re.IGNORECASE,
+)
+
+
 def detect_space_deixis(query: str) -> Optional[str]:
     """The deictic space phrase the question is scoped to, or ``None``.
 
@@ -766,8 +802,9 @@ def detect_space_deixis(query: str) -> Optional[str]:
     so the clarification can echo it back instead of asking a generic question.
     """
     m = _DEICTIC_SPACE_RE.search(query or "")
-    if m and m.group(0).lower().endswith("here") and _PEOPLE_OF_THE_SITE_RE.search(query):
-        return None
+    if m and m.group(0).lower().endswith("here"):
+        if _PEOPLE_OF_THE_SITE_RE.search(query) or _HERE_FOR_RE.search(query):
+            return None
     if not m:
         # "Is it stuffy in here?" — no presence verb, and unmistakably about this room.
         q = query or ""
@@ -920,6 +957,14 @@ class ReferentResolver:
             return ReferentResolution(status=NO_REFERENT)
 
         # Not found — best-effort suggestions (never fatal).
+        suggestions, near = self._rooms_like(token, namespace)
+        if suggestions:
+            return ReferentResolution(
+                status=NOT_FOUND,
+                referent=token,
+                suggestions=suggestions,
+                message=self._not_a_room_here(token, suggestions, near, building_name),
+            )
         try:
             suggestions = await self._suggest(token, namespace)
         except Exception as e:
@@ -1314,10 +1359,10 @@ class ReferentResolver:
         waited up to 15 s for them (BUG-1929). Only a yes is taken from the map: a number it does
         not have is looked for as before. It is empty unless the tool loop is on.
         """
-        if not _DOTTED_ID_RE.fullmatch(token):
-            return False
         from orchestrator.services.agent import catalogue
 
+        if not _DOTTED_ID_RE.fullmatch(token):
+            return bool(re.search(r"\d", token)) and catalogue.is_a_place(namespace, token)
         return token in catalogue.numbered(namespace)
 
     async def _exists(self, token: str, namespace: str) -> bool:
@@ -1398,11 +1443,35 @@ class ReferentResolver:
         rows = _bindings(await self._exec(query))
         return any(token in str(row.get("l", {}).get("value", "")).lower() for row in rows)
 
+    @staticmethod
+    def _rooms_like(token: str, namespace: str) -> Tuple[List[str], bool]:
+        """Rooms with a number near this one, from the map the tool loop holds in memory.
+
+        ``_suggest`` knows one way of numbering rooms ("5.28"). In a building whose rooms are
+        "RM101" it read every triple, 11 s, and had nothing to suggest (BUG-2419).
+        """
+        from orchestrator.services.agent import catalogue
+
+        try:
+            return catalogue.rooms_like(namespace, token)
+        except Exception as exc:  # a suggestion is never worth the refusal it goes with
+            logger.warning(f"[referent_resolver] the map gave no rooms like it: {exc}")
+            return [], False
+
+    @staticmethod
+    def _not_a_room_here(token: str, rooms: List[str], near: bool, building_name: str) -> str:
+        named = ", ".join(rooms)
+        return f'I couldn’t find "{token}" in {building_name}, so I have no readings for it. ' + (
+            f"Did you mean one of these: **{named}**?"
+            if near
+            else f"Rooms here are named like **{named}**."
+        )
+
     async def _suggest(self, token: str, namespace: str) -> List[str]:
         """Return up to 5 real dotted-id locations closest to ``token``."""
         q = (
             "SELECT DISTINCT ?s WHERE {\n"
-            "  ?s ?p ?o .\n"
+            "  ?s a ?type .\n"
             f'  FILTER(STRSTARTS(STR(?s), "{namespace}"))\n'
             '  FILTER(REGEX(STR(?s), "[0-9]{1,2}[.][0-9]{1,2}"))\n'
             "} LIMIT 400"

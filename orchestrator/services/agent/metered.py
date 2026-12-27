@@ -22,6 +22,7 @@ Building-agnostic: only units are read here.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple
@@ -72,6 +73,34 @@ def climbs(means: Sequence[float]) -> bool:
     return all(b >= a for a, b in zip(means, means[1:]))
 
 
+#: Words that ask how fast, and not how much: "the electric power on Sunday" is in kilowatts.
+_A_RATE_RE = re.compile(r"\b(?:power|demand|load|draw|flow|rate|speed|kw|watts?)\b", re.IGNORECASE)
+
+
+def wants_the_amount(quantity: str) -> bool:
+    """Whether a quantity is asked for as what was used, and not as a rate.
+
+    "How much electricity do we use on a normal Sunday?" was answered "36.04 kWh": the average
+    demand in kilowatts, with the unit of an amount put to it.
+    """
+    return not _A_RATE_RE.search(str(quantity or ""))
+
+
+def one_reading(unit: str, each_s: float) -> Optional[Tuple[float, str]]:
+    """What a rate of one amounts to over the time a reading holds, and the unit of that."""
+    from orchestrator.services.units import normalise, size_of
+
+    kind = kind_of(unit)
+    if kind == "power":
+        energy = _ENERGY_OF.get(normalise(unit))
+        return (each_s / 3600.0, energy) if energy else None
+    if kind != "volumetric_flow":
+        return None
+    volume = _VOLUME_OF.get(normalise(unit), "L")
+    per_s, one = size_of(unit, "volumetric_flow"), size_of(volume, "volume")
+    return (each_s * per_s / one, volume) if per_s is not None and one else None
+
+
 def used(stat: Any, unit: str, window_s: float, counter: bool = False) -> Optional[Used]:
     """What a point's readings amount to over a window, or None when that cannot be said.
 
@@ -93,22 +122,11 @@ def used(stat: Any, unit: str, window_s: float, counter: bool = False) -> Option
         return Used(stat.total, unit, "each reading is the amount of its own interval", covered)
     if stat.n < 2 or not 0 < each_s <= LONGEST_SPACING_H * 3600:
         return None
-    if kind == "power":
-        from orchestrator.services.units import normalise
-
-        energy = _ENERGY_OF.get(normalise(unit))
-        if not energy:
-            return None
-        amount = stat.total * each_s / 3600.0
-        return Used(amount, energy, "power multiplied by the time between readings", covered)
-    from orchestrator.services.units import normalise, size_of
-
-    volume = _VOLUME_OF.get(normalise(unit), "L")
-    per_s, one = size_of(unit, "volumetric_flow"), size_of(volume, "volume")
-    if per_s is None or not one:
+    held = one_reading(unit, each_s)
+    if held is None:
         return None
-    amount = stat.total * each_s * per_s / one
-    return Used(amount, volume, "flow multiplied by the time between readings", covered)
+    how = f"{'power' if kind == 'power' else 'flow'} multiplied by the time between readings"
+    return Used(stat.total * held[0], held[1], how, covered)
 
 
 def together(parts: Sequence[Used]) -> Optional[Used]:
@@ -119,6 +137,82 @@ def together(parts: Sequence[Used]) -> Optional[Used]:
     return Used(
         sum(p.amount for p in parts), parts[0].unit, "; ".join(how), min(p.covered for p in parts)
     )
+
+
+_SHARES = {"five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "twenty-five": 25, "thirty": 30,
+           "forty": 40, "fifty": 50, "a tenth": 10, "a fifth": 20, "a quarter": 25,
+           "a third": 100 / 3, "half": 50}  # fmt: skip
+_A_SHARE = (
+    r"(?:(?P<n>\d{1,2}(?:\.\d+)?|"
+    + "|".join(k for k in sorted(_SHARES, key=len, reverse=True) if " " not in k and k != "half")
+    + r")\s*(?:%|per\s?cent)|(?P<part>a\s+(?:tenth|fifth|quarter|third)|half))"
+)
+_LESS_RE = re.compile(
+    rf"\b{_A_SHARE}\s*(?:less|lower|fewer|reduction|cut|saving|drop|off)\b(?!\s+than\b)|"
+    r"\b(?:cut|reduc\w+|lower\w*|sav(?:e|ed|ing)|drop\w*|used?|using)\b[^.?!]{0,50}?\b(?:by\s+)?"
+    + _A_SHARE.replace("?P<n>", "?P<n2>").replace("?P<part>", "?P<part2>"),
+    re.IGNORECASE,
+)
+_SAVES_RE = re.compile(r"\b(?:sav\w+|would|could|if|suppose|imagine)\b", re.IGNORECASE)
+
+
+def share_less(question: str) -> Optional[float]:
+    """The part less a question supposes is used, in per cent, or None when it supposes none."""
+    found = _LESS_RE.search(question or "") if _SAVES_RE.search(question or "") else None
+    if not found:
+        return None
+    said = " ".join(next(g for g in found.groups() if g).lower().split())
+    share = _SHARES.get(said) or (float(said) if re.fullmatch(r"[\d.]+", said) else 0)
+    return share if 0 < share < 100 else None
+
+
+async def with_less_use(
+    a_day: float,
+    unit: str,
+    question: str,
+    now: datetime,
+    tz: str,
+    sparql: Optional[Callable[[str], Awaitable[Dict[str, Any]]]],
+) -> Dict[str, Any]:
+    """What a year would be with the share less that a question supposes; else {}.
+
+    "What would ten percent less save us in a year?" was worked out rightly by the model and
+    refused, because no lookup had given a figure of it (BUG-2447).
+    """
+    from orchestrator.services import utility_cost as uc
+    from orchestrator.services.requested_interval import to_local
+
+    share = share_less(question)
+    if share is None:
+        return {}
+    a_year = a_day * 365
+    saved = a_year * share / 100
+    out: Dict[str, Any] = {
+        "share_less": f"{share:.3g}%",
+        "a_year_at_this_rate": round(a_year),
+        "saved_in_a_year": round(saved),
+        "unit": unit,
+        "estimate_is": "365 days like the average day that has readings: say that it is an estimate",
+    }
+    utility = uc.utility_for(None, unit)
+    if sparql is not None and utility:
+        rows = ((await sparql(uc.TARIFF_QUERY)) or {}).get("results", {}).get("bindings", [])
+        today = to_local(now, tz)
+        tariff = uc.pick_tariff(rows, utility, today, today)
+        got = uc.cost_of(saved, unit, 0, tariff) if tariff else None
+        out["saved_in_money"] = (
+            {
+                "amount_a_year": round(got["energy_cost"]),
+                "currency": tariff["currency"],
+                "rate": tariff["rate"],
+                "rate_per": tariff["rate_unit"],
+                "tariff": tariff["id"],
+                "note": "at today's tariff, excludes VAT; the standing charge stays the same",
+            }
+            if got
+            else f"no single {utility} tariff on record is in force today, so no money can be given"
+        )
+    return {"with_less_use": out}
 
 
 async def priced(

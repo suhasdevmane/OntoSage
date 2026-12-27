@@ -6,6 +6,9 @@
 @prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
 @prefix unit:  <http://qudt.org/vocab/unit/> .
 @prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:   <http://www.w3.org/2001/XMLSchema#> .
+@prefix ontosage: <http://ontosage.org/capabilities#> .
+@prefix hbco:  <http://ontosage.org/hbco#> .
 
 # 1. The building, its floors and its rooms. People ask by the label, so write it as they say it.
 bldg:building a brick:Building ; rdfs:label "{NAME}" .
@@ -36,3 +39,26 @@ bldg:main_meter_kwh a brick:Electrical_Energy_Usage_Sensor ; rdfs:label "Main el
     brick:isPointOf bldg:main_meter ; brick:hasUnit unit:KiloW-HR ;
     ref:hasExternalReference [ a ref:TimeseriesReference ;
         ref:hasTimeseriesId "a-third-id" ; ref:storedAt bldg:readings ] .
+
+# 5. What people ask that no sensor says. Each of these is optional and is used as it is written.
+#    Opening hours: days and times, "closed" for a day it is shut. A day left out counts as shut.
+bldg:building ontosage:openingHours "Mon-Fri 07:00-19:00; Sat 09:00-13:00" .
+
+#    A closure overrides the opening hours while it lasts. It can be of one floor or one room.
+bldg:closure1 a ontosage:ClosurePeriod ; rdfs:label "New Year closure" ;
+    ontosage:appliesTo bldg:building ; ontosage:closureReason "public holiday" ;
+    ontosage:startedAt "2030-12-31T17:00:00"^^xsd:dateTime ;
+    ontosage:endedAt "2031-01-02T07:00:00"^^xsd:dateTime .
+
+#    How many people a room is meant for.
+bldg:room101 hbco:roomCapacity 12 .
+
+#    Something people look for. layTerms are the words they use for it.
+bldg:water1 a ontosage:Amenity ; rdfs:label "Water fountain, floor 1" ;
+    ontosage:locatedIn bldg:room101 ; ontosage:layTerms "water fountain, drinking water, refill" .
+
+#    A question with one written answer, and who to ask.
+bldg:wifi a ontosage:KnowledgeTopic ; rdfs:label "Wifi" ;
+    ontosage:layTerms "wifi, wireless, internet" ;
+    ontosage:answerText "Join the network 'Guest'. Reception gives out the password." ;
+    ontosage:contactEmail "helpdesk@example.org" .

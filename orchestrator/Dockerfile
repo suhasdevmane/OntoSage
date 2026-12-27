@@ -92,8 +92,9 @@ RUN ldconfig && \
     ( dwg2dxf --version 2>&1 | head -1 || \
       echo "[Dockerfile] WARNING: dwg2dxf not callable after install" )
 
-# Copy shared module first
-COPY shared/ /app/shared/
+# PyTorch, used for the local embedding model only, as built for a processor. The default Linux
+# wheel brings some 10 GB of CUDA libraries, and no container of this stack is given a GPU.
+RUN pip install --no-cache-dir torch --index-url https://download.pytorch.org/whl/cpu
 
 # Copy orchestrator requirements
 COPY orchestrator/requirements.txt /app/orchestrator/
@@ -114,7 +115,8 @@ RUN python -c "from sentence_transformers import SentenceTransformer; SentenceTr
 ENV HF_HUB_OFFLINE=1
 ENV TRANSFORMERS_OFFLINE=1
 
-# Copy orchestrator code
+# Our own code last: a change in it must not repeat the installs and the model download above.
+COPY shared/ /app/shared/
 COPY orchestrator/ /app/orchestrator/
 
 # Set environment variables

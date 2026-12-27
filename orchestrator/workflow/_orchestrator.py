@@ -741,7 +741,7 @@ async def apply_referent_gate(state, question: str, sparql_exec, *, lane: str) -
     # coding error is how a guard becomes decorative.
     from orchestrator.agents.sparql_agent import _active_namespace
     from orchestrator.services.grounding_guard import reader_is_admin_in
-    from orchestrator.services.referent_resolver import NOT_FOUND, ReferentResolver
+    from orchestrator.services.referent_resolver import KIND_MEASURAND, NOT_FOUND, ReferentResolver
 
     try:
         resolution = await ReferentResolver(sparql_exec).resolve(
@@ -757,14 +757,19 @@ async def apply_referent_gate(state, question: str, sparql_exec, *, lane: str) -
 
     if resolution.status != NOT_FOUND:
         return False
+    from orchestrator.services.agent import first_attempt
+
+    if getattr(resolution, "kind", "") == KIND_MEASURAND and first_attempt.has_found(state, lane):
+        # The readings were found, which is the existence check made on the thing itself. This one
+        # reads words: it refused "dioxide" two seconds after the CO2 of both rooms was compared.
+        logger.info(f"[referent_gate/{lane}] '{resolution.referent}' was read by the first attempt")
+        return False
 
     logger.info(
         f"[referent_gate/{lane}] '{resolution.referent}' not found in ontology — refusing "
         "rather than answering about something else"
     )
     state.intermediate_results["referent_resolution"] = "not_found"
-    from orchestrator.services.agent import first_attempt
-
     first_attempt.keep_what_was_tried(state)
     partial = state.intermediate_results.get("evidence")
     partial = partial if isinstance(partial, dict) else {}
@@ -1702,6 +1707,12 @@ async def _relevance_gated(state, ctx, text: str) -> str:
             logger.info(
                 "[response] relevance gate not applied: this turn asks the reader a question"
             )
+            return text
+        # NOR IS "THERE IS NO ROOM 3.24" (BUG-2354). "My office is 3.24 and I'm always cold in the
+        # mornings" was refused with the rooms nearest to it, from the graph; judged not to address
+        # the cold, that was replaced by "I couldn't put an answer together".
+        if (getattr(state, "intermediate_results", None) or {}).get("referent_refusal_result"):
+            logger.info("[response] relevance gate not applied: the place named does not exist")
             return text
         # The question the lanes ANSWERED (BUG-1608): after "and the day before?" was rewritten to
         # "...the day before yesterday?", the gate judged the bare follow-up and deleted an answer
@@ -3354,10 +3365,13 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
                 reason = (state.intermediate_results.get("evidence") or {}).get(
                     "not_assessable_reason"
                 ) or "that referent does not exist in this building"
+                from orchestrator.services.agent import first_attempt
+
+                said = reason[:1].upper() + reason[1:] + "."
                 state.intermediate_results["referent_refusal_result"] = {
                     "success": True,
                     "kind": "referent_not_found",
-                    "formatted_response": reason[:1].upper() + reason[1:] + ".",
+                    "formatted_response": await first_attempt.with_the_nearest_rooms(said),
                 }
         except Exception as exc:
             # Fails OPEN, and says so. A guard that fails open SILENTLY on a coding error
@@ -7741,6 +7755,8 @@ SELECT ?l WHERE {
         _sr_method = state.intermediate_results.get("sparql_result") or {}
         if isinstance(_sr_method, dict) and _sr_method.get("method") == "whole_register":
             suggestions = self._FOLLOW_UP_MAP.get("register_records", "")
+        if _referent_refusal.get("formatted_response"):
+            suggestions = ""  # "detect anomalies in this trend?", of a room that is not there
         if suggestions:
             final_response += f"\n\n---\n**You might also ask:** {suggestions}"
 
@@ -8341,8 +8357,16 @@ SELECT ?l WHERE {
         try:
             from orchestrator.services.answer_wording import polish_answer
 
+            # Its figures have been compared with the lookups by now. Without this the sentence
+            # with the answer in it ("the usual CO2 at midday is 546 ppm in A and 567 ppm in B")
+            # was removed as a norm nobody cited, and only the one after it was sent (BUG-2327).
             final_response = (
-                polish_answer(final_response, state.user_message, intent=state.current_intent)
+                polish_answer(
+                    final_response,
+                    state.user_message,
+                    intent=state.current_intent,
+                    evidence=final_response,
+                )
                 or final_response
             )
         except Exception as exc:  # pragma: no cover - wording must never cost the answer
@@ -8374,7 +8398,15 @@ SELECT ?l WHERE {
                 final_response = await self._i18n.from_english(final_response, lang)
             except Exception as exc:
                 logger.debug(f"i18n output translation skipped: {exc}")
-        return await self._finish_response(state, final_response, None)
+        # The chart or the file made of what was looked up (AGENT_DRAWS), after the last pass
+        # that rewrites the words. The picture itself is not kept on the bus.
+        made = attempt.pop("made", None) or {}
+        if made.get("text"):
+            final_response = f"{final_response}\n\n{made['text']}"
+        self._publish_chart_path(
+            state, {"success": bool(made.get("media")), "image_url": made.get("url")}
+        )
+        return await self._finish_response(state, final_response, made.get("media"))
 
     async def _finish_response(
         self, state: ConversationState, final_response: str, media_payload: Any
@@ -11820,11 +11852,15 @@ SELECT ?l WHERE {
             # drains have needed jetting more than twice this year?" was filed as
             # maintenance request REP-452756 — the classifier had even explained it was "a
             # maintenance history query". Answer it from the building's records instead.
+            from orchestrator.services.report_statement import leads_up_to_a_question
             from orchestrator.services.semantic_router import SemanticRouter as _SRq
 
             if (
                 action == "create"
-                and _SRq.is_information_question(user_message or "")
+                and (
+                    _SRq.is_information_question(user_message or "")
+                    or leads_up_to_a_question(user_message or "")
+                )
                 and not _SRq.is_report_intake_query(user_message or "")
             ):
                 logger.info(

@@ -161,7 +161,7 @@ def period_of(question: str, now: datetime) -> Dict[str, str]:
     day = "%Y-%m-%d"
     part = next((p for p in _PARTS if re.search(rf"\b(?:this|yesterday)\s+{p}\b", low)), "")
     if re.search(r"\byesterday\b", low):
-        on = now - timedelta(days=1)
+        on = now - timedelta(days=2 if "day before yesterday" in low else 1)
         a, b = _PARTS.get(part, ("00:00", "23:59"))
         ends = on + timedelta(days=int(b < a))
         return {"start": f"{on:{day}} {a}", "end": f"{ends:{day}} {b}"}
@@ -175,7 +175,18 @@ def period_of(question: str, now: datetime) -> Dict[str, str]:
         start, end = ri.period_bounds(named[0], named[1][0], None, now)
         return {"start": start[:16], "end": min(end[:16], f"{now:%Y-%m-%d %H:%M}")}
     bounds = ri.named_date_bounds(low, None, now)
-    return {"start": bounds[0][:16], "end": bounds[1][:16]} if bounds else {}
+    if bounds:
+        return {"start": bounds[0][:16], "end": bounds[1][:16]}
+    from orchestrator.services.agent import another_period
+
+    months = another_period.months_asked(question, now) if not re.search(r"\bsince\b", low) else []
+    if len(months) != 1:
+        return {}
+    begun = datetime.strptime(months[0], "%Y-%m")
+    over = (begun + timedelta(days=32)).replace(day=1) - timedelta(minutes=1)
+    if begun > now:
+        return {}
+    return {"start": f"{begun:%Y-%m-%d %H:%M}", "end": f"{min(over, now):%Y-%m-%d %H:%M}"}
 
 
 #: "Has it been worse than this before?", "has it ever been this bad?"

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from orchestrator.services.agent import catalogue as cat
-from orchestrator.services.agent import metered
+from orchestrator.services.agent import complete, metered
 from orchestrator.services.agent import toolbox as tb
 from orchestrator.services.agent.readings import Bucket, Newest, Stat
 from tests.building_files import runner
@@ -377,7 +377,7 @@ def test_supply_air_is_not_the_temperature_of_the_floor_it_goes_to(ask):
     at = NOW - timedelta(minutes=5)
     reader = Reader(newest={"00000004": Newest(23.4, at), "00000005": Newest(15.0, at)})
     got = ask("read_now", reader, place="floor 1", quantity="temperature")
-    assert got["average_of_rooms"] == 23.4 and got["read_as"].startswith("1 rooms")
+    assert got["average_of_rooms"] == 23.4 and got["read_as"].startswith("1 room,")
     asked = ask("read_now", reader, place="floor 1", quantity="supply air temperature")
     assert asked["value"] == 15.0
 
@@ -417,3 +417,150 @@ def test_the_bill_of_a_part_of_a_period_says_what_the_whole_would_be(covered, pa
         # 50 in the five days that were read is 10 a day, 200 for the twenty, and the charge.
         assert got["a_day_with_readings"] == 10.0 and got["estimate_for_the_whole_period"] == 220
         assert got["covers"] == "25% of the period"
+
+
+@pytest.mark.parametrize(
+    "question, statistic",
+    [
+        ("Which floor uses the most?", "total"),
+        ("Which floor had the highest peak demand?", "highest"),
+    ],
+)
+def test_what_a_floor_used_is_not_its_highest_reading(ask, question, statistic):
+    """ "Highest" was the model's word for the most: 6.48 kWh, for a floor that used 2,811."""
+    reader = Reader(
+        stats={
+            "00000001": quarter_hours(4.0, low=1.0, high=20.0),
+            "00000002": quarter_hours(5.0, low=4.0, high=6.0),
+        }
+    )
+    got = ask(
+        "rank_places", reader, question, quantity="electricity", of="floors", statistic="highest", **DAY
+    )  # fmt: skip
+    assert got["statistic"] == statistic
+    if statistic == "total":
+        assert [r["value"] for r in got["floors"]] == [480.0, 384.0]
+
+
+def test_a_silent_main_meter_gives_way_to_the_meters_of_the_floors():
+    """ "No electricity data for last week" was said, and then what each floor had used in it."""
+    from rdflib import Graph
+
+    g = Graph()
+    g.parse(
+        data=TTL
+        + """b:main a brick:Building_Electrical_Meter, brick:Energy_Sensor, brick:Sensor ;
+  rdfs:label "Main meter" ; brick:isPointOf b:Mill ; brick:hasUnit unit:KiloW-HR ;
+  ref:hasExternalReference b:r9 . b:r9 ref:hasTimeseriesId "00000009" ; ref:storedAt b:meters .
+""",
+        format="turtle",
+    )
+
+    def read(stats):
+        box = tb.Toolbox(
+            sparql=runner(g), reader=Reader(stats=stats), namespace=NS, building_id="bx",
+            tz="Europe/London", now=lambda: NOW, question="How much electricity did we use?",
+        )  # fmt: skip
+        asked = {"place": "the building", "quantity": "electricity", **DAY}
+        return asyncio.run(box.call("read_period", asked))
+
+    floors = {"00000001": quarter_hours(4.0), "00000002": quarter_hours(5.0)}
+    got = read(floors)
+    assert got["total"] == 864.0 and "own meter holds no reading" in got["read_first"]
+    steps = [{"status": tb.OK, "result": got}]
+    line = complete.still_to_be_said("The building used 864 kWh yesterday.", steps)
+    assert line.startswith("This is the sum of the floors' meters")
+    for said in ("864 kWh by the floors' meters", "Floor 1 used the most, 480 kWh."):
+        assert complete.still_to_be_said(said, steps) == ""
+    own = read({**floors, "00000009": quarter_hours(20.0)})
+    assert own["total"] == 1920.0 and "read_first" not in own
+    assert read({})["status"] == tb.NO_ROWS
+
+
+class Begun(Reader):
+    """A main meter that sends from the last day on, beside floor meters that always have."""
+
+    since = datetime(2026, 8, 10, 23, 0)
+
+    async def stats(self, points, start, end, above=None):
+        found, failed = await super().stats(points, start, end, above)
+        return {u: s for u, s in found.items() if u != "00000009" or end > self.since}, failed
+
+
+def test_a_main_meter_that_has_only_begun_is_not_set_beside_earlier_days():
+    """BUG-2428: 4,702 kWh of a Sunday beside 876 of the Saturday, from two different meters."""
+    from rdflib import Graph
+
+    g = Graph()
+    g.parse(
+        data=TTL
+        + """b:main a brick:Building_Electrical_Meter, brick:Energy_Sensor, brick:Sensor ;
+  rdfs:label "Main meter" ; brick:isPointOf b:Mill ; brick:hasUnit unit:KiloW-HR ;
+  ref:hasExternalReference b:r9 . b:r9 ref:hasTimeseriesId "00000009" ; ref:storedAt b:meters .
+""",
+        format="turtle",
+    )
+    stats = {
+        "00000001": quarter_hours(4.0),
+        "00000002": quarter_hours(5.0),
+        "00000009": quarter_hours(20.0),
+    }
+    days = {u: [Bucket(i, 96, s.mean) for i in range(3)] for u, s in stats.items()}
+    days["00000009"] = days["00000009"][2:]
+
+    def ask_it(tool, reader, **given):
+        box = tb.Toolbox(
+            sparql=runner(g), reader=reader, namespace=NS, building_id="bx",
+            tz="Europe/London", now=lambda: NOW, question="Is it lower at the weekend?",
+        )  # fmt: skip
+        asked = {"place": "the building", "quantity": "electricity", **given}
+        return asyncio.run(box.call(tool, asked))
+
+    got = ask_it("read_period", Begun(stats=stats), **DAY)
+    assert got["total"] == 864.0 and "sent nothing in the week before" in got["read_first"]
+    # Where the floors' meters had begun no earlier, the building's own is the better one.
+    new = Begun(stats=stats)
+    new.since = datetime(2026, 8, 1)
+    assert ask_it("read_period", new, **DAY)["total"] == 1920.0
+
+    three = {"start": "2026-08-09", "end": "2026-08-12T00:00", "every": "day"}
+    course = ask_it("read_over_time", Reader(buckets=days), **three)
+    assert course["slices_total"] == 3 and "days_without_a_reading" not in course
+    assert "2 floors" in course["basis"]
+    days["00000009"] = [Bucket(i, 96, 20.0) for i in range(3)]
+    assert ask_it("read_over_time", Reader(buckets=days), **three)["basis"] == "Main meter"
+
+
+POWER_ONLY = f"""@prefix b: <{NS}> . @prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref: <https://brickschema.org/schema/Brick/ref#> .
+@prefix unit: <http://qudt.org/vocab/unit/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+b:Mill a brick:Building ; rdfs:label "The Mill" .
+b:F1 a brick:Floor ; rdfs:label "Floor 1" ; brick:isPartOf b:Mill .
+b:R1.1 a brick:Office ; rdfs:label "Room 1.1" ; brick:isPartOf b:F1 .
+b:p1 a brick:Electrical_Power_Sensor, brick:Active_Power_Sensor ; rdfs:label "Server room electricity demand" ;
+  brick:isPartOf b:F1 ; brick:hasUnit unit:KiloW ; ref:hasExternalReference b:r1 .
+b:r1 ref:hasTimeseriesId "00000001" ; ref:storedAt b:meters .
+"""
+
+
+def test_a_course_is_read_from_the_same_sensor_as_a_figure():
+    """ "No reading that day", and to the next question "the building has no electricity sensor"."""
+    from rdflib import Graph
+
+    held = Graph()
+    held.parse(data=POWER_ONLY, format="turtle")
+
+    def ask_it(tool, reader, **more):
+        tb.forget_graph()
+        box = tb.Toolbox(sparql=runner(held), reader=reader, namespace=NS, building_id="bx",
+                         tz="Europe/London", now=lambda: NOW)  # fmt: skip
+        given = {"place": "the building", "quantity": "electricity", **DAY, **more}
+        return asyncio.run(box.call(tool, given))
+
+    for tool, more in (("read_period", {}), ("read_over_time", {"every": "hour"})):
+        got = ask_it(tool, Reader(), **more)
+        assert got["status"] == tb.NO_ROWS, (tool, got)
+    slices = Reader(buckets={"00000001": [Bucket(i, 4, 10.0 + i) for i in range(24)]})
+    got = ask_it("read_over_time", slices, every="hour")
+    assert got["status"] == tb.OK and got["highest"]["average"] == 33.0

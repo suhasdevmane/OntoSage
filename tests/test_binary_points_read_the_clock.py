@@ -49,6 +49,7 @@ def _clean_state():
 def _hourly_means(col, lo, hi, dec, step_s, sensors=12, days=3, tag="s"):
     """Mean reading per hour of day, pooled over several sensors and several days."""
     sensor_signal.reset_state()
+    sensor_signal.random.seed(1150)  # unseeded, one run in many crossed a limit by chance
     by_hour = {h: [] for h in range(24)}
     for i in range(sensors):
         uuid = f"{tag}-{col}-{i}"

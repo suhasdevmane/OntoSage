@@ -127,7 +127,15 @@ def of_text(raw: str, name: str) -> List[Passage]:
 
     text = indexable_text(raw)
     if not re.search(r"(?m)^#{1,6}\s+\S", text):
-        # No headings, and a page of a PDF has few empty lines: cut between sentences.
+        # No headings, and a page of a PDF has few empty lines: cut between sentences. Notes
+        # that are written a line for each thing are cut at their lines.
+        lines = [_plain(line) for line in text.splitlines() if line.strip()]
+        whole = sum(line[-1:] in ".!?:;" for line in lines)
+        if len(lines) > 2 and whole >= 0.7 * len(lines):
+            for line in lines:
+                body += [line, ""]
+            close()
+            return out
         now = ""
         for piece in re.split(r"\n\s*\n|(?<=[.!?])\s+", text):
             piece = _plain(piece)

@@ -18,7 +18,18 @@ from orchestrator.services.agent import registers as reg
 _SHOW_REGISTERS = 16
 _SHOW_OVERDUE = 3
 _SHOW_SOON = 12
+#: Of one subject the rows are what is asked for: "what fire safety checks are overdue?" was given
+#: three of 23 and the weekly alarm test was not among them (BUG-2358).
+_SHOW_OVERDUE_OF_ONE = 25
+#: Words that name no subject when another beside them does: a fire alarm's weekly test is one of
+#: the "fire safety checks", and nothing in its row says safety or check.
+_NO_SUBJECT_RE = re.compile(
+    r"^(?:safet|check|test|inspect\w*|maintenanc\w*|servic\w*|equipment|asset|item|thing|work|task|job|"
+    r"system|review|record)$"
+)
 _MOST_DAYS = 3660
+#: So many more late rows than are shown in full are still named.
+_NAME_THE_REST = 12
 #: "What will need replacing?": a condition survey gives the years a thing has left, no date.
 _YEARS_LEFT_RE = re.compile(r"remaining.*life|life.*(?:left|remaining)", re.IGNORECASE)
 _WORN_OUT_DAYS = 180
@@ -67,8 +78,10 @@ def _is_about(asked: List[str], text: str) -> bool:
 def _line(row: reg.Record, day: str) -> Dict[str, str]:
     name = row.label or str(row.fields.get("coveredScope") or row.fields.get("locationText") or "")
     where = str(row.fields.get("locationText") or "")
-    line = {"what": name or row.id, "due": day}
-    if name and name != row.id:
+    # "RA-31, due 4 October" tells a safety officer nothing of what is to be assessed.
+    of = reg._what_it_is_of(row).get("what", "")
+    line = {"what": of or name or row.id, "due": day}
+    if line["what"] != row.id:
         line["id"] = row.id
     if where and where != name:
         line["where"] = where
@@ -93,6 +106,13 @@ async def beside_a_mark(tools: Any) -> Dict[str, Any]:
     }
 
 
+#: "All the fire doors" matched none of the four that "fire doors" does (BUG-2449).
+_HOW_MANY_OF_IT_RE = re.compile(
+    r"^\s*(?:(?:all|each|every|any|both|some|of|the|our|your|this|that|these|those)\s+)+",
+    re.IGNORECASE,
+)
+
+
 async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, Any]:
     """The rows past their due date and those due in the next days, register by register."""
     from orchestrator.services.agent import toolbox as tb
@@ -105,10 +125,14 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
     stamp = tools._to_local(tools._now())[:16]
     today = stamp[:10]
     until = (date.fromisoformat(today) + timedelta(days=days)).isoformat()
+    about = _HOW_MANY_OF_IT_RE.sub("", str(about or ""))
     wanted = [re.sub(r"(?<=\w{3})(?:ies|es|s|y)$", "", w) for w in reg.plain(about).split()]
+    wanted = [w for w in wanted if not _NO_SUBJECT_RE.match(w)] or wanted
+    most = _SHOW_OVERDUE_OF_ONE if wanted else _SHOW_OVERDUE
     lines: List[Dict[str, Any]] = []
     soon: List[Dict[str, str]] = []
     held: List[str] = []
+    of_other_things = 0
     for name in sorted(book.rows):
         title = book.titles.get(name, name)
         rows = book.rows[name]
@@ -118,9 +142,13 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
             continue
         held.append(title)
         if wanted and not _is_about(wanted, title):
+            every = sum(1 for r, day in dated if day < today and book.waiting(r, day))
             dated = [
                 (r, day) for r, day in dated if _is_about(wanted, " ".join(r.shown().values()))
             ]
+            of_other_things += every - sum(
+                1 for r, day in dated if day < today and book.waiting(r, day)
+            )
         late = sorted(
             ((r, day) for r, day in dated if day < today and book.waiting(r, day)),
             key=lambda x: x[1],
@@ -130,7 +158,13 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
             continue
         line: Dict[str, Any] = {"register": title, "overdue": len(late), "due_soon": len(ahead)}
         if late:
-            line["longest_overdue"] = [_line(r, day) for r, day in late[:_SHOW_OVERDUE]]
+            line["longest_overdue"] = [_line(r, day) for r, day in late[:most]]
+            if len(late) > most:
+                if len(late) - most <= _NAME_THE_REST:
+                    rest = (_line(r, day) for r, day in late[most:])
+                    line["overdue_as_well"] = [f"{x['what']} (due {x['due']})" for x in rest]
+                else:
+                    line["overdue_not_listed"] = len(late) - most
         lines.append(line)
         soon += [{**_line(r, day), "register": title} for r, day in ahead]
     base: Dict[str, Any] = {"at": stamp, "due_soon_means": f"due from {today} to {until}"}
@@ -142,12 +176,24 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
         "overdue_in_all": sum(line["overdue"] for line in lines),
         "due_soon_in_all": len(soon),
     }
+    if of_other_things:
+        # "What else is late?", looked up for fire alone: "there are two overdue items".
+        result["counts_only"] = f"what is about '{about}'"
+        result["overdue_about_other_things"] = of_other_things
     if soon:
         soon.sort(key=lambda x: x["due"])
         result["due_soon"] = soon[:_SHOW_SOON]
         if len(soon) > _SHOW_SOON:
             result["due_soon_not_listed"] = len(soon) - _SHOW_SOON
     if lines:
+        late_ones = [
+            {**x, "register": line["register"]}
+            for line in lines
+            for x in line.get("longest_overdue") or []
+        ]
+        if len(late_ones) > 1:
+            # A door check of July was called the longest overdue, with a test of May beside it.
+            result["the_longest_overdue_of_all"] = min(late_ones, key=lambda x: x["due"])
         lines.sort(key=lambda line: (-line["due_soon"], -line["overdue"], line["register"]))
         result["registers"] = lines[:_SHOW_REGISTERS]
         result["read_this"] = (
@@ -155,6 +201,13 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
             "since. Say how many there are, name what is due soon first, then the registers "
             "with the most overdue; say that the register may not have been kept up"
         )
+        if wanted:
+            result["read_this"] = (
+                "overdue means that the date has passed and the register records nothing as done "
+                "since. Say how many there are in all, then name those that bear on the question "
+                "from every register listed, each with the day it was due"
+                + ("; then name those in due_soon, which are still to come" if soon else "")
+            )
     else:
         result["note"] = f"nothing is overdue or due by {until} in: {', '.join(held)}"
     worn = _worn_out(book, until, wanted) if days >= _WORN_OUT_DAYS else []

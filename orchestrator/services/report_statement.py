@@ -170,6 +170,46 @@ def is_question_not_a_fault(message: str) -> bool:
     )
 
 
+#: What only leads up to a question: "Start with the oldest.", "OK, thanks.", "I'll take that one."
+_LEADS_UP_RE = re.compile(
+    # An acknowledgement on its own: "right, the tap drips in 3.02" says more than "right".
+    r"^\W*(?:(?:ok(?:ay)?|right|thanks?|thank\s+you|great|fine|good|cool|yes|no|sure)\b(?:\W+\w+){0,2}\W*$|"
+    r"(?:(?:ok(?:ay)?|right|so|and)\W+)?(?:start|begin|let'?s|let\s+me|take|go|first|next|"
+    r"i(?:'|\u2019)?ll|i\s+will|i(?:'|\u2019)?m\s+(?:going|about|starting))\b)|"
+    # Who asks and why they came: "I am here to service the lift, what is its history?" (BUG-2452).
+    # Nothing else is said in it: "I'm here, the tap drips, who do I tell?" tells of a fault.
+    r"(?:i(?:\s*['\u2019]?\s*|\s+a)m\s+(?:here|new|visiting|meeting|an?|the)|"
+    r"i(?:['\u2019]ve|\s+have)\s+(?:just\s+|only\s+)?(?:joined|started|arrived|taken\s+over))\b"
+    r"(?:(?!\s+(?:and|but)\s|[,;]).)*$",
+    re.IGNORECASE,
+)
+
+
+#: Where a way into a question ends: at its full stop, or at the comma before the question's word.
+_A_WAY_IN_ENDS_RE = re.compile(
+    r"(?<=[.!?])\s+|,\s+(?=(?:what|when|where|which|who|whom|whose|why|how|is|are|was|were|has|have|"
+    r"do|does|did)(?:\b|['\u2019]))",
+    re.IGNORECASE,
+)
+
+
+def leads_up_to_a_question(message: str) -> bool:
+    """True for a message whose last sentence asks and whose others say nothing is wrong.
+
+    "Start with the oldest. What's wrong there?", after a list of jobs, was filed as a repair of its
+    own (BUG-2362): the test of a question reads how the whole message begins. A sentence before the
+    question that is anything but a way into it leaves the message as it was, and it may be filed.
+    """
+    said = [s for s in _A_WAY_IN_ENDS_RE.split((message or "").strip()) if s]
+    if len(said) < 2 or not said[-1].endswith("?"):
+        return False
+    if any(not _LEADS_UP_RE.match(s) or says_something_is_wrong(s) for s in said[:-1]):
+        return False
+    from orchestrator.services.semantic_router import SemanticRouter
+
+    return SemanticRouter.is_information_question(said[-1])
+
+
 # ── 4. an order to log something ────────────────────────────────────────────
 
 #: "Log a fault for it then", "can you report this for me", "file a complaint about the noise".
@@ -311,6 +351,14 @@ QUESTION_REPLY = (
 )
 
 
+#: "Is it OK if I bring pizza to our meeting?" asks what is allowed, and no verdict on a building.
+_MAY_IT_BE_DONE_RE = re.compile(
+    r"\bis\s+it\s+(?:ok(?:ay)?|all\s*right|alright|fine|allowed|permitted|possible)\s+"
+    r"(?:if\b|for\s+(?:me|us|them|visitors?|guests?|somebody|someone|an?)\b|to\s+(?!be\b))",
+    re.IGNORECASE,
+)
+
+
 def is_building_verdict_request(message: str) -> bool:
     """True for "is the building safe?" and its variants, naming no fault, hazard or place.
 
@@ -319,7 +367,7 @@ def is_building_verdict_request(message: str) -> bool:
     a request no lane can answer as asked — the records show checks and equipment, never "safe".
     """
     m = (message or "").strip()
-    if not m or not _VERDICT_RE.search(m) or _WH_RE.search(m):
+    if not m or not _VERDICT_RE.search(m) or _WH_RE.search(m) or _MAY_IT_BE_DONE_RE.search(m):
         return False
     return not (states_a_fault_or_hazard(m) or names_a_place_or_thing(m))
 

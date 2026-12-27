@@ -10,16 +10,14 @@ RUN apt-get update && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy shared module (from root context)
-COPY shared/ /app/shared/
-
 # Copy requirements specific to this service
 COPY rag-service/graphdbRAG/requirements.txt .
 
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application code
+# Our own code last (shared/ is from the root context): a change must not repeat the install above.
+COPY shared/ /app/shared/
 COPY rag-service/graphdbRAG/ /app/
 
 # Build provenance — commit + build time, surfaced at /health so an operator can tell which code is

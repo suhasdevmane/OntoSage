@@ -103,6 +103,15 @@ WINDOWS: Tuple[Tuple[str, str], ...] = (
 )
 MIN_ROWS = 20
 
+
+def enough_rows(minutes: float, a_day: float) -> int:
+    """How many readings a window of that length needs, for a series with so many on a usual day.
+
+    Three hours of a series stored every ten minutes are 18 readings, which are all there are.
+    """
+    return min(MIN_ROWS, max(4, round(0.8 * a_day * minutes / 1440)))
+
+
 _POINT_AT = """
   {{ ?pt brick:hasLocation {v} }} UNION {{ ?pt brick:isPointOf {v} }} UNION {{ ?pt rec:locatedIn {v} }}
   UNION {{ ?pt brick:isPartOf {v} }} UNION {{ {v} brick:hasPoint ?pt }}
@@ -169,7 +178,7 @@ def room_name(label: str, iri: str) -> str:
 
 def room_code(name: str) -> str:
     """A room number in the name, if it has one."""
-    match = re.search(r"\b(\d+[._]\d+|[A-Za-z]?\d{2,4}[A-Za-z]?)\b", name)
+    match = re.search(r"\b(\d+[._]\d+|[A-Za-z]{0,3}\d{2,4}[A-Za-z]?(?:-[A-Za-z0-9]{1,2})?)\b", name)
     return match.group(1) if match else ""
 
 
@@ -275,6 +284,7 @@ class Generator:
         self.skips: Counter = Counter()
         self.faults: List[Dict[str, Any]] = []
         self._days: Dict[str, List[date]] = {}
+        self._a_day: Dict[str, int] = {}
         self._stats: Dict[Tuple[str, datetime, datetime], Dict[str, Any]] = {}
         self._store_ok: Dict[str, bool] = {}
         self._rooms_with: Dict[str, List[Room]] = {}
@@ -327,6 +337,16 @@ class Generator:
             ]
         return self._days[series.uuid]
 
+    def enough(self, series: Series, start: datetime, end: datetime) -> int:
+        """How many readings make this window of this series one to ask about."""
+        if series.uuid not in self._a_day:
+            try:
+                self._a_day[series.uuid] = self.b.stores.rows_a_day(series.uuid, series.store)
+            except UnsupportedStore:
+                self._a_day[series.uuid] = 0
+        a_day = self._a_day[series.uuid] or 1440
+        return enough_rows((end - start).total_seconds() / 60, a_day)
+
     def stats(self, series: Series, start: datetime, end: datetime) -> Dict[str, Any]:
         """Statistics of one series over a UTC window; an unreadable store reads as no rows."""
         asked = (series.uuid, start, end)
@@ -355,7 +375,7 @@ class Generator:
         out: List[Dict] = []
         for series in room.series.get(qkey, []):
             st = self.stats(series, start, end)
-            if st["n"] < MIN_ROWS:
+            if st["n"] < self.enough(series, start, end):
                 continue
             out.append(
                 {
@@ -402,7 +422,9 @@ class Generator:
             rng.shuffle(windows)
             for t1, t2 in windows:
                 start, end = to_utc(day, t1, self.tz), to_utc(day, t2, self.tz)
-                if all(self.stats(s, start, end)["n"] >= MIN_ROWS for s in series):
+                if all(
+                    self.stats(s, start, end)["n"] >= self.enough(s, start, end) for s in series
+                ):
                     return day, t1, t2
         return None
 

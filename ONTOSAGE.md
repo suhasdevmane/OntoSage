@@ -820,11 +820,70 @@ A source that `input/role_datasource_access.yaml` closes to a role is refused wh
 
 **A statement of how a place feels.** "It feels stuffy in here, I'm in room 7.31" asks nothing, and the classifier sends it to report intake or to advice. As a complaint it is recorded as before. As advice it is answered by the loop: the reading, its recommended range, whether the two agree with the person, and an offer to find a better room or to record a report.
 
+**Charts and files** (`AGENT_DRAWS`, off by default; `services/agent/drawn.py`). A question that asks for a chart or a download is answered by the loop as any other, and the program then makes the picture or the file from what the last lookups returned. A quantity over time is a line, or columns when it is a total; rooms, floors and counts beside each other are bars; up to four places of one quantity are lines of one chart. A file holds every reading of the same place, quantity and period, one row a reading, or every row of the list that was looked up. No model chooses or copies a figure of either, so the words and the picture cannot disagree. What the access policy keeps from a person is in no file. With the flag off, and for forecasts, floor plans and PDF reports, the older lanes make them.
+
 **What is shown while a person waits** (`services/live_progress.py`). A streamed answer begins with a "Pipeline steps" panel. The loop runs inside one pipeline step, so with `SHOW_LOOKUPS_LIVE` each of its lookups is written into the panel as it starts, in plain words. The chat window sends the panel back at the head of every earlier answer; it is taken off where a request enters, so that an earlier answer reads as it was given.
 
 **Greetings** (`services/small_talk.py`, with `AGENT_FIRST_NO_WAIT`). A text that is only a greeting, a thank-you or a goodbye is answered without a model call, and the topic of the turn before is kept for the next one.
 
 **The person's usual place** (`USUAL_PLACE_ENABLED`, off by default; `services/usual_place.py`). "Remember that my office is Room 12" is kept for that person's later conversations, where "my office", "in here" and "the nearest" are read as it. It is kept only when they ask for it, only when the building's model has such a place, and never for a request that names nobody. They can ask "what do you remember about me?" and say "forget my office"; `/api/v1/me/memory` lists and erases it with the saved ranges. The loop is told the place, the lanes are given its name in the question, and the answer neither comes from nor goes to the shared response cache.
+
+**The modules of the loop** (`orchestrator/services/agent/`; the line is each file's own first line).
+
+| For | File | What it holds |
+|---|---|---|
+| The loop itself | `first_attempt.py` | The tool loop answers first, in the lanes where it was measured to do better. |
+|  | `second_attempt.py` | When a second attempt is made, and when its answer may replace the first. |
+|  | `loop.py` | The tool-calling loop: the model calls tools until it can answer, within fixed limits. |
+|  | `toolbox.py` | The retrieval tools of the product's tool-calling loop (plan of 24 December 2026, v3, S1). |
+|  | `arguments.py` | Arguments given under another name, or that a lookup does not take. |
+|  | `spelled_out.py` | A tool's definition with nothing left where the model cannot see it. |
+|  | `harness.py` | Ask the second attempt's loop a file of questions, on its own. A measuring entry, not a lane. |
+| Reading the question | `question_notes.py` | What a question's own words settle before anything is looked up, said beside it to the model. |
+|  | `in_full.py` | A follow-up said in full, before anything is looked up for it. |
+|  | `held.py` | Which of the building's registers and topics have the words of a question in their names. |
+|  | `by_meaning.py` | Everything the building holds, searched by meaning before the model is asked anything. |
+|  | `examples.py` | Solved examples: the lookups that answered questions most like this one. |
+|  | `why_so.py` | "Why is it so dry in 5.08?", asked with nothing before it. |
+|  | `another_period.py` | A record of one month is not the figure of another. |
+| What the building holds | `catalogue.py` | What the building holds, read once from its graph: places, points, series, and which wins. |
+|  | `registers.py` | Every record the building's registers hold, read once, so a record can be found by its name. |
+|  | `tables.py` | The building's records as SQL tables, for what no other lookup can put. |
+|  | `passages.py` | The building's documents, section by section, as a reader finds things in them. |
+|  | `stated.py` | What a building's own model states about its places, in the standard's own words. |
+|  | `about.py` | What the building itself is: how big, how old, whose, what for, how many floors and rooms. |
+|  | `opening.py` | The hours a building is normally open, read from the words they are recorded in. |
+|  | `closures.py` | The closures a building has recorded, said beside every question they change the answer of. |
+|  | `next_to.py` | The rooms beside a room: from the building's floor plans, and from its graph where it says so. |
+|  | `free_times.py` | When a room is free within a period of days. |
+|  | `suitable.py` | Rooms that meet several needs at once: quiet AND free AND big enough AND with a projector. |
+| Its readings | `readings.py` | Readings for the agent's tools, reduced in the store and never loaded here (CAVEAT-1766). |
+|  | `measured.py` | What the building measures, in how many rooms, and since when. |
+|  | `usual.py` | What a quantity normally is on a kind of day, worked out from the last few of them. |
+|  | `full.py` | How full a place is: the people counted in it beside the number it is recorded to hold. |
+|  | `metered.py` | What a meter counted: amounts that add up over a period and over the parts of a building. |
+|  | `out_of_hours.py` | What a meter counted while the building was closed: at night, on closed days, in closures. |
+|  | `at_hours.py` | Which floor or room is the warmest, quietest or busiest at an hour of an ordinary day. |
+|  | `together.py` | Whether two quantities rise and fall together in a place, worked out here and not by eye. |
+|  | `reasons.py` | What else differed when a reading changed, read for both periods in one lookup. |
+|  | `what_if.py` | What the CO2 would be with more or fewer people, worked out and not left to a model. |
+|  | `instruments.py` | When the building's sensors were last checked against a reference, and which checks are overdue. |
+|  | `silent.py` | Which sensors have stopped sending, asked of the stores themselves (BUG-2277). |
+| Its state | `wrong_now.py` | What every record of the building says is wrong at this moment, in one lookup. |
+|  | `due.py` | What is to be done and by when, over every register that holds a due date. |
+|  | `days_ahead.py` | How far ahead a question looks: "before February", "by the end of March", "in three weeks". |
+|  | `changed.py` | What the building's records say has changed since a day: begun, ended, raised, fallen due. |
+|  | `watch.py` | An alert of one's own: set, listed, changed and stopped in the chat, checked, and told. |
+|  | `abilities.py` | What the assistant itself can and cannot do in this building. |
+| Checking an answer before it is sent | `complete.py` | Whether an answer that lists records names every record its lookup matched. |
+|  | `judgement.py` | What a reading is measured against: a recommended range, and what is usual there. |
+|  | `should_be.py` | What the building's own documents say a reading should be, set beside the reading. |
+|  | `of_which_row.py` | What an answer says of one record, set against the record it is written of. |
+|  | `of_them.py` | Whether an answer to "which of them ..." stays with the ones named just before. |
+|  | `out_of_use.py` | What an answer says of things out of use, set against what the lookups found: a facility on the floor asked about that is marked out of service, an outage nobody recorded. |
+|  | `reread.py` | The draft answer read beside the question, before it is sent. |
+| What is made of it | `drawn.py` | A chart or a file made from what the lookups of an answer returned (S6 of the 24 December plan). |
+| For a new building | `read_back.py` | What was understood of a building's files, and what a manager should put right. |
 
 **A record named in the question.** When a question holds a record's whole name (at least two telling words) and the register asked or the document passage found does not include that record, the record is added to the result as `records_the_question_names`.
 
@@ -1959,6 +2018,7 @@ Driven by 5,604-question corpus analysis. 37 implementation turns (T01–T37).
 | `AGENT_REREADS_ITS_ANSWER` | `false` | Before the loop sends an answer, the model reads it once beside the question: is it the thing, the place, the period and the kind of answer that was asked for? When not, the loop is told what is missing and may look again (`services/agent/reread.py`). It never writes or refuses an answer; a question back and a plain "not recorded" are not read |
 | `AGENT_SEARCH_BY_MEANING` | `false` | What the building's records hold is searched by meaning before the loop's first lookup (§4.6). The first start after it is switched on embeds every record once, about two minutes for 3,700 entries on a laptop's processor |
 | `SHOW_LOOKUPS_LIVE` | `false` | In a streamed chat, each lookup of the loop appears in the progress panel as it starts (§4.6) |
+| `AGENT_DRAWS` | `false` | Charts and downloads are made from the loop's own lookups (§4.6). On for a building made with `scripts/new_building.py` |
 | `MYSQL_POOL_MAX` | `24` | Most connections one process opens to one MySQL schema, shared by its stores |
 | `AGENT_FIRST_ENABLED` | `false` | The tool loop is asked before the lane, in the lanes `AGENT_FIRST_LANES` names (§4.6). Off is the configuration the study measured |
 | `AGENT_FIRST_EARLY` | `false` | The loop starts beside the dialogue step instead of after it; its answer is still used only when the lane is one it answers first for |

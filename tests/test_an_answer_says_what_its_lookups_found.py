@@ -235,7 +235,10 @@ def test_a_day_behind_us_is_not_upcoming():
 @pytest.mark.parametrize(
     "said, want",
     [
-        ("Room 1.04: next due 2020-09-19.", "Room 1.04: next due 2020-09-19 (this date has passed)."),
+        (
+            "Room 1.04: next due 2020-09-19.",
+            "Room 1.04: next due 2020-09-19 (this date has passed).",
+        ),
         (
             "SVC-11, next due 2020\u201111\u201117, quarterly.",
             "SVC-11, next due 2020\u201111\u201117 (this date has passed), quarterly.",
@@ -368,3 +371,39 @@ def test_what_an_answer_was_based_on_is_read_from_its_lookups():
     for asked in ("how many sensors is that based on", "what was that worked out from?"):
         known = first_attempt.lookups_known(asked, before, "")
         assert known == [("rank_places", {"quantity": "illuminance"})]
+
+
+@pytest.mark.parametrize(
+    "said, want",
+    [
+        ("2. **HV switchroom** (due 2020\u201110\u201105).", "2. **HV switchroom** (due 2020\u201110\u201105, which has passed)."),
+        ("Lone working, due on 20 September 2020.", "Lone working, due on 20 September 2020, which has passed."),
+        ("Roof access is overdue (due 2020-07-27).", None),
+        ("It was due 2020-07-27 and somebody did it.", None),
+        ("Lamp test: due 2020-07-27, completed 2020-07-29.", None),
+        ("Legionella: due 2099-02-02.", None),
+    ],
+)  # fmt: skip
+def test_a_day_a_thing_was_due_is_marked_when_nothing_on_its_line_says_so(said, want):
+    """Two reviews of the autumn were given in December as "due soon"."""
+    assert sa.due_dates_gone_by(said) == (want or said)
+
+
+def _ended_lately():
+    rows = [
+        {"id": "CON-014", "coveredScope": "Lift maintenance", "effectiveFrom": "2023-12-25",
+         "effectiveTo": "2026-12-24", "recordStatus": "active"},
+        {"id": "CON-003", "coveredScope": "Cleaning", "effectiveTo": "2026-11-04",
+         "recordStatus": "notice"},
+    ]  # fmt: skip
+    of = {"matched": 3, "rows": rows}
+    return [{"tool": "query_records", "result": {"ran_out_shortly_before_this_period": of}}]
+
+
+def test_what_ended_days_before_is_said_when_the_answer_has_none_of_it():
+    """ "None in the next three months" was said three days after the lift contract had ended."""
+    line = sa.ended_just_before("None of the contracts ends before March.", _ended_lately())
+    assert "- Lift maintenance (CON-014): ended 2026-12-24, still marked active" in line
+    assert "- Cleaning (CON-003): ended 2026-11-04\n" in line and "and 1 more" in line
+    assert sa.ended_just_before("CON\u2011014 ended on 24 December.", _ended_lately()) == ""
+    assert sa.ended_just_before("Nothing ends soon.", []) == ""

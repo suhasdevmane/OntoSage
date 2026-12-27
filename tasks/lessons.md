@@ -4324,3 +4324,22 @@ the whole record, so it could be put back exactly.
 
 **The practice:** a test that deletes runs under an account nobody else has used, and lists what
 is there first.
+
+## #226 — Read what the checker refused before blaming the model (2026-12-27)
+
+"Floor 2 425.95 ppm" was refused as "2,425.95 ppm, which no lookup gave". The model had written a
+thin space between the floor's number and its reading, and our own clean-up of thousands joined the
+two. The log said "it stated a figure no lookup returned", so such a refusal was counted as
+the model inventing figures. The same rule let "RM101 999 ppm" through without any check.
+
+**The practice:** when a figure is refused, print the characters of the answer (`repr`) next to the
+figure the checker saw. A checker needs a test of a right answer in the model's own typography.
+
+## #227 — A total may change its instrument in the middle of a series (2026-12-27)
+
+A Sunday had five times the electricity of the Saturday before it. Every lookup was right: the
+building's own meter had begun to send that morning, and the days before had been added up from the
+floors' meters. "Use the best source that has data" was decided anew for each period.
+
+**The practice:** where a figure can come from more than one source, choose the source for the whole
+comparison and not for each period, and say which one it is.

@@ -238,7 +238,7 @@ def test_an_area_in_a_unit_nobody_knows_is_left_out():
         row = {"s": {"value": "x"}, "v": {"value": "3"}, "u": {"value": "http://u/ACRE"}}
         return {"results": {"bindings": [row]}}
 
-    assert asyncio.run(stated.areas(run)) == {}
+    assert asyncio.run(stated.areas(run)) == ({}, {})
 
 
 def test_a_capacity_is_read_from_its_description(graph):

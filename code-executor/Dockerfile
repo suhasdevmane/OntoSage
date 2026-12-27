@@ -10,16 +10,14 @@ RUN apt-get update && apt-get install -y \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy shared module
-COPY shared/ /app/shared/
-
 # Copy requirements
 COPY code-executor/requirements.txt .
 
 # Install Python dependencies
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application code
+# Our own code last: a change in it must not repeat the install above.
+COPY shared/ /app/shared/
 COPY code-executor/ /app/code-executor/
 
 WORKDIR /app/code-executor

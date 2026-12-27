@@ -131,3 +131,41 @@ def test_no_lane_reimplements_the_gate():
         "a lane is constructing its own ReferentResolver rather than calling "
         "apply_referent_gate — that is how the copies drift apart"
     )
+
+
+@pytest.mark.asyncio
+async def test_a_quantity_whose_readings_were_found_is_not_refused_by_its_name(monkeypatch):
+    """The CO2 of two rooms had been compared, and "dioxide" was refused two seconds later."""
+    from orchestrator.services import referent_resolver as rr
+    from orchestrator.services.agent import first_attempt
+
+    def _not_found(kind):
+        async def _resolve(self, **_kw):
+            return rr.ReferentResolution(status=rr.NOT_FOUND, referent="dioxide", kind=kind)
+
+        return _resolve
+
+    monkeypatch.setattr(first_attempt, "has_found", lambda state, lane: True)
+    monkeypatch.setattr(rr.ReferentResolver, "resolve", _not_found(rr.KIND_MEASURAND))
+    assert (
+        await apply_referent_gate(_State(entities=[]), "co2 of two rooms", None, lane="compare")
+        is False
+    )
+    # A place is still looked for by itself: the attempt may have read another one.
+    monkeypatch.setattr(rr.ReferentResolver, "resolve", _not_found(rr.KIND_FLOOR))
+    assert (
+        await apply_referent_gate(_State(entities=[]), "co2 on floor 9", None, lane="compare")
+        is True
+    )
+
+
+def test_the_word_before_is_part_of_the_name_of_a_quantity(monkeypatch):
+    from orchestrator.services import referent_resolver as rr
+
+    terms = {"carbon dioxide", "volatile organic compound level", "noise"}
+    monkeypatch.setattr(rr, "_CONCEPT_TERMS", frozenset(terms))
+    for asked in ("the average carbon dioxide level", "volatile organic compound level"):
+        assert rr.detect_typed_referent(asked) is None, asked
+    got = rr.detect_typed_referent("What is the nitrogen dioxide level?")
+    assert (got.kind, got.phrase) == (rr.KIND_MEASURAND, "nitrogen dioxide")
+    assert rr.detect_typed_referent("What is the radiation level?").phrase == "radiation"

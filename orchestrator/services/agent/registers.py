@@ -81,6 +81,9 @@ def _bases(text: Any) -> List[str]:
     return [_base(w) for w in words(text)]
 
 
+#: What a register calls its rows, which says nothing of what they are about.
+_A_ROW_IS_A = frozenset(_base(w) for w in "record records register log entry entries row".split())
+
 #: Words for a date that name no field, and for a kind.
 _ANY_DATE = frozenset("date dates when time day timestamp datetime month year".split())
 _A_KIND = frozenset("type kind category class".split())
@@ -168,6 +171,9 @@ _FINISHED_STATE_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: A status that says a thing is still on.
+_STILL_ON_RE = re.compile(r"^(?:active|current|valid|live|in\s+force|open|ongoing)$", re.IGNORECASE)
+
 #: The two ends of a row that holds for a time: startedAt and endedAt, effectiveFrom and
 #: effectiveTo, validFrom and validUntil. "completedDate" ends a job and not a period.
 _BEGINS_FIELD_RE = re.compile(
@@ -219,6 +225,30 @@ def interval_ends(fields: Dict[str, str]) -> Dict[str, str]:
             ends = _later(start, int(value), named["unit"])
             out[f"{key}_runs_out_on"] = f"{ends.isoformat()} (counted from {since})"
     return out
+
+
+#: A field with the day a thing stops holding; a renewal is another matter.
+_ENDS_ON_FIELD_RE = re.compile(
+    r"expir\w*$|(?:end|ends|until|validTo|effectiveTo)(?:Date|On|At)?$", re.I
+)
+
+
+def ended_on(fields: Dict[str, str], today: str) -> str:
+    """The day a row's own end went by, or ""."""
+    ends = [as_date(v) for k, v in fields.items() if _ENDS_ON_FIELD_RE.search(k)]
+    gone = sorted(str(day)[:10] for day in ends if day and str(day)[:10] < today)
+    return gone[-1] if gone and len(gone) == len([day for day in ends if day]) else ""
+
+
+def _what_it_is_of(row: "Record") -> Dict[str, str]:
+    """What a row is about, for one whose only name is its number: a warranty's covered scope."""
+    if row.label and plain(row.label) != plain(row.id):
+        return {}
+    key = next(
+        (k for k in sorted(row.fields) if re.search(r"(?i:scope|subject|title|hazard|topic)$", k)),
+        "",
+    )
+    return {"what": row.fields[key][:120]} if key else {}
 
 
 @dataclass
@@ -407,6 +437,16 @@ class Registers:
         return next(
             (r for r in self.rows if wanted in (as_one(r), as_one(self.titles.get(r, r)))), ""
         )
+
+    def named_by(self, question: str) -> List[str]:
+        """The registers whose own title a question says: "the contracts", "the risk register"."""
+        said = set(_bases(question))
+        out = []
+        for name in self.rows:
+            title = [b for b in _bases(self.titles.get(name, name)) if b not in _A_ROW_IS_A]
+            if title and set(title) <= said:
+                out.append((-len(title), name))
+        return [name for _n, name in sorted(out)]
 
     def find(self, name: str, limit: int = 5) -> List[Tuple[Record, float]]:
         """Records whose id or name is what was asked for, best first, with how well each fits.
@@ -675,7 +715,7 @@ class Registers:
             reverse=True,
         )
         return [
-            {"id": r.id, **({"name": r.label} if r.label else {}), key: at}
+            {"id": r.id, **(_what_it_is_of(r) or ({"name": r.label} if r.label else {})), key: at}
             for at, _, r in dated[:show]
             if at
         ]
@@ -703,8 +743,12 @@ class Registers:
             "one are of today and of the whole register, and say nothing of that day",
         }
 
-    def at_a_glance(self, register: str, day: str = "") -> Dict[str, Any]:
+    def at_a_glance(self, register: str, day: str = "", now: str = "") -> Dict[str, Any]:
         """A whole register in a few lines: how many rows, in which states, from when to when.
+
+        "What is still under warranty?" was answered with two units whose cover had ended three
+        months before: their rows said "active", and only a lookup of the register compares the
+        dates with today.
 
         "Which incidents are still open?" was answered from the three rows the search had found:
         one, of six. What the search finds is near the question, and not what is in the register.
@@ -714,9 +758,13 @@ class Registers:
             return {}
         out: Dict[str, Any] = {"rows_in_all": len(rows)}
         states = {k: held for k, held in self._states(rows).items() if len(held) > 1}
+        # Of rows that all have a last day: a log's open rows have none, and are not left out.
+        ends = self.ends_of(rows)
+        if now and ends and all(self.period_of(r, ends)[1] for r in rows):
+            out.update(self.in_force(rows, now))
         if states:
             out["how_many_in_each_state"] = states
-        for key, held in states.items():
+        for key, held in ({} if "which_hold_now" in out else states).items():
             left = [
                 r
                 for r in rows
@@ -728,7 +776,9 @@ class Registers:
                 out["not_finished"] = [
                     {
                         "id": r.id,
-                        "name": r.label,
+                        # A table of ids and dates was the answer to "what's on the risk register?":
+                        # the name of the row about a leak was its number (BUG-2390).
+                        **(_what_it_is_of(r) or {"name": r.label}),
                         key: r.fields[key][:80],
                         **({"since": r.fields[begins][:10]} if r.fields.get(begins) else {}),
                     }
@@ -965,6 +1015,7 @@ class Registers:
             return {}
         moment = str(now).replace(" ", "T")
         held: Dict[str, List[Dict[str, str]]] = {"now": [], "ahead": [], "over": []}
+        marked_on: List[Dict[str, str]] = []
         for r in rows:
             begun, over = self.period_of(r, ends)
             if not begun or not over:
@@ -974,10 +1025,16 @@ class Registers:
                 {
                     "id": r.id,
                     "name": r.label or r.id,
+                    **_what_it_is_of(r),
                     "from": begun[:16].replace("T", " "),
                     "to": over[:16].replace("T", " "),
                 }
             )
+            state = next((r.fields[k] for k in sorted(r.fields) if _STATE_FIELD_RE.search(k)), "")
+            if which == "over" and _STILL_ON_RE.match(state.strip()):
+                # Without what it is, each was given the subject of another contract (BUG-2360).
+                its = _what_it_is_of(r) or {"name": r.label or r.id}
+                marked_on.append({"id": r.id, **its, "ended": over[:10], "status_says": state})
         if not any(held.values()):
             return {}
         out: Dict[str, Any] = {"at": moment[:16].replace("T", " ")}
@@ -985,8 +1042,11 @@ class Registers:
             some = sorted(held[which], key=lambda row: row["from"])
             out[name] = {"matched": len(some), **({"rows": some[:show]} if some else {})}
         out["already_over"] = len(held["over"])
+        if marked_on:
+            out["over_and_still_marked_as_on"] = marked_on[:show]
         out["read_this"] = (
             "a row that is over says how it was then: never give it as how things are now"
+            + (", whatever its status says" if marked_on else "")
         )
         return {"which_hold_now": out}
 
@@ -1089,6 +1149,13 @@ class Registers:
         for loose in (False, True):
             if real:
                 kept = [r for r in rows if self._has(r.value(real), wanted, loose)]
+                if kept:
+                    return Filtered(kept, real)
+        if real and re.fullmatch(r"[a-z][a-z -]{3,}", wanted):
+            # A kind that is held as "extinguisher" was looked for as "extinguishers": none of 33.
+            one = re.sub(r"(?<=\w{2})(?:(?<=[sxz])es|(?<=[cs]h)es|(?<![su])s)$", "", wanted)
+            for other in (one, re.sub(r"ies$", "y", wanted), f"{wanted}s"):
+                kept = [r for r in rows if self._has(r.value(real), other, True)]
                 if kept:
                     return Filtered(kept, real)
         elsewhere: Dict[str, List[Record]] = {}

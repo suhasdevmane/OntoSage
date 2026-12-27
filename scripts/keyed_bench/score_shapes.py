@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .textread import first_sentence, is_refusal, names_floor
+from .textread import also_without_its_kind, first_sentence, is_refusal, names_floor
 
 #: A line that names a thing in order to leave it out.
 _LEAVES_OUT = re.compile(
@@ -50,8 +50,8 @@ def said_at(text: str, cues: Sequence[str]) -> Optional[int]:
     neither "5.012" nor "15.01".
     """
     found: List[int] = []
-    for cue in cues:
-        if not cue or len(cue) < 2:
+    for cue in also_without_its_kind(cues):
+        if len(cue) < 2:
             continue
         match = re.search(rf"(?<![\w.]){re.escape(_plain(cue))}(?![\w]|\.\d)", text)
         if match:

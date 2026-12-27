@@ -12,6 +12,7 @@ It says how closely the hours agree. It never says that one is the reason of the
 from __future__ import annotations
 
 import asyncio
+import re
 import statistics
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -19,6 +20,29 @@ from typing import Any, Dict, List, Optional, Tuple
 MIN_HOURS = 12
 #: |r| from which a relation is called by the word; below the last there is none to speak of.
 _STRENGTHS = ((0.7, "strongly"), (0.4, "moderately"), (0.2, "weakly"))
+
+
+#: "Does our electricity use follow the weather?" was worked out with the rooms' temperature, which
+#: follows the plant's hours: 0.99, where the outside's gives 0.56 (BUG-2303).
+_THE_WEATHER_RE = re.compile(r"\b(?:weather|outside|outdoors?|out\s+there)\b", re.IGNORECASE)
+_OF_THE_WEATHER_RE = re.compile(
+    r"\s*(?:the\s+)?(?:air\s+)?(?P<q>temperature|(?:relative\s+)?humidity|weather)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _the_outsides(question: str, quantity: str, other: str) -> Tuple[str, str]:
+    """The two quantities, with the weather's read outside when the question is about it."""
+    both = f"{quantity} {other}"
+    if not _THE_WEATHER_RE.search(question or "") or re.search(r"outside|outdoor", both, re.I):
+        return quantity, other
+    for said, first in ((other, False), (quantity, True)):
+        held = _OF_THE_WEATHER_RE.match(said)
+        if held:
+            q = held.group("q").lower()
+            outside = f"outside {'temperature' if q == 'weather' else q}"
+            return (outside, other) if first else (quantity, outside)
+    return quantity, other
 
 
 def in_words(r: float) -> str:
@@ -56,6 +80,9 @@ async def look(
     from orchestrator.services.agent import toolbox as tb
     from orchestrator.services.deliberation.operations import pearson
 
+    quantity, other_quantity = _the_outsides(
+        getattr(tools, "question", ""), quantity, other_quantity
+    )
     if " ".join(quantity.lower().split()) == " ".join(other_quantity.lower().split()):
         return {"status": tb.BAD_ARGUMENTS, "error": "give two different quantities"}
     one, other = await asyncio.gather(
@@ -127,7 +154,15 @@ async def look(
             "unit": unit,
         }
     if "one sensor each" in str(one.get("basis")) or "one sensor each" in str(other.get("basis")):
-        result["basis"] = "the average of the rooms there, hour by hour; one room can differ"
+        # Not told how many, "how sure are you?" was answered with "the two rooms that supply it".
+        read_from = "; ".join(
+            f"{name}: {read.get('basis')}"
+            for name, read in ((quantity, one), (other_quantity, other))
+            if read.get("basis")
+        )
+        result["basis"] = (
+            f"the average of the rooms there, hour by hour ({read_from}); one room can differ"
+        )
     result["note"] = (
         "hourly averages. Moving together does not show that one is the reason of the other: say so"
     )

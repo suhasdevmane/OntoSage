@@ -817,8 +817,9 @@ class DialogueAgent:
         # correct behaviour here -- `_r_answer_provenance` routes the ORIGINAL text.
         try:
             from orchestrator.services.answer_provenance import is_provenance_question
+            from orchestrator.services.context_switch import says_it_of_nothing
 
-            if is_provenance_question(latest):
+            if is_provenance_question(latest) or says_it_of_nothing(latest):
                 return None
         except Exception:  # a guard must never block the rewrite it is protecting
             pass

@@ -193,6 +193,8 @@ def test_a_lookup_lane_is_asked_first_and_another_lane_is_not(on):
         ("Is the CO2 high on the terrace?", True),
         ("What is the CO2 in Room 9.99?", False),
         ("Is the swimming pool on floor 42 warm?", False),
+        # After "my office is 9.99": whom to tell does not hang on the room (BUG-2366).
+        ("Who do I tell?", True),
     ],
 )
 def test_a_kind_of_space_the_model_lacks_is_looked_for_before_it_is_denied(
@@ -1251,7 +1253,10 @@ _WARMEST = {"tool": "rank_places", "arguments": {"quantity": "temperature", "of"
 @pytest.mark.parametrize(
     "question,tools",
     [
-        ("How is the building doing today?", ["read_now", "read_now", "what_is_wrong_now"]),
+        (
+            "How is the building doing today?",
+            ["read_now", "read_now", "what_is_due", "what_is_wrong_now"],
+        ),
         ("What are the three biggest problems at the moment?", ["what_is_wrong_now"]),
         ("Is there anything that needs my attention?", ["what_is_wrong_now"]),
         ("Why?", ["rank_places"]),
@@ -1467,6 +1472,8 @@ def test_who_to_contact_starts_from_the_building_s_own_topics():
         assert known == [
             ("find_facility_or_topic", {"text": question}),
             ("find_facility_or_topic", {"text": "report a fault"}),
+            # A building that keeps its numbers in a note and in no topic (BUG-2319).
+            (fa.SEARCH, {"text": question}),
         ]
     assert fa.lookups_known("Who looks after the lift?", []) == []
 
@@ -1559,6 +1566,15 @@ def test_a_general_answer_is_kept_only_when_the_records_say_it():
 def test_not_recorded_is_no_answer_to_a_general_question():
     nothing = _found("The building's records do not say.", {}, kind="not_in_model")
     assert not fa._only_from_the_building("How do fans work?", nothing, "general")["accepted"]
+    for asked, kept in (
+        ("Where can I find a barber shop?", True),
+        ("I'm looking for a barber shop. Where is it?", True),
+        ("How much does a barber earn?", False),
+    ):
+        looked_for = {"tool": "find_facility_or_topic", "status": "nothing_matched", "result": {}}
+        got = {**nothing, "steps": [looked_for]}
+        assert fa._only_from_the_building(asked, got, "general")["accepted"] is kept
+        assert not fa._only_from_the_building(asked, nothing, "general")["accepted"]
     refused = _found("You may not see that.", {}, kind="not_permitted")
     assert fa._only_from_the_building("How do fans work?", refused, "general")["accepted"]
     looked = {
@@ -1567,3 +1583,13 @@ def test_not_recorded_is_no_answer_to_a_general_question():
         "established": {"lookups_ran": 4},
     }
     assert not fa._says_what_it_looked_for("How do fans work?", looked, "general")["accepted"]
+
+
+def test_an_order_about_ones_own_alert_goes_to_the_alert_lane(on):
+    """ "Delete it please" was read as an order, and then sent on as a change to a record."""
+    from orchestrator.services.agent import watch
+
+    order = {watch.ORDERS_KEY: [["stop_alerts", {"ids": ["a1"]}]]}
+    asked, why = fa.wanted("alert", "alert_mgmt", "Delete it please", order)
+    assert not asked and "alert of the person" in why
+    assert "capability lane" in fa.wanted("alert", "alert_mgmt", "Delete it please", {})[1]

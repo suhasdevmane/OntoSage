@@ -162,16 +162,26 @@ def _in_the_log(title: str, tools: Any) -> str:
     Named as a register alone, "how long do plumbing jobs take?" was read from thirty-four rows
     that give no trade, beside a log with the trade, the start and the end of every job.
     """
-    from .toolbox import _event_kind
-
-    kind = _event_kind(title) if getattr(tools, "_events", None) is not None else ""
+    kind = _logged_kind(title, tools)
     if not kind:
         return ""
     return (
-        f"- the live log of {kind}s (query_events), which holds every one with its room, status, "
-        "start and end, and for work orders the trade and the priority: use this and not the "
-        f"register '{title}' to count or list them, or for how long they take"
+        f"{_THE_LOG_OF.format(kind=kind)}: use this and not the register '{title}' to count or "
+        "list them, or for how long they take"
     )
+
+
+_THE_LOG_OF = (
+    "- the live log of {kind}s (query_events), which holds every one with its room, status, "
+    "start and end, and for work orders the trade and the priority"
+)
+
+
+def _logged_kind(said: str, tools: Any) -> str:
+    """The one kind of logged event some words name, when this building has a log; or ""."""
+    from .toolbox import _event_kind
+
+    return _event_kind(said) if getattr(tools, "_events", None) is not None else ""
 
 
 #: "When was the air last tested?" is about the air, and not the conditioning of it.
@@ -243,6 +253,11 @@ async def in_words(tools: Any, question: str) -> str:
             lines.append(logged)
             continue
         lines.append(f"- register '{title}', {len(rows)} rows, with {', '.join(_fields(rows))}")
+    logged = _logged_kind(question, tools)
+    if logged and not any("query_events" in line for line in lines):
+        # A building may log its work orders and have no register of that name. "How many were
+        # raised in that week?" was told that it keeps none.
+        lines.append(_THE_LOG_OF.format(kind=logged) + ": count or list them from it")
     facts = await tools._capabilities(question) if tools._capabilities else []
     labels = [
         str((asdict(f) if is_dataclass(f) else dict(f)).get("label") or "") for f in list(facts)

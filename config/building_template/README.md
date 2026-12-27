@@ -35,10 +35,19 @@ It reads CSV and Excel in the usual layouts, turns local time into UTC and conve
 
 ## Start it
 
-1. Put your passwords in `.env.{ID}` (it is never added to git).
-2. `python scripts/use_building.py {ID}` makes this the active building. Only one is active at a
-   time; the one before is put back in its own folder.
-3. `docker compose up -d`, then open the console at `/admin`, tab Onboarding.
+1. Fill in `.env.{ID}` (it is never added to git):
+   - the database with the readings: `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, or the names your
+     `database_registry.yaml` uses;
+   - the language model: `MODEL_PROVIDER=hosted` with `HOSTED_LLM_BASE_URL`, `HOSTED_LLM_API_KEY` and
+     `HOSTED_LLM_MODEL` for any service that speaks the OpenAI protocol, `openai` with
+     `OPENAI_API_KEY`, or `local` for a model in Ollama on this computer.
+
+   The system's own passwords are filled in already, each a random one. `ADMIN_USERNAME` and
+   `ADMIN_PASSWORD` are what you sign in to the console with.
+2. `python scripts/use_building.py {ID}` makes this the active building and names what is still to be
+   filled in. Only one building is active at a time; the one before is put back in its own folder.
+3. `docker compose up -d`, then open the console at `/admin`, tab Onboarding. The first start
+   builds the images: it downloads several gigabytes and takes ten minutes or more.
 
 No readings are made up for this building. The demonstration publisher, which writes invented
 readings into a database, is switched off in `docker-compose.{ID}.yml`.

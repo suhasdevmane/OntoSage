@@ -283,13 +283,23 @@ def strip_provenance_flags(text: str) -> str:
 #: answer: "All alarms were simulated." (tail G, 2026-09-20, a metadata-lane narration of a register
 #: whose records carry isSimulated). `strip_provenance_flags` removes the `simulated: true` FIELD
 #: form; a narration can restate the same flag as a sentence, which no field pattern can see.
-_ORIGIN_CLAIM_RE = re.compile(r"\b(?:synthetic(?:ally)?|simulated|fake|dummy|mock(?:ed)?)\b", re.IGNORECASE)
+_ORIGIN_CLAIM_RE = re.compile(
+    r"\b(?:synthetic(?:ally)?|simulated|fake|dummy|mock(?:ed)?)\b", re.IGNORECASE
+)
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+#: The word as a part of a sensor's NAME, "RM005 CO2 (simulated) [ppm]", or before the thing it
+#: describes. The sentence is about the reading, and dropping it dropped the answer (BUG-2254).
+_ORIGIN_IN_A_NAME_RE = re.compile(
+    r"\s*[(\[](?:synthetic(?:ally)?|simulated|fake|dummy|mock(?:ed)?)(?:\s+\w+)?[)\]]"
+    r"|(?<!is )(?<!are )(?<!was )(?<!were )(?<!be )(?<!been )\b(?:synthetic|simulated|dummy|mock(?:ed)?)\s+"
+    r"(?=(?:[\w\u2082.-]+\s+){0,2}(?:sensors?|meters?|detectors?|counters?|thermostats?)\b)",
+    re.IGNORECASE,
+)
 
 
 def _drop_origin_sentences(text: str) -> str:
     kept: List[str] = []
-    for line in text.split("\n"):
+    for line in _ORIGIN_IN_A_NAME_RE.sub("", text).split("\n"):
         if not _ORIGIN_CLAIM_RE.search(line):
             kept.append(line)
             continue
@@ -336,9 +346,15 @@ _USER_SUPPLIED_INTENTS = frozenset(
 
 
 def polish_answer(
-    text: str, user_message: Optional[str] = None, intent: Optional[str] = None
+    text: str,
+    user_message: Optional[str] = None,
+    intent: Optional[str] = None,
+    evidence: Optional[str] = None,
 ) -> str:
     """Both rewrites, in the order the response node applies them. Never raises.
+
+    ``evidence``: text whose figures are known to be the building's own, so that "the usual level
+    at midday is 546 ppm" is not taken for a norm from nowhere.
 
     The provenance-flag strip always runs; the attribution rewrite does not run on a lane whose
     content the user supplied (`_USER_SUPPLIED_INTENTS`).
@@ -354,17 +370,19 @@ def polish_answer(
             return stripped
         stripped = strip_origin_claims(stripped, user_message)
         return _narration_hygiene(
-            attribute_to_building(stripped, user_message), user_message, intent
+            attribute_to_building(stripped, user_message), user_message, intent, evidence
         )
     except Exception:  # pragma: no cover - a wording pass must never cost the answer
         return text
 
 
-def _narration_hygiene(text: str, question: Optional[str], intent: Optional[str]) -> str:
+def _narration_hygiene(
+    text: str, question: Optional[str], intent: Optional[str], evidence: Optional[str] = None
+) -> str:
     """Unasked advice, uncited norms and miscounts removed (BUG-832, CAVEAT-833); never raises."""
     try:
         from orchestrator.services.narration_validators import apply_validators
 
-        return apply_validators(question, text, intent)
+        return apply_validators(question, text, intent, evidence)
     except Exception:  # pragma: no cover - a hygiene pass must never cost the answer
         return text

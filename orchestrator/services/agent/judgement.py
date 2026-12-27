@@ -123,6 +123,11 @@ def _band(quantity: str) -> Optional[Tuple[float, float, str, str]]:
     return held
 
 
+def has_a_range(quantity: str) -> bool:
+    """Whether a recommended range is held for a quantity."""
+    return quantity == "noise" or _band(quantity) is not None
+
+
 def recommended(
     quantity: str, unit: str, figures: Dict[str, Optional[float]]
 ) -> Optional[Dict[str, Any]]:
@@ -168,7 +173,10 @@ def on_or_off(result: Dict[str, Any]) -> Dict[str, str]:
     "The fan state showed an average of 0.93 (binary on/off scale)" told nobody that the fans
     ran for 93 % of the hour.
     """
-    if not is_a_state(str(result.get("quantity") or ""), result.get("unit")):
+    said = f"{result.get('quantity') or ''} {result.get('sensor') or ''}"
+    if not is_a_state(said, result.get("unit")):
+        return {}
+    if float(result.get("highest") or 0) > 1 or float(result.get("lowest") or 0) < 0:
         return {}
     if not any(k in result for k in ("average", "slices", "rooms", "floors", "usual_average")):
         return {}
@@ -228,6 +236,16 @@ def plain(value: float) -> str:
     return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.4g}"
 
 
+#: A difference smaller than this share of the usual figure is none: "0.01496 ppm below the usual
+#: 688.7 ppm" was said to a manager, refused as a figure no lookup gave, and the turn went to a
+#: lane that had no answer, 213 seconds in all (BUG-2412).
+_NO_DIFFERENCE = 0.005
+
+
+def _much_the_same(value: float, usual: float) -> bool:
+    return abs(value - usual) <= _NO_DIFFERENCE * abs(usual)
+
+
 def in_words(value: float, unit: str, stands: Dict[str, Any], basis: str) -> str:
     """How a figure stands to what is usual, in a sentence that can be said as it is, or "".
 
@@ -239,9 +257,12 @@ def in_words(value: float, unit: str, stands: Dict[str, Any], basis: str) -> str
         return ""
     apart = abs(value - usual)
     way = "above" if value > usual else "below"
-    how = (
-        "the same as" if not round(apart, 2) else f"{plain(apart)} {unit} {way}".replace("  ", " ")
-    )
+    if not round(apart, 2):
+        how = "the same as"
+    elif _much_the_same(value, float(usual)):
+        how = "about the same as"
+    else:
+        how = f"{plain(apart)} {unit} {way}".replace("  ", " ")
     return f"{plain(value)} {unit} is {how} the usual {plain(usual)} {unit} there ({basis})"
 
 
@@ -259,6 +280,13 @@ def against(value: float, others: Sequence[float]) -> Dict[str, Any]:
         stands = f"lower than in every one of the {len(others)} earlier periods"
     else:
         stands = "within the range of the earlier periods"
+    if _much_the_same(value, mean) and all(_much_the_same(o, mean) for o in others):
+        return {
+            "usual_average": mean,
+            "usual_lowest": low,
+            "usual_highest": high,
+            "this_is": f"about the same as in each of the {len(others)} earlier periods",
+        }
     return {
         "usual_average": mean,
         "usual_lowest": low,

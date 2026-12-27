@@ -33,23 +33,37 @@ SELECT ?s ?which ?v ?u WHERE {
 }"""
 
 
-async def areas(run: Callable[[str], Awaitable[Dict[str, Any]]]) -> Dict[str, float]:
-    """The stated area of each place in square metres; {} when none is stated or readable."""
+#: How each unit is written beside a figure.
+_SAID = {"ft2": "ft²", "ft²": "ft²", "sqft": "ft²"}
+
+
+async def areas(
+    run: Callable[[str], Awaitable[Dict[str, Any]]]
+) -> Tuple[Dict[str, float], Dict[str, str]]:
+    """The stated area of each place in square metres, and as the model writes those in feet.
+
+    "Suite 201 covers 223 m²", of a building whose model says 2,400 ft² and whose people do too.
+    """
     from .catalogue import bindings, local_name
 
     try:
         rows = bindings(await run(_AREAS))
     except Exception as exc:  # an extra: a map without areas still finds every place
         logger.debug(f"[agent.stated] no areas: {type(exc).__name__}: {exc}")
-        return {}
-    best: Dict[str, Tuple[int, float]] = {}
+        return {}, {}
+    best: Dict[str, Tuple[int, float, str]] = {}
     for r in rows:
         try:
-            size = float(r["v"]) * _IN_M2[local_name(r.get("u", "")).lower()]
+            unit = local_name(r.get("u", "")).lower()
+            size = float(r["v"]) * _IN_M2[unit]
         except (KeyError, ValueError):  # no figure, or a unit nobody has met: not guessed at
             continue
         which = local_name(r.get("which", "")).lower()
         rank = _ORDER.index(which) if which in _ORDER else len(_ORDER)
         if size > 0 and (r["s"] not in best or rank < best[r["s"]][0]):
-            best[r["s"]] = (rank, round(size, 1))
-    return {iri: size for iri, (_rank, size) in best.items()}
+            said = f"{float(r['v']):,.10g} {_SAID[unit]}" if unit in _SAID else ""
+            best[r["s"]] = (rank, round(size, 1), said)
+    return (
+        {iri: size for iri, (_rank, size, _said) in best.items()},
+        {iri: said for iri, (_rank, _size, said) in best.items() if said},
+    )

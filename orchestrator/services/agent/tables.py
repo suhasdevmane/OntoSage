@@ -129,8 +129,27 @@ def kinds_of(places: Sequence[cat.Place]) -> Dict[str, int]:
     return dict(held.most_common())
 
 
-def of_rooms(book: cat.Catalogue, capacities: Any, areas: Dict[str, float]) -> Table:
-    """The rooms, with what is recorded of each: kind, floor, how many it holds, its area."""
+_FT2_IN_M2 = 0.09290304
+
+
+def in_feet(book: cat.Catalogue) -> bool:
+    """Whether the building's model writes its rooms' areas in square feet."""
+    said = [book.area_said.get(p.iri, "") for p in book.places.values() if p.kind == "room"]
+    feet = sum(s.endswith("ft\u00b2") for s in said)
+    return bool(feet) and feet * 2 >= sum(1 for s in said if s)
+
+
+#: A size the question's own limit is set against stays in the unit the query was written for.
+_AREA_COMPARED_RE = re.compile(r"\barea_m2\b\s*(?:[<>=!]|between\b|/|\*)", re.IGNORECASE)
+
+
+def of_rooms(
+    book: cat.Catalogue, capacities: Any, areas: Dict[str, float], feet: bool = False
+) -> Table:
+    """The rooms, with what is recorded of each: kind, floor, how many it holds, its area.
+
+    ``feet``: a column of the areas in square feet besides, as the building's people say them.
+    """
     declared = getattr(capacities, "declared", None) or {}
     common = Counter(t for p in book.places.values() if p.kind == "room" for t in p.types)
     rows = []
@@ -151,7 +170,12 @@ def of_rooms(book: cat.Catalogue, capacities: Any, areas: Dict[str, float]) -> T
                 "area_m2": areas.get(p.iri),
             }
         )
+        if feet:
+            size, stated = areas.get(p.iri), re.match(r"[\d,.]+", book.area_said.get(p.iri, ""))
+            exact = float(stated.group(0).replace(",", "")) if stated else None
+            rows[-1]["area_ft2"] = exact or (round(size / _FT2_IN_M2) if size else None)
     first = ("room", "name", "kind", "floor", "holds_people", "area_m2")
+    first += ("area_ft2",) if feet else ()
     return list(first), rows
 
 
@@ -288,6 +312,46 @@ def _run(tables: Dict[str, Table], sql: str) -> Tuple[List[str], List[Dict[str, 
     return cols, rows[:_SHOWN], len(rows)
 
 
+_FIRST_FEW_RE = re.compile(
+    r"\border\s+by\s+(?P<by>[\w.]+)(?P<rest>[^()]*?)\s+limit\s+(?P<n>\d{1,3})\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def tied(tables: Dict[str, Table], sql: str, rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The rows a LIMIT cut off that are equal to the last one kept, or {}.
+
+    "Is the biggest of them warm enough?" was answered for one room of 20 m2 as the largest, in a
+    building where the plans give every room 20 m2.
+    """
+    few = _FIRST_FEW_RE.search(sql)
+    if not few or not rows or len(rows) != int(few["n"]):
+        return {}
+    by, wide = few["by"].split(".")[-1], sql[: few.end("rest")]
+    if by not in rows[-1]:
+        if re.search(r"\b(?:distinct|group\s+by|union)\b", sql, re.IGNORECASE):
+            return {}
+        wide = re.sub(r"(?is)^\s*select\b", f"SELECT {few['by']} AS {by},", wide, count=1)
+    try:
+        _cols, every, _many = _run(tables, wide)
+    except (sqlite3.Error, sqlite3.Warning):
+        return {}
+    kept = len(rows)
+    if len(every) <= kept or by not in every[0] or every[kept - 1][by] is None:
+        return {}
+    same = [r for r in every[kept:] if r[by] == every[kept - 1][by]]
+    if not same:
+        return {}
+    return {
+        "others_equal_to_the_last_row": {
+            by: every[kept - 1][by],
+            "how_many_more": f"at least {len(same)}" if len(every) == _SHOWN else len(same),
+            "read_this": f"these have the same {by}, so no single one is the first of them: say "
+            "that they are equal",
+        }
+    }
+
+
 def _values(table: Table, col: str) -> List[str]:
     """What a column holds, most often first."""
     counts = Counter(str(r[col]) for r in table[1] if r.get(col) not in (None, ""))
@@ -387,7 +451,11 @@ async def look(tools: Any, sql: str) -> Dict[str, Any]:
         book = await tools._map()
         # What the model states comes before what was measured on a drawing.
         sizes = {**_areas(tools.building_id), **book.area_m2}
-        tables["rooms"] = of_rooms(book, held, sizes)
+        feet = in_feet(book)
+        tables["rooms"] = of_rooms(book, held, sizes, feet)
+        if feet and not _AREA_COMPARED_RE.search(said):
+            # "241.5 m\u00b2", of a suite its own model gives as 2,600 ft\u00b2 (BUG-2310).
+            said = re.sub(r"\barea_m2\b", "area_ft2", said, flags=re.IGNORECASE)
     try:
         for name in sorted(set(kinds) & mentioned):
             tables[name] = await _of_a_log(tools, *kinds[name])
@@ -438,6 +506,7 @@ async def look(tools: Any, sql: str) -> Dict[str, Any]:
             "tables": _shape(tables),
         }
     result: Dict[str, Any] = {"status": tb.OK, **base, "rows": rows, "rows_in_all": many}
+    result.update(await loop.run_in_executor(None, tied, tables, said, rows))
     if many > len(rows):
         result["rows_not_shown"] = many - len(rows)
     if len(rows) == 1 and all(v is None for v in rows[0].values()):

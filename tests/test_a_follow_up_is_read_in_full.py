@@ -412,3 +412,66 @@ def test_two_periods_before_leave_it_open():
     two = [*_hour(), *_hour("2026-09-01T10:00", "2026-09-01T11:00")]
     full = "What was the light level in Room 7.31?"
     assert first_attempt.the_same_period("And the light level?", full, two) == ""
+
+
+@pytest.mark.parametrize(
+    "before, question, full, said",
+    [
+        (
+            "Give me the average lighting level for Room 2.15 on 2026-08-09, 10:00 am to 11:00 am.",
+            "Wrong room, it's Room 2.14 I need.",
+            "Give me the average lighting level for Room 2.14.",
+            "Give me the average lighting level for Room 2.14, on 2026-08-09, 10:00 am to 11:00 am?",
+        ),
+        (
+            "Which rooms are free on floor 2 between 14:00 and 16:00 tomorrow?",
+            "I meant floor 3",
+            "Which rooms are free on floor 3?",
+            "Which rooms are free on floor 3, between 14:00 and 16:00 tomorrow?",
+        ),
+        ("How warm is Room 2.15?", "Not that room, 2.14", "How warm is Room 2.14?", None),
+        ("How warm was Room 2.15 last night?", "I meant yesterday", "How warm was it?", None),
+        # Only a question put right keeps the time by itself; the model says the others in full.
+        ("How warm was Room 2.15 last night?", "And the peak?", "What was the peak?", None),
+    ],
+)
+def test_a_question_put_right_keeps_the_time_it_was_asked_of(before, question, full, said):
+    history = [{"role": "user", "content": before}, {"role": "assistant", "content": "21 °C."}]
+    assert in_full.with_its_period(question, full, history) == (said or full)
+
+
+# --- "the same comparison" is of the question it repeats -----------------------------------------
+_TWO_BEFORE = [
+    {"role": "user", "content": "How much power did we use overnight last week compared with the daytime?"},
+    {"role": "assistant", "content": "4,863 kWh overnight and 11,335 kWh in the day."},
+    {"role": "user", "content": "Which floor is worst at night?"},
+    {"role": "assistant", "content": "Floor 5."},
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "question, says, full",
+    [
+        ("Same comparison for the week before", "Same comparison for the week before last week.",
+         "How much power did we use overnight the week before last week compared with the daytime?"),
+        ("Can I have the same figures for October?", "Can I have the same figures for October?",
+         "How much power did we use overnight in October compared with the daytime?"),
+        ("Same thing for floor 3", "Which floor 3 rooms are worst at night?",
+         "Which floor 3 rooms are worst at night?"),
+        ("Same comparison for the month before", "Same comparison for the month before", ""),
+    ],
+)  # fmt: skip
+def test_the_same_again_is_the_question_it_repeats(on, question, says, full):
+    assert read(question, says, _TWO_BEFORE)[0] == full
+
+
+def test_a_month_by_name_is_a_period():
+    from orchestrator.services.agent import why_so
+
+    now = datetime(2026, 12, 27, 13, 30)
+    assert why_so.period_of("How much electricity in October?", now) == {
+        "start": "2026-10-01 00:00", "end": "2026-10-31 23:59"}  # fmt: skip
+    assert why_so.period_of("What changed since October?", now) == {}
+    assert why_so.period_of("How warm was it the day before yesterday?", now)["start"][:10] == (
+        "2026-12-25"
+    )

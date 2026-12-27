@@ -183,9 +183,9 @@ services:
       # To switch to containerised MySQL:
       #   1. Uncomment the mysql: service block below (~line 460)
       #   2. Change MYSQL_HOST back to: mysql
-      - MYSQL_HOST=host.docker.internal # ← host MySQL on port 3306
+      - MYSQL_HOST=${MYSQL_HOST:-host.docker.internal} # from .env; the default is MySQL on this computer
       # - MYSQL_HOST=mysql                # ← containerised MySQL (mysql-bldg1, alias: mysql)
-      - MYSQL_PORT=3306
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-root}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-mysql}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-sensordb}
@@ -669,9 +669,9 @@ services:
       dockerfile: Dockerfile
     container_name: data-publisher
     environment:
-      - MYSQL_HOST=host.docker.internal # ← host MySQL (was: mysql-bldg1)
+      - MYSQL_HOST=${MYSQL_HOST:-host.docker.internal} # from .env; the default is MySQL on this computer
       # - MYSQL_HOST=mysql-bldg1         # ← uncomment for containerised MySQL
-      - MYSQL_PORT=3306
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-root}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-mysql}
       - MYSQL_DB=${MYSQL_DATABASE:-sensordb}

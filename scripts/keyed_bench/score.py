@@ -40,6 +40,7 @@ from .textread import (
     NEGATED_EXCEED_RE,
     Num,
     above_threshold,
+    also_without_its_kind,
     choice,
     clean_answer,
     date_roles,
@@ -183,7 +184,8 @@ def score_choice(key: Dict[str, Any], text: str) -> Dict[str, Any]:
     quantity = BY_KEY[key["quantity"]]
     options, winner = key["options"], key["winner"]
     loser = "b" if winner == "a" else "a"
-    picked = choice(text, options["a"]["cues"], options["b"]["cues"])
+    cues = {side: also_without_its_kind(options[side]["cues"]) for side in ("a", "b")}
+    picked = choice(text, cues["a"], cues["b"])
     nums = numbers(mask_non_values(text, key.get("place_tokens", [])))
     has = {
         side: any(matches(n, v, quantity.abs_tol) for n in nums for v in options[side]["values"])
@@ -197,7 +199,7 @@ def score_choice(key: Dict[str, Any], text: str) -> Dict[str, Any]:
         # One side's figure beside "no readings for the other" is still a comparison not made.
         return _verdict("FD", "says it cannot compare; the key says the data are held")
     low = text.lower()
-    named = any(c and c.lower() in low for side in ("a", "b") for c in options[side]["cues"])
+    named = any(c and c.lower() in low for side in ("a", "b") for c in cues[side])
     if not named and not nums:
         return _verdict("OT", "names neither side and gives no figure")
     return _verdict("?", "cannot tell which side the answer says was higher")

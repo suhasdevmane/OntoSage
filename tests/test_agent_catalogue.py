@@ -384,3 +384,118 @@ def test_every_room_but_the_unplaced_has_a_floor(real):
     _name, _graph, book = real
     rooms = book.rooms_on(None)
     assert sum(r.floor is None for r in rooms) <= 0.05 * len(rooms)
+
+
+def _map(*named):
+    book = cat.Catalogue()
+    for iri, kind, label in named:
+        place = cat.Place(iri, kind, label)
+        place.names = {cat.tokens(label), cat.tokens(iri)}
+        book.places[iri] = place
+    return book
+
+
+CODED = _map(
+    ("RM101", "zone", ""),
+    ("RM101_room", "room", "RM101 room"),
+    ("RM007B", "room", "RM007B storage"),
+    ("RM027", "room", "RM027 room"),
+    ("RM209A", "room", "RM209A"),
+    ("RM209B", "room", "RM209B"),
+    ("AHU01", "equipment", "AHU01"),
+    ("Seminar", "room", "Room 7.31"),
+)
+
+
+@pytest.mark.parametrize(
+    "said, meant",
+    [
+        ("room 101", "RM101_room"),
+        ("Room 101", "RM101_room"),
+        ("101", "RM101_room"),
+        ("office 101", "RM101_room"),
+        ("R101", "RM101_room"),
+        ("room 27", "RM027"),
+        ("room 027", "RM027"),
+        ("room 7B", "RM007B"),
+        ("AHU 1", "AHU01"),
+        ("AHU-01", "AHU01"),
+    ],
+)
+def test_a_room_is_found_by_the_number_people_say(said, meant):
+    """Rooms coded RM101 were "not in the building model" to everybody who said "room 101"."""
+    match = CODED.resolve(said)
+    assert (match.status, match.main.iri) == (cat.FOUND, meant)
+    assert said in match.note
+
+
+@pytest.mark.parametrize(
+    "said", ["room 102", "room 1", "AHU 2", "chiller 1", "room 7.32", "desk 27"]
+)
+def test_a_number_nothing_has_is_still_not_found(said):
+    assert CODED.resolve(said).status == cat.NONE
+
+
+def test_a_number_two_rooms_share_is_asked_back():
+    match = CODED.resolve("room 209")
+    assert match.status == cat.SEVERAL
+    assert {p.iri for p in match.candidates} == {"RM209A", "RM209B"}
+
+
+def test_every_coded_room_of_the_buildings_is_found_by_its_bare_number(real):
+    """Whatever letters a building puts before its room numbers."""
+    _name, _graph, book = real
+    numbers = {}
+    for room in book.rooms_on(None):
+        for letters, zeros, digits, tail in {c for n in room.names for c in cat.codes(n)}:
+            if len(zeros + digits) >= 3:
+                numbers.setdefault(f"{zeros}{digits}{tail}", set()).add(room.iri)
+    for number, rooms in numbers.items():
+        match = book.resolve(f"room {number}")
+        assert match.status in (cat.FOUND, cat.SEVERAL), number
+        if match.status == cat.FOUND and len(rooms) == 1:
+            assert match.main.iri in rooms, number
+
+
+def test_a_building_asked_for_twice_at_once_is_read_once():
+    """BUG-2380: the start and the first question each read it, 30 s for what takes ten."""
+    from types import SimpleNamespace
+
+    reads = []
+
+    async def load():
+        reads.append(1)
+        await asyncio.sleep(0.02)
+        return SimpleNamespace(loaded_at=0.0)
+
+    async def both():
+        kept = cat.Kept("t", lambda c: True, _count_unknown)
+        first = asyncio.ensure_future(kept.get("a", load))
+        given_up = asyncio.ensure_future(kept.get("a", load))
+        await asyncio.sleep(0)
+        given_up.cancel()  # a turn that is dropped does not take the reading with it
+        return await first
+
+    assert asyncio.run(both()) is not None
+    assert len(reads) == 1
+
+
+def test_a_reading_that_fails_is_made_again():
+    from types import SimpleNamespace
+
+    tries = []
+
+    async def load():
+        tries.append(1)
+        if len(tries) == 1:
+            raise RuntimeError("the graph is not up yet")
+        return SimpleNamespace(loaded_at=0.0)
+
+    async def twice():
+        kept = cat.Kept("t", lambda c: True, _count_unknown)
+        with pytest.raises(RuntimeError):
+            await kept.get("a", load)
+        return await kept.get("a", load)
+
+    assert asyncio.run(twice()) is not None
+    assert len(tries) == 2

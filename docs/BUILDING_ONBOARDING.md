@@ -267,7 +267,8 @@ python scripts/new_building.py millhouse --name "Mill House" \
     --unit "temperature=°F"
 ```
 This makes `millhouse/` with a `building.yaml`, a `database_registry.yaml`, an example model and a
-README that says what goes where; `.env.millhouse` for the passwords (never added to git); and
+README that says what goes where; `.env.millhouse` for the passwords (never added to git), in which
+the system's own are random ones already and the script names those only you can fill in; and
 `docker-compose.millhouse.yml`, in which the demonstration publisher is switched off, so no reading
 is ever made up for the building. Nothing that exists is overwritten.
 

@@ -598,3 +598,17 @@ def test_a_deleted_alert_stops_being_checked_and_a_watched_one_is_not_the_engine
     docs.pop(0)
     asyncio.run(engine.load_user_rules())
     assert engine.rules == []
+
+
+def test_delete_it_after_the_only_alert_needs_no_reading(nothing_kept, redis, monkeypatch):
+    async def one(store, user_id, building_id):
+        return [{"id": "a1"}]
+
+    monkeypatch.setattr(watch, "_alerts_of", one)
+    seen = []
+    state = _talked_of(_state("Delete it please"))
+    assert asyncio.run(watch.goes_on(state, ask=_asks("something_else", {}, seen)))
+    assert state.intermediate_results[watch.ORDERS_KEY] == [["stop_alerts", {"ids": ["a1"]}]]
+    assert not seen
+    # Not after a turn about something else: "it" is then no alert.
+    assert not asyncio.run(watch.goes_on(_state("Delete it please"), ask=_asks("x", {}, seen)))

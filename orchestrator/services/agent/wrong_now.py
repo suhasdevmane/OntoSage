@@ -16,15 +16,17 @@ operational.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from orchestrator.services import fault_overview
 from orchestrator.services.agent import by_meaning
 from orchestrator.services.agent import catalogue as cat
 from orchestrator.services.agent import closures
 from orchestrator.services.agent import registers as reg
+from orchestrator.services.agent import silent
 
 #: OntoSage's own register of incidents; a building that keeps none simply has no line for it.
 _INCIDENTS = "IncidentRecord"
@@ -59,7 +61,11 @@ _WHY_LONG = 170
 _NO_KIND = by_meaning.stems(
     "everything anything all building equipment equipments system systems thing things item items "
     "asset assets infrastructure component components problem problems issue issues fault faults "
-    "faulty broken defect defects defective wrong service order reported status now today current"
+    "faulty broken defect defects defective wrong service order reported status now today current "
+    # "Is the building healthy?" looked for what names "health", found none, and was told "yes,
+    # it is", with 56 jobs unfinished (BUG-2405).
+    "health healthy unhealthy condition shape state worry worries worrying concern concerns general "
+    "overall attention urgent risk risks trouble troubles place site performance"
 )
 
 
@@ -218,53 +224,174 @@ def _said_to_work(outage: Dict[str, Any], since: Any, working: List[Dict[str, An
     return alike if 0 < len({w.get("id") for w in alike}) <= 3 else []
 
 
-async def sensors(tools: Any) -> Dict[str, Any]:
-    """The sensors whose own readings show a fault: where each is, what it measures, since when.
+async def _asked_of(tools: Any, about: str) -> Tuple[Optional[Set[str]], str]:
+    """The sensors that "CO2 sensors on floor 2" means, and what was understood; None for all."""
+    number = cat.floor_number(about)
+    words = re.sub(r"\b\d+(?:st|nd|rd|th)?(?![\w.])", " ", _INSTRUMENTS_RE.sub(" ", about)).split()
+    what = " ".join(w for w in words if by_meaning.stems(w) - _NO_KIND - _NO_FLOOR)
+    specs = await tools._specs(what) if what else []
+    if number is None and not specs:
+        return None, ""
+    on = {
+        p.uuid
+        for p, place in (await tools._map()).sensors(specs)
+        if number is None or (place and place.floor == number)
+    }
+    said = f"{what} sensors" if specs else "the sensors"
+    return on, said + ("" if number is None else f" on floor {number}")
 
-    "Which sensors can I not rely on?" had a count to go by and no names (FEAT-1939).
+
+async def sensors(tools: Any, about: str = "") -> Dict[str, Any]:
+    """The sensors not to rely on: silent now, or sending one unchanging value.
+
+    "Which sensors can I not rely on?" had a count to go by and no names (FEAT-1939). Who is silent
+    is asked of the stores, who is stuck is read from the fault detector's log (BUG-2277).
     """
     from orchestrator.services.agent import toolbox as tb
 
     now = tools._now()
-    found = await fault_overview._sensor_faults(tools._events, now)
-    if not found.checked:
-        return {"status": tb.FAILED, "error": found.note or "the sensor fault log was not read"}
+    only, said = await _asked_of(tools, about)
+    if only is not None and not only:
+        return {"status": tb.NOTHING_MATCHED, "note": f"the building has no such sensor: {said}"}
+    found, quiet = await asyncio.gather(
+        fault_overview._sensor_faults(tools._events, now), silent.look(tools, only=only)
+    )
+    again = await silent.moving_again(tools, [one["uuid"] for one in found.items])
+    if not found.checked and not quiet.checked:
+        why = quiet.why_not or found.note or "the sensor fault log was not read"
+        return {"status": tb.FAILED, "error": why}
     held = await tools._map()
-    lines, kinds, quantities = [], Counter(), Counter()
-    for one in found.items:
-        point = held.by_uuid.get(one["uuid"])
+
+    def _line(point: Any, uuid: str, fault: str, **when: str) -> Dict[str, str]:
         places = [held.places[p] for p in (point.at if point else ()) if p in held.places]
         measures = sorted(held.quantities_of(point))[:1] if point else []
         line = {
             "place": places[0].said if places else "place not recorded",
             "measures": measures[0].replace("_", " ") if measures else "",
-            "sensor": (point.label or point.local) if point else one["uuid"],
-            "fault": one["what"],
-            "since": _day(tools, fault_overview._parse_dt(str(one.get("since") or ""))),
+            "sensor": (point.label or point.local) if point else uuid,
+            "fault": fault,
+            **when,
         }
-        kinds[one["what"]] += 1
-        quantities[line["measures"] or "another quantity"] += 1
-        lines.append({k: v for k, v in line.items() if v})
+        return {k: v for k, v in line.items() if v}
+
+    as_one = quiet.stores_that_stopped
+    lines = [
+        _line(p, p.uuid, _STOPPED, last_reading=tools._to_local(at)[:16])
+        for p, at in quiet.stopped
+        if p.store not in as_one
+    ]
+    lines += [_line(p, p.uuid, _LONG_SILENT) for p in quiet.long_silent]
+    not_sensed = {u for u, p in held.by_uuid.items() if not silent.senses(p)}
+    meant = (set(held.by_uuid) if only is None else only) - not_sensed
+    is_silent = {p.uuid for p, _at in quiet.stopped} | {p.uuid for p in quiet.long_silent}
+    stuck = 0
+    for one in found.items:
+        if one["uuid"] in is_silent | not_sensed | again or (only and one["uuid"] not in only):
+            continue
+        since = _day(tools, fault_overview._parse_dt(str(one.get("since") or "")))
+        lines.append(_line(held.by_uuid.get(one["uuid"]), one["uuid"], one["what"], since=since))
+        stuck += one["what"] == _STUCK
+    kinds = Counter(line["fault"] for line in lines)
+    in_all = len(lines) + sum(p.store in as_one for p, _at in quiet.stopped)
     out: Dict[str, Any] = {
-        "status": tb.OK if lines else tb.NOTHING_MATCHED,
+        # That every one of them sends is an answer too, once the stores have said it.
+        "status": tb.OK if in_all or quiet.checked else tb.NOTHING_MATCHED,
         "at": tools._to_local(now)[:16],
         "_series": ["events"],
-        "sensors_with_a_fault_now": len(lines),
-        "had_one_in_the_last_24_hours_and_no_longer_do": found.over,
-        "readings_last_checked_for_this": tools._to_local(found.as_of)[:16],
-        "of_them_stopped_sending": kinds.get("stopped reporting", 0),
-        "of_them_still_sending_one_unchanging_value": kinds.get("stuck on one value", 0),
-        "sensors_in_the_building_with_stored_readings": len(held.by_uuid),
-        "how_it_is_known": "from the stored readings alone: the same value for hours, or none. "
-        "Nobody has tested the instruments, and a wrong value that keeps changing is not seen. A "
-        "check of the instrument, and readings that move again, would settle it",
+        **({"asked_about": said} if said else {}),
+        ("sensors_of_these" if said else "sensors_in_the_building_with_stored_readings"): len(
+            meant
+        ),
+        "sensors_with_a_fault_now": in_all,
     }
-    out = {k: v for k, v in out.items() if v != ""}
+    if quiet.checked:
+        out["sensors_sending_now"] = quiet.sending
+        out["stopped_sending"] = len(quiet.stopped)
+        out["no_reading_for_a_long_time"] = {
+            "sensors": len(quiet.long_silent),
+            "looked_back_days": silent.LONG_DAYS,
+        }
+        if quiet.unread:
+            out["could_not_be_asked_when_they_last_sent"] = len(quiet.unread)
+    else:
+        out["stopped_sending"] = f"NOT CHECKED: {quiet.why_not}"
+    if as_one:
+        out.update(_stopped_as_one(tools, held, quiet))
+    if not found.checked:
+        out["still_sending_one_unchanging_value"] = "NOT CHECKED: " + (
+            found.note or "the log of the fault detector could not be read"
+        )
+    else:
+        out["still_sending_one_unchanging_value"] = stuck
+        if found.as_of:
+            out["unchanging_values_last_looked_for"] = tools._to_local(found.as_of)[:16]
+        if only is None:
+            out["had_a_gap_or_a_stuck_value_in_the_last_24_hours_and_work_again"] = (
+                found.over + len(again)
+            )
+    out["how_it_is_known"] = (
+        "from the stored readings alone. Stopped: nothing for three times the sensor's usual "
+        "interval, and half an hour at least. Unchanging: the same value for hours. Nobody has "
+        "tested the instruments, and a wrong value that keeps changing is not seen. A check of "
+        "the instrument, and readings that move again, would settle it"
+    )
+    asked = " ".join(str(getattr(tools, k, "") or "") for k in ("question", "in_full"))
+    if quiet.long_silent and _OF_THE_SENSORS_RE.search(asked):
+        # "None has stopped reporting", with four that have sent nothing for a month.
+        n = len(quiet.long_silent)
+        of = sorted(
+            {x["measures"] for x in lines if x["fault"] == _LONG_SILENT and "measures" in x}
+        )
+        out["_goes_with"] = {
+            "unless": rf"\b{silent.LONG_DAYS}\b|\bmonth",
+            "text": f"{n} sensor{'s have' if n > 1 else ' has'} sent no reading in the last "
+            f"{silent.LONG_DAYS} days" + (f" ({', '.join(of[:4])})." if of else "."),
+        }
     if lines:
+        quantities = Counter(line.get("measures") or "another quantity" for line in lines)
         out.update(by_fault=dict(kinds), by_quantity=dict(quantities.most_common()))
         out["sensors"] = _first(
-            sorted(lines, key=lambda x: (x["place"], x["fault"])), _SHOW_SENSORS
+            sorted(lines, key=lambda x: (_FAULTS.get(x["fault"], 0), x["place"])), _SHOW_SENSORS
         )
+    return out
+
+
+_INSTRUMENTS_RE = re.compile(r"\b(?:sensor|meter|instrument)s?\b", re.IGNORECASE)
+#: The question is of the sensors themselves, and not of the air or the doors they read.
+_OF_THE_SENSORS_RE = re.compile(
+    r"\b(?:sensor|meter|instrument|logger|detector|reading)s?\b|\breport(?:ing|ed)?\b",
+    re.IGNORECASE,
+)
+_STOPPED = "stopped sending"
+_STUCK = "stuck on one value"
+_LONG_SILENT = f"no reading in the last {silent.LONG_DAYS} days"
+_FAULTS = {_STOPPED: 0, _STUCK: 1, _LONG_SILENT: 2}
+
+
+def _stopped_as_one(tools: Any, held: Any, quiet: silent.Silence) -> Dict[str, Any]:
+    """The stores of which every sensor stopped at one time: an import that stopped."""
+    lines = []
+    for store, at in sorted(quiet.stores_that_stopped.items(), key=lambda x: x[1]):
+        there = [p for p, _at in quiet.stopped if p.store == store]
+        measure = Counter(q.replace("_", " ") for p in there for q in held.quantities_of(p))
+        lines.append(
+            {
+                "sensors": len(there),
+                "measure": ", ".join(q for q, _n in measure.most_common(6)),
+                "last_reading": tools._to_local(at)[:16],
+            }
+        )
+    out: Dict[str, Any] = {"stopped_all_together": lines}
+    every = quiet.sending == 0 and not quiet.unread
+    out["what_that_means"] = (
+        (
+            "every sensor of the building stopped at one time: "
+            if every
+            else "these stopped as one: "
+        )
+        + "the readings no longer reach the database. That is the supply of the data, not that many "
+    )
+    out["what_that_means"] += "broken instruments"
     return out
 
 
@@ -373,8 +500,16 @@ async def look(tools: Any, about: str = "") -> Dict[str, Any]:
             {k: r[k] for k in ("place", "start", "priority", "trade", "issue", "asset") if r.get(k)}
             for r in (orders.get("most_urgent_unfinished") or [])[:_SHOW]
         ]
-    if ov.sensors.items:
-        counts["sensors_stuck_or_silent_now"] = len(ov.sensors.items)
+    flat = [one["uuid"] for one in ov.sensors.items]
+    quiet, again = await asyncio.gather(
+        silent.look(tools, limit_s=6.0), silent.moving_again(tools, flat, limit_s=6.0)
+    )
+    if set(flat) - again:
+        counts["sensors_sending_one_unchanging_value"] = len(set(flat) - again)
+    if quiet.stopped:
+        counts["sensors_that_stopped_sending"] = len(quiet.stopped)
+    if quiet.stores_that_stopped:
+        out.update(_stopped_as_one(tools, await tools._map(), quiet))
 
     unread = [s.name for s in ov.sources if not s.checked and not s.note]
     if unread:

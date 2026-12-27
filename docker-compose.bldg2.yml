@@ -184,9 +184,9 @@ services:
       # To switch to containerised MySQL:
       #   1. Uncomment the mysql: service block below (~line 460)
       #   2. Change MYSQL_HOST back to: mysql
-      - MYSQL_HOST=host.docker.internal # ← host MySQL on port 3306
+      - MYSQL_HOST=${MYSQL_HOST:-host.docker.internal} # from .env; the default is MySQL on this computer
       # - MYSQL_HOST=mysql                # ← containerised MySQL (mysql-bldg1, alias: mysql)
-      - MYSQL_PORT=3306
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-root}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD:-mysql}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-sensordb}
@@ -682,8 +682,8 @@ services:
       - .env
     environment:
       - GRAPHDB_QUERY_URL=http://graphdb:7200/repositories/${GRAPHDB_REPOSITORY:-bldg}
-      - MYSQL_HOST=host.docker.internal
-      - MYSQL_PORT=3306
+      - MYSQL_HOST=${MYSQL_HOST:-host.docker.internal} # from .env; the default is MySQL on this computer
+      - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-ontosage} # app user — granted SELECT on new columns
       - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-mysql} # root — for CREATE/ALTER/GRANT DDL
       - MYSQL_DATABASE=${MYSQL_DATABASE:-${BUILDING_ID:-bldg1}_sensordb}

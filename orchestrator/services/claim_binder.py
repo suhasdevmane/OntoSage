@@ -746,11 +746,35 @@ def _iso_from_match(kind: str, m: "re.Match[str]") -> str:
             y, mon, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
         else:  # dd/mm/yyyy — the building states dates day-first
             d, mon, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            if mon > 12 >= d:  # 11/15/2026 can only be the American order
+                d, mon = mon, d
         if not (1 <= mon <= 12 and 1 <= d <= 31):
             return ""
         return "%04d-%02d-%02d" % (y, mon, d)
     except Exception:
         return ""
+
+
+def dates_in(text: str) -> Set[str]:
+    """Every whole date a text states, whichever way round its writer puts the day and the month.
+
+    The evidence was read day first and the answers both ways, so a manual that says "Last changed
+    November 3, 2026" did not support an answer that says the same (BUG-2304). Of 11/03/2026
+    nobody can say which is the month, and both are held.
+    """
+    out: Set[str] = set()
+    text = (text or "").translate(_NORMALISE_TABLE)
+    for kind, rx in (
+        ("dmy", _DATE_DMY_RE),
+        ("mdy", _DATE_MDY_RE),
+        ("iso", _DATE_ISO_RE),
+        ("slash", _DATE_SLASH_RE),
+    ):
+        for m in rx.finditer(text):
+            out.add(_iso_from_match(kind, m))
+            if kind == "slash" and max(int(m.group(1)), int(m.group(2))) <= 12:
+                out.add(f"{m.group(3)}-{int(m.group(1)):02d}-{int(m.group(2)):02d}")
+    return out - {""}
 
 
 def extract_claims(answer: str) -> List[Claim]:
@@ -975,10 +999,7 @@ def _walk(
         if column and len(low) <= 120:
             bucket = idx.categories.setdefault(column, {})
             bucket[low] = bucket.get(low, 0) + 1
-        for m in _DATE_ISO_RE.finditer(s):
-            idx.iso_dates.add(_iso_from_match("iso", m))
-        for m in _DATE_DMY_RE.finditer(s):
-            idx.iso_dates.add(_iso_from_match("dmy", m))
+        idx.iso_dates |= dates_in(s)
         # a numeric string cell is still a number ("21.5", "1,316")
         if len(s) <= 40:
             m = _NUM_RE.fullmatch(s)

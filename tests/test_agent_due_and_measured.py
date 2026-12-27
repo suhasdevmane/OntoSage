@@ -97,7 +97,9 @@ def call(tool, reader=None, question="", **arguments):
     [
         ("Which assets are overdue for maintenance?", "maintenance"),
         ("What inspections are due this month?", "inspect"),
-        ("Which extinguishers are overdue for their servicing?", "servic"),
+        ("Which extinguishers are overdue for their servicing?", "extinguishers servic"),
+        ("What fire safety checks are overdue?", "fire safety checks"),
+        ("What checks are overdue?", None),
         ("Is anything overdue?", None),
     ],
 )
@@ -120,6 +122,13 @@ def test_one_subject_is_kept_and_a_longer_period_reaches_further():
     got = call("what_is_due", days_ahead=60, about="fire")
     assert [line["register"] for line in got["registers"]] == ["Fire safety asset"]
     assert [r["what"] for r in got["due_soon"]] == ["Extinguishers", "Panel"]
+    # A row says "Dry riser" and its register "fire": neither says safety, check or servicing.
+    for said in ("fire safety checks", "fire servic"):
+        assert call("what_is_due", days_ahead=60, about=said)["overdue_in_all"] == 1
+    # Looked up for one subject, what is late about others is counted beside it (BUG-2427).
+    of_one = call("what_is_due", days_ahead=60, about="extinguishers")
+    assert of_one["overdue_about_other_things"] == 1 and "extinguishers" in of_one["counts_only"]
+    assert "overdue_about_other_things" not in call("what_is_due", days_ahead=60)
     none = call("what_is_due", about="plumbing")
     assert none["status"] == tb.NOTHING_MATCHED and "Fire safety asset" in none["note"]
     assert call("what_is_due", days_ahead="soon")["status"] == tb.BAD_ARGUMENTS
@@ -219,7 +228,7 @@ def test_what_is_measured_and_since_when():
     got = call("what_is_measured", reader=first)
     line = next(q for q in got["quantities"] if q["quantity"] == "temperature")
     assert line == {
-        "quantity": "temperature", "sensors": 1, "rooms": 1, "floors": "7",
+        "quantity": "temperature", "sensors": 1, "rooms": 1, "unit": "°C", "floors": "7",
         "readings_since": "2025-01-01",
     }  # fmt: skip
     assert got["sensors_in_all"] == 3
@@ -363,3 +372,99 @@ def test_rows_marked_as_overdue_come_with_what_is_overdue_by_its_date():
     assert "what_is_due" in got["read_first"]
     plain = call("query_records", register="Fire safety asset")
     assert "overdue_by_their_dates" not in plain
+
+
+@pytest.mark.parametrize(
+    "question, dates",
+    [
+        ("Which contracts end in the next year?", "2026-12-27 to 2027-12-27"),
+        ("What runs out over the coming quarter?", "2026-12-27 to 2027-03-28"),
+        ("What is due in the next two weeks?", "2026-12-27 to 2027-01-10"),
+        ("What is planned next year?", "2027-01-01 to 2027-12-31"),
+    ],
+)
+def test_a_period_to_come_begins_today_unless_the_calendar_is_meant(question, dates):
+    """A contract that ends in two days was no contract that ends "in the next year"."""
+    from datetime import datetime
+
+    from orchestrator.services.agent import question_notes
+
+    assert dates in " ".join(question_notes.spans_named(question, datetime(2026, 12, 27, 8)))
+
+
+def test_the_coming_years_are_no_one_period():
+    from datetime import datetime
+
+    from orchestrator.services.agent import question_notes
+
+    asked = "What will change over the coming years?"
+    assert question_notes.spans_named(asked, datetime(2026, 12, 27, 8)) == []
+
+
+def test_an_overview_of_the_building_says_what_it_is_and_how_it_is_now():
+    from orchestrator.services.agent import first_attempt as fa
+
+    of = [t for t, _ in fa.lookups_known("Give me an overview of this building", [])]
+    assert of[0] == "about_this_building" and of[-1] == "what_is_wrong_now"
+    now = [t for t, _ in fa.lookups_known("How is the building doing today?", [])]
+    assert "about_this_building" not in now and now[-1] == "what_is_wrong_now"
+
+
+@pytest.mark.parametrize(
+    "question, tool",
+    [
+        ("Are the lights on in rooms with nobody in them?", "find_rooms"),
+        ("Which empty rooms on floor 2 have the lights on?", "find_rooms"),
+        ("Are the lights left on at night in empty rooms?", "what_is_usual"),
+    ],
+)
+def test_lights_in_empty_rooms_are_two_readings_of_every_room(question, tool):
+    """One room was read, and "at least one room has its lights on" was the answer."""
+    from orchestrator.services.agent import first_attempt as fa
+
+    [(name, asked)] = fa.lookups_known(question, [])
+    assert name == tool
+    if "floor 2" in question:
+        assert asked["floor"] == "floor 2"
+
+
+def test_a_floor_read_from_one_room_of_many_says_so():
+    from orchestrator.services.agent import toolbox as tb
+
+    def read(rooms, unread):
+        detail = {"read_as": f"{rooms} rooms, one sensor each", "rooms_without_a_reading": unread}
+        return tb._Read(tb.OK, "floor 1", "temperature", detail=detail)
+
+    assert tb._most_rooms_unread(read(1, 19)) == {"rooms_with_a_sensor_and_no_reading": 19}
+    assert tb._most_rooms_unread(read(15, 1)) == {}
+
+
+# ------------------------------------------------------------------ checks that are overdue
+def test_the_overdue_checks_are_counted_over_all_the_sensors():
+    """BUG-2381: added up a quantity at a time in the answer, and handed on for it."""
+    from types import SimpleNamespace
+
+    from orchestrator.services.agent import instruments
+
+    sensors = [SimpleNamespace(iri=n) for n in ("a", "b", "b", "c", "d")]
+    checks = {
+        "a": {"on": "2025-01-10", "due": "2026-01-10"},
+        "b": {"on": "2025-01-10", "due": "2026-01-11"},
+        "c": {"on": "2026-01-10", "due": "2027-01-10"},
+        "z": {"on": "2020-01-10", "due": "2021-01-10"},
+    }
+    got = instruments.in_all(sensors, checks, "2026-12-27")
+    assert got == {"next_calibration_overdue_in_all": "2 of 3 sensors with a date"}
+    assert instruments.in_all(sensors, {"a": {"on": "2025-01-10"}}, "2026-12-27") == {}
+    whole = instruments.in_all(None, checks, "2026-12-27")
+    assert whole == {"next_calibration_overdue_in_all": "3 of 4 sensors with a date"}
+
+
+def test_the_quantity_map_is_made_once_for_a_lookup(monkeypatch):
+    """BUG-2382: made anew for each sensor, "what do you measure?" held the server for a minute."""
+    made = []
+    real = tb.Toolbox._known_specs
+    monkeypatch.setattr(tb.Toolbox, "_known_specs", lambda self: made.append(1) or real(self))
+    first = Reader(beside=(None, datetime(2025, 1, 1, 0, 5)))
+    assert call("what_is_measured", reader=first)["sensors_in_all"] == 3
+    assert len(made) <= 2  # once for the building's map and once for the units

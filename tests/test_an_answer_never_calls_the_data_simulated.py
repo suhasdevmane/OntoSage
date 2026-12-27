@@ -56,7 +56,9 @@ def test_an_answer_with_nothing_to_remove_is_returned_unchanged():
 
 
 def test_polish_answer_applies_it_and_never_raises():
-    out = polish_answer("Floor 3 used 4.5 kWh. The figures are synthetic.", "how much energy?", "sensor_data")
+    out = polish_answer(
+        "Floor 3 used 4.5 kWh. The figures are synthetic.", "how much energy?", "sensor_data"
+    )
     assert "synthetic" not in out.lower() and "4.5 kWh" in out
 
 
@@ -64,3 +66,23 @@ def test_a_report_the_user_wrote_is_not_edited():
     """A fault report is the user's own text; the rule is about what the SYSTEM says."""
     out = polish_answer("The dummy load is broken", "the dummy load is broken", "maintenance")
     assert "dummy" in out
+
+
+@pytest.mark.parametrize(
+    "text, kept",
+    [
+        (
+            "The CO2 in RM005 is 429 ppm, measured by RM005_room CO2 (simulated) [ppm] at 07:10. Fine.",
+            "The CO2 in RM005 is 429 ppm, measured by RM005_room CO2 [ppm] at 07:10. Fine.",
+        ),
+        (
+            "The simulated CO2 sensor in RM005 reads 429 ppm.",
+            "The CO2 sensor in RM005 reads 429 ppm.",
+        ),
+        ("| Sensor | Now |\n| RM005 (simulated) | 429 |", "| Sensor | Now |\n| RM005 | 429 |"),
+        ("RM005 is at 429 ppm. The CO2 sensor is simulated.", "RM005 is at 429 ppm."),
+    ],
+)
+def test_a_reading_is_not_dropped_for_the_name_of_its_sensor(text, kept):
+    """BUG-2254: every sensor of bldg2 is labelled "(simulated)", and the reading was left out."""
+    assert strip_origin_claims(text) == kept

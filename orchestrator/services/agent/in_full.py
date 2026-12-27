@@ -67,7 +67,9 @@ _ASK = (
     'Latest user message: "{question}"\n\n'
     "Rewrite the latest message so it can be understood with NO prior context. Resolve "
     'references such as "there", "that", "it", "those", "the same", "again" to the concrete '
-    "entity (room, floor, zone, sensor, system, or time period) mentioned earlier. Preserve the "
+    "entity (room, floor, zone, sensor, system, or time period) mentioned earlier. When the last "
+    'answer picked out one of many (the quietest room, the oldest job), "it" and "in there" are '
+    "that one, the first it named, and never the whole building. Preserve the "
     "user's intent and any NEW details they added. Keep time expressions exactly as the "
     'conversation wrote them ("today", "yesterday", "last week", "this morning"): never turn them '
     "into calendar dates and never add a year. If the message is already self-contained, return "
@@ -82,6 +84,15 @@ def on() -> bool:
     from shared.config import settings
 
     return bool(getattr(settings, "AGENT_FOLLOW_UPS_IN_FULL", False))
+
+
+#: "And what's due this week?": all that is, and not only what the turn before was about. Said in
+#: full it became "what cleaning tasks are due this week?", and the rest was left out.
+_NOTHING_BEFORE_IT_RE = re.compile(
+    r"^\W*(?:(?:and|also|ok(?:ay)?|so|right|now)\W+)*what(?:['\u2019]?s|\s+is|\s+else\s+is)\s+(?:due|coming\s+up|"
+    r"planned|scheduled|overdue)\s+(?:today|tomorrow|(?:this|next)\s+(?:week|month)|soon)\W*$",
+    re.IGNORECASE,
+)
 
 
 def leans(question: str, history: Sequence[Dict[str, Any]]) -> bool:
@@ -135,6 +146,14 @@ def _numbers_told(text: str) -> set:
     return _numbers(text) | {_IN_WORDS[w] for w in words if w in _IN_WORDS}
 
 
+#: "The biggest one": which of them that is, only their fields can say.
+THE_MOST_ONE_RE = re.compile(
+    r"\b(?:biggest|largest|smallest|most\s+(?:expensive|valuable|important|costly)|cheapest|dearest|"
+    r"costliest|priciest|best|worst)\s+(?:ones?\b|of\s+(?:them|those|these)\b)",
+    re.IGNORECASE,
+)
+
+
 def usable(question: str, full: str, history: Sequence[Dict[str, Any]]) -> str:
     """The message in full, or "" when it says what nobody said or is no message at all."""
     said = _plain(full).strip("\"'` ")
@@ -148,7 +167,98 @@ def usable(question: str, full: str, history: Sequence[Dict[str, Any]]) -> str:
         return ""  # a year, a room or a limit that stands nowhere in the conversation
     if not _numbers(question) <= _numbers_told(said):
         return ""  # the room the person named was changed for another
+    if THE_MOST_ONE_RE.search(question) and not _numbers(said) <= _numbers_told(question):
+        # "The supplier for the biggest one" became that of a contract the model had chosen, of
+        # eight whose size no record holds (BUG-2391).
+        return ""
     return said
+
+
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+_DAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+_A_TIME = (
+    rf"(?:\d{{4}}-\d\d-\d\d|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}(?:\s+\d{{4}})?|"
+    rf"{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+\d{{4}})?|\d{{1,2}}(?::\d\d)?\s*[ap]\.?m\b|"
+    rf"\d{{1,2}}:\d\d|\b(?:last|this|next|past)\s+(?:night|week|weekend|month|morning|afternoon|evening|"
+    rf"year|{_DAY})\b|\b(?:yesterday|today|tonight|tomorrow|now|{_DAY})\b|\bat\s+the\s+moment\b)"
+)
+_WHEN_RE = re.compile(_A_TIME, re.IGNORECASE)
+_THE_PERIOD_RE = re.compile(
+    rf"(?:\b(?:on|from|between|at|during|over|in)\s+)?{_A_TIME}(?:.{{0,14}}?{_A_TIME})*",
+    re.IGNORECASE,
+)
+#: "Wrong room, it's Room 2.14 I need": the question before stands, but for the place.
+_PUTS_RIGHT_RE = re.compile(
+    r"\bwrong\s+(?:room|place|floor|one|lab|office)\b|\bi\s+(?:meant?|should\s+have\s+said)\b|"
+    r"\bnot\s+(?:that|the|room)\b|\binstead\b|\brather\s+than\b|\bmake\s+(?:that|it)\b",
+    re.IGNORECASE,
+)
+
+
+def with_its_period(question: str, full: str, history: Sequence[Dict[str, Any]]) -> str:
+    """A question put right, with the time of the question before it when that was left out.
+
+    "Wrong room, it's RM166 I need", after an average on 9 August from ten to eleven, was said in
+    full without the day, and the reading of this minute was given.
+    """
+    if not full or not _PUTS_RIGHT_RE.search(question):
+        return full
+    if _WHEN_RE.search(question) or _WHEN_RE.search(full):
+        return full
+    for turn in reversed([t for t in history if t.get("role") == "user"][-_TURNS:]):
+        period = _THE_PERIOD_RE.search(_plain(turn.get("content")))
+        if period:
+            return f"{full.rstrip(' ?.!')}, {period.group(0).strip()}?"
+    return full
+
+
+#: "Same comparison for the week before", "the same figures for October".
+_SAME_AGAIN_RE = re.compile(
+    r"\b(?:the\s+)?same\s+(?P<what>comparison|thing|question|figures?|numbers?|breakdown|split|check|"
+    r"calculation|analysis)\b(?:.*?\b(?:for|in|on|over|of)\s+(?P<when>(?:the\s+)?.+?))?[?.!\s]*$",
+    re.IGNORECASE,
+)
+_SETS_BESIDE_RE = re.compile(
+    r"\b(?:compar\w+|versus|vs|than|against|differ\w*|rather|between)\b", re.IGNORECASE
+)
+_SPAN = r"(?:hour|day|week|weekend|month|quarter|term|year)"
+_THE_ONE_BEFORE_RE = re.compile(
+    rf"^(?:the\s+)?(?:(?P<a>{_SPAN})\s+before(?:\s+(?:that|it))?|(?:previous|preceding)\s+(?P<b>{_SPAN}))$",
+    re.IGNORECASE,
+)
+
+
+def the_same_again(question: str, full: str, history: Sequence[Dict[str, Any]]) -> str:
+    """ "The same comparison for another period", as the question it repeats with that period.
+
+    "Same comparison for the week before", two questions after the comparison, was said in full as
+    "Same comparison for the week before last week", and no lookup knew what to compare (BUG-2353).
+    """
+    again = _SAME_AGAIN_RE.search(_plain(full)) or _SAME_AGAIN_RE.search(_plain(question))
+    if not again or not again.group("when"):
+        return full
+    when = again.group("when").strip()
+    asked = [_plain(t.get("content")) for t in history if t.get("role") == "user"]
+    asked = [a for a in asked if _THE_PERIOD_RE.search(a) and not _SAME_AGAIN_RE.search(a)]
+    if again.group("what").lower() == "comparison":
+        asked = [a for a in asked if _SETS_BESIDE_RE.search(a)]
+    if not asked:
+        return full
+    before = _THE_PERIOD_RE.search(asked[-1])
+    earlier = _THE_ONE_BEFORE_RE.match(when)
+    if earlier:
+        span = (earlier.group("a") or earlier.group("b")).lower()
+        first = re.sub(r"^(?:on|in|over|during|from|at)\s+", "", before.group(0), flags=re.I)
+        if span not in first.lower() and not (span == "day" and "day" in first.lower()):
+            return full  # "the month before", after a week, is a month nobody has named
+        when = f"the {span} before {first}"
+    elif not (_WHEN_RE.search(when) or re.search(rf"\b(?:{_MONTH}|{_SPAN})\b", when, re.I)):
+        return full  # "the same for floor 3" changes the place, and the model says that well
+    elif re.match(rf"{_MONTH}\b", when, re.I) and not re.match(
+        r"(?:in|on|over)\s", before[0], re.I
+    ):
+        when = f"in {when}"
+    return f"{asked[-1][: before.start()]}{when}{asked[-1][before.end():]}"
 
 
 def _turns(history: Sequence[Dict[str, Any]]) -> str:
@@ -178,7 +288,7 @@ async def read(
     generate: Optional[Generate] = None,
 ) -> str:
     """The message in full, or "" when it stands by itself or could not be read."""
-    if not on() or not leans(question, history):
+    if not on() or not leans(question, history) or _NOTHING_BEFORE_IT_RE.match(question or ""):
         return ""
     prompt = _ASK.format(turns=_turns(history), question=_plain(question))
     try:
@@ -186,7 +296,8 @@ async def read(
     except Exception as exc:  # a help, never a reason to fail a turn
         logger.warning(f"[agent.in_full] not read: {type(exc).__name__}: {str(exc)[:120]}")
         return ""
-    full = usable(question, said, history)
+    full = with_its_period(question, usable(question, said, history), history)
+    full = the_same_again(question, full, history)
     refused = "" if full else f" (the model said {_plain(said)[:160]!r})"
     logger.info(f"[agent.in_full] {question!r} -> {full or 'as typed'!r}{refused}")
     return full
