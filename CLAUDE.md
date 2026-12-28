@@ -437,6 +437,7 @@ First `Read` target for a task — go straight to the symbol (line numbers drift
 | Lookups made at once because a question's shape names them | `services/agent/first_attempt.py` · `lookups_known`; `running.py`, `savings.py`, `spikes.py`, `by_hour.py`, `quiet_places.py`, `wasted.py` · `lookups` |
 | What the building does and does not do (`ontosage:BuildingFunction`) | `ontology/record_documents/building_function.yaml`; `documents/building_function_register.md`; `services/agent/registers.py` · `in_this_building` |
 | Unseen question sets, two versions graded blind | `scripts/keyed_bench/fresh.py` · `draw`, `ask`, `pack`, `tally`; scores in `tasks/SCORES.csv` |
+| When the generated building is empty (opening hours, closures) | `services/building_calendar.py` · `refresh_calendar`; `mysql-dummy-publish-dev/sensor_signal.py` · `shut`; `scripts/empty_while_closed.py` |
 | What a served model is shown of a tool | `services/agent/spelled_out.py` · `spelled_out`; `llm_manager.py` · `_tool_request` |
 | Second attempt by tool calls (`SECOND_ATTEMPT_ENABLED`) | `services/agent/second_attempt.py` · `wanted`, `run`, `decide`; `toolbox.py`; `loop.py`; `llm_manager.py` · `generate_with_tools` |
 | Two periods in one question | `services/comparison_windows.py` · `resolve_pair`, `clock_pair`; `comparison_lane.py` · `try_compare` |

@@ -1150,6 +1150,19 @@ async def lifespan(app: FastAPI):
                 )
             except Exception as _pm_err:  # never block a boot on the dev publisher
                 logger.warning(f"[publisher_map] refresh skipped: {_pm_err}")
+        # When the building is shut, for the same publisher: its head counts read the clock and
+        # not the calendar, and held 1,500 people in a building closed for Christmas.
+        try:
+            from orchestrator.agents.sparql_agent import _active_namespace
+            from orchestrator.services.building_calendar import refresh_calendar
+
+            _cal = await refresh_calendar(settings.BUILDING_ID, _active_namespace())
+            logger.info(
+                f"[building_calendar] hours known={_cal['hours']}, "
+                f"{_cal['closures']} closure(s), written={_cal['written']}"
+            )
+        except Exception as _cal_err:
+            logger.warning(f"[building_calendar] refresh skipped: {_cal_err}")
     except Exception as e:
         logger.warning(f"TTL auto-upload failed (non-fatal): {e}")
 

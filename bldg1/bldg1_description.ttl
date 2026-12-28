@@ -21,7 +21,6 @@
 #
 #  TO COMPLETE THIS FILE (values the building's estates team can confirm):
 #      brick:yearBuilt              "YYYY"^^xsd:integer
-#      brick:grossArea              "<m2>"^^xsd:decimal
 #      ontosage:buildingArchitect   "<practice / contractor>"
 #      ontosage:buildingStoreys     "<n>"^^xsd:integer
 #  Uncomment and fill; each one becomes answerable immediately, no code change.
@@ -38,6 +37,9 @@ bldg:AbacwsBuilding a brick:Building ;
 
     # ── Brick's own vocabulary, used as-is ───────────────────────────────────
     brick:buildingPrimaryFunction "Education" ;
+    # The figure Cardiff University publishes for the building, confirmed by its owner on 28
+    # December 2026. The floor plans measure less, because not every space on them is measured.
+    brick:grossArea "10000"^^xsd:decimal ;
 
     # ── OCBV terms — what Brick has no predicate for ─────────────────────────
     ontosage:buildingOwner "Cardiff University" ;
@@ -52,6 +54,5 @@ bldg:AbacwsBuilding a brick:Building ;
 
     # ── Left deliberately unasserted — see the honesty note above ────────────
     # brick:yearBuilt            "YYYY"^^xsd:integer ;
-    # brick:grossArea            "0"^^xsd:decimal ;
     # ontosage:buildingArchitect "…" ;
     # ontosage:buildingStoreys   "0"^^xsd:integer ;

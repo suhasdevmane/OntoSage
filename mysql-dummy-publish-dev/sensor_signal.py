@@ -54,7 +54,7 @@ import math
 import os
 import random
 from datetime import datetime
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 #: Seconds between writes, per value_col. Absent -> _DEFAULT_CADENCE_S.
 CADENCE_S: Dict[str, int] = {
@@ -171,16 +171,60 @@ _PV_LATITUDE_DEG = float(os.environ.get("BUILDING_LATITUDE", "51.5"))
 _PV_TZ = os.environ.get("BUILDING_TIMEZONE", "Europe/London")
 
 
-def _local(when: datetime) -> datetime:
+def _local(when: datetime, zone: Optional[str] = None) -> datetime:
     """``when`` (naive UTC, the stores' clock) as naive building-local time."""
     try:
         from zoneinfo import ZoneInfo
 
         return (
-            when.replace(tzinfo=ZoneInfo("UTC")).astimezone(ZoneInfo(_PV_TZ)).replace(tzinfo=None)
+            when.replace(tzinfo=ZoneInfo("UTC"))
+            .astimezone(ZoneInfo(zone or _PV_TZ))
+            .replace(tzinfo=None)
         )
     except Exception:  # no zone database: the UTC clock is a near, honest stand-in
         return when
+
+
+#: When the building is open, from its own calendar file; None is a building that keeps none, and
+#: that is never shut. ``set_calendar`` fills it.
+_WEEK: Optional[Dict[int, List[Tuple[int, int]]]] = None
+_CLOSURES: List[Tuple[datetime, datetime]] = []
+_CALENDAR_TZ: Optional[str] = None
+_SHUT_AT: Tuple[Optional[datetime], bool] = (None, False)
+
+
+def set_calendar(calendar: Optional[Dict[str, object]]) -> None:
+    """Follow the building's opening hours and closures (its ``*_calendar.json``)."""
+    global _WEEK, _CLOSURES, _CALENDAR_TZ, _SHUT_AT
+    told = calendar or {}
+    hours = told.get("hours")
+    _WEEK = {int(d): [(int(a), int(b)) for a, b in s] for d, s in hours.items()} if hours else None
+    _CLOSURES = [
+        (datetime.fromisoformat(c["from"]), datetime.fromisoformat(c["to"]))
+        for c in (told.get("closures") or [])
+    ]
+    _CALENDAR_TZ = told.get("timezone") or None
+    _SHUT_AT = (None, False)
+
+
+def shut(when: datetime) -> bool:
+    """Is the building closed at ``when`` (naive UTC): a recorded closure, or out of hours?
+
+    CAVEAT-2518: the head counts read the clock and not the calendar, so a building closed for
+    Christmas held about 1,500 people at noon.
+    """
+    global _SHUT_AT
+    if _WEEK is None and not _CLOSURES:
+        return False
+    if _SHUT_AT[0] == when:  # every counter of one pass asks about the same moment
+        return _SHUT_AT[1]
+    local = _local(when, _CALENDAR_TZ)
+    minute = local.hour * 60 + local.minute
+    closed = any(a <= local < b for a, b in _CLOSURES) or (
+        _WEEK is not None and not any(a <= minute < b for a, b in _WEEK.get(local.weekday(), []))
+    )
+    _SHUT_AT = (when, closed)
+    return closed
 
 
 def solar_fraction(when: datetime) -> float:
@@ -289,6 +333,11 @@ def next_value(
     when = when or datetime.utcnow()
     phase = _phase(uuid)
     span = float(hi) - float(lo)
+
+    if value_col == "occupancy" and shut(when):
+        # Nobody is in a closed building: not few people, none.
+        _LAST_VALUE[uuid] = 0.0
+        return (0 if dec == 0 else 0.0), 0.0
 
     if value_col == "pv_kw":
         # The sun, not a mean-reverting centre: zero at night exactly, and a small per-reading

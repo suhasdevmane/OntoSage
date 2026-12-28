@@ -66,9 +66,10 @@ bldg:closure_planned_Building_bank_holiday a ontosage:ClosurePeriod ;
     ontosage:startedAt "2026-08-31T00:00:00"^^xsd:dateTime ;
     ontosage:endedAt "2026-09-01T00:00:00"^^xsd:dateTime  .
 
+# Closed from 23 December to 4 January, as the building's owner stated on 28 December 2026.
 bldg:closure_planned_Building_christmas a ontosage:ClosurePeriod ;
     rdfs:label "Building closure - Christmas and New Year"@en ;
     ontosage:appliesTo bldg:Abacws ;
     ontosage:closureReason "Christmas and New Year closure; security-monitored access only" ;
-    ontosage:startedAt "2026-12-24T17:00:00"^^xsd:dateTime ;
+    ontosage:startedAt "2026-12-23T00:00:00"^^xsd:dateTime ;
     ontosage:endedAt "2027-01-04T07:00:00"^^xsd:dateTime  .

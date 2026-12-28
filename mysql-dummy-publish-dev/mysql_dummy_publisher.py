@@ -166,6 +166,39 @@ def load_narrow_sensors(filepath=None):
         print(f"[py-dummy] Narrow sensors not loaded ({filepath}): {e}")
 
 
+#: The calendar file last read, as (path, modified at), so a tick only looks at its date.
+_CALENDAR_READ: Tuple[Optional[str], Optional[float]] = (None, None)
+
+
+def load_calendar(filepath: Optional[str] = None) -> bool:
+    """Follow the building's ``*_calendar.json`` (opening hours and closures). True when read.
+
+    The orchestrator writes it from the graph at every start, so a building booted for the first
+    time has none yet; it is looked for again at each tick and read when it is new.
+    """
+    global _CALENDAR_READ
+    path = filepath or os.environ.get("BUILDING_CALENDAR", "").strip()
+    if not path:
+        path = next(iter(sorted(glob.glob("/app/input/*_calendar.json"))), "")
+    try:
+        stamp = os.path.getmtime(path) if path else None
+        if stamp is None or (path, stamp) == _CALENDAR_READ:
+            return False
+        with open(path, "r", encoding="utf-8") as fh:
+            calendar_told = json.load(fh)
+        _signal.set_calendar(calendar_told)
+    except Exception as e:  # the last calendar that was read stays in force
+        print(f"[py-dummy] calendar not read ({path}): {e}", flush=True)
+        return False
+    _CALENDAR_READ = (path, stamp)
+    print(
+        f"[py-dummy] calendar: hours {'known' if calendar_told.get('hours') else 'not known'}, "
+        f"{len(calendar_told.get('closures') or [])} closure(s)",
+        flush=True,
+    )
+    return True
+
+
 def _modality_of(table: str) -> str:
     """value_col for a table that does not declare one (the extended stores).
 
@@ -841,8 +874,11 @@ def event_rows_for_window(
     day = _day0(first_day)
     while day <= last_day:
         if kind == "access":
+            # Nobody comes in through the door of a closed building (CAVEAT-2518).
             events = [
-                e for e in gen.access_events_for_day(building_id, rooms, day) if e["end_dt"] <= now
+                e
+                for e in gen.access_events_for_day(building_id, rooms, day)
+                if e["end_dt"] <= now and not _signal.shut(e["start_dt"])
             ]
         elif kind == "booking":
             events = gen.bookings_for_building_day(building_id, rooms, day, now)
@@ -1791,6 +1827,7 @@ def _load_all_maps() -> None:
     load_plant_groups()
     load_waste_bins()
     load_events()
+    load_calendar()
 
 
 def backfill_main(argv: List[str]) -> int:
@@ -1911,6 +1948,7 @@ def main() -> int:
 
             # Start of this tick, so the sleep below can subtract the work from the interval.
             _tick_started = time.time()
+            load_calendar()
             try:
                 if publish_wide:
                     if batch_size == 1:

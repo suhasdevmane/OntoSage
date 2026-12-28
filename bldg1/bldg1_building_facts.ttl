@@ -57,7 +57,8 @@ bldg:AbacwsBuilding
     # 8 Floor instances, 6,129 m2 mapped across 6 floors. A first draft asserted
     # 6 storeys and 11,400 m2 alongside those, and the building would then have
     # given two different answers to one question depending on which lane replied.
-    # A recorded fact earns its place only where nothing computes it.
+    # A recorded fact earns its place only where nothing computes it. The gross floor area is one:
+    # the plans measure rooms, not the building, so it is stated in bldg1_description.ttl.
     brick:yearBuilt "2021"^^xsd:integer ;
     ontosage:buildingArchitect "Cardiff University Estates, with the main contractor appointed under the campus development programme" ;
     ontosage:buildingConstructionType "Reinforced concrete frame with a glazed and clad envelope, designed to current UK building regulations." ;
@@ -66,7 +67,7 @@ bldg:AbacwsBuilding
         "A flat roof carrying plant, a photovoltaic array and a green roof. The green roof is instrumented: soil moisture, ambient temperature and irrigation are monitored, and its planting is managed on a seasonal maintenance schedule." ;
 
     ontosage:factBasis
-        "yearBuilt, buildingArchitect, buildingConstructionType and buildingRoofType are recorded values held for the building record; replace them with your own estate's figures when adapting this building. Floor count and floor area are NOT recorded here - the building computes both live from its graph and floor plans." .
+        "yearBuilt, buildingArchitect, buildingConstructionType and buildingRoofType are recorded values held for the building record; replace them with your own estate's figures when adapting this building. Floor count and the mapped area of rooms are NOT recorded here - the building computes both live from its graph and floor plans." .
 
 # ── Self-description: the assistant, not the building ────────────────────────
 # "What is your purpose?" and "do you have a name?" are asked of the SYSTEM.
