@@ -366,3 +366,36 @@ record it in the manifest (`rekeyed`); do not redraw a half that has been asked.
 `rekey` does this for a correction that can be computed again from the graph. It rewrites keys in
 place, refuses to finish if a question changed, and for the sealed half prints a count and nothing
 else.
+
+## Fresh questions for every round
+
+The benchmark asks what its generators ask. It stands near 100 % on the development half, which
+only says that the known kinds of question work. Whether a new question is answered is measured
+with `scripts/keyed_bench/fresh.py`:
+
+```bash
+python -m scripts.keyed_bench.fresh draw --name d1 --seed 101
+docker exec ontosage-orchestrator sh -c "cd /app && python -m scripts.keyed_bench.fresh follow --name d1"
+python -m scripts.keyed_bench.fresh ask  --name d1 --tag start
+python -m scripts.keyed_bench.fresh paths --name d1 --tag start   # which way each question went
+python -m scripts.keyed_bench.fresh show  --name d1 --tag start --lookups
+```
+
+- Every set is drawn the same way: a seeded draw from the questions 96 people wrote before the
+  system existed, without those that were ever used. A conversation is one such question and three
+  messages that a language model writes as the same person, without seeing an answer. So the
+  first-pass results of sets drawn for different rounds can be put side by side.
+- A development set (`d1`, `d2`, ...) is asked once before its answers are read. That first pass is
+  its score. After that it is spent, and a second run of it only shows that the repairs hold.
+- A held set (its name begins with `held`) is asked by the system as it was at the start of a round
+  and by the system at its end. `show` refuses it. `pack` puts the two answers of each question in
+  a random order, they are graded without knowing which is which, and `tally` compares the pairs
+  with a sign test.
+- A grade is **good** (it answers what was asked, from what the building holds, or says truly that
+  this is not recorded), **partial** (a part, or right but hard to use) or **bad** (wrong, beside
+  the question, or a refusal of something that is held). Whether a question went the right way is
+  graded apart from that: the route expected for each question is written down before its answer is
+  read.
+- One person grades, and that person is the developer. Say so wherever a result is quoted.
+
+Results of every round, one row each, are in [`tasks/SCORES.csv`](../tasks/SCORES.csv).

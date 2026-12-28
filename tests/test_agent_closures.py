@@ -353,3 +353,19 @@ def test_a_log_whose_open_rows_have_no_end_keeps_its_list_of_unfinished_ones():
     del book.rows["Warranty"][1].fields["effectiveTo"]
     glance = book.at_a_glance("Warranty", now="2026-12-27 08:00")
     assert "which_hold_now" not in glance and "not_finished" in glance
+
+
+@pytest.mark.parametrize(
+    "question, bears",
+    [
+        ("How many lifts are available right now?", False),
+        ("how many lift are available right now", False),
+        ("Do you know if the repairman is available this afternoon?", False),
+        ("Is there a meeting room available this afternoon?", True),
+        ("Is the elevator available?", False),
+        ("Which rooms are available now?", True),
+        ("Is there a study room available this afternoon?", True),
+    ],
+)
+def test_a_holiday_does_not_take_the_lifts_out_of_service(question, bears):
+    assert closures.change_the_answer(question) is bears

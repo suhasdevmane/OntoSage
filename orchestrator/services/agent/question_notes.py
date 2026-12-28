@@ -16,6 +16,8 @@ from typing import Iterable, List, Tuple
 
 from orchestrator.services.referent_resolver import floor_in_short
 
+from . import one_sentence
+
 _DAYS = [d.lower() for d in calendar.day_name]
 _MONTHS = [m.lower() for m in calendar.month_name]
 _DAY_RE = re.compile(rf"\b({'|'.join(_DAYS)})s?\b", re.IGNORECASE)
@@ -29,7 +31,7 @@ _MONTH_RE = re.compile(
 
 #: The dot of "Room 7.31" ends no sentence.
 #: "On a normal Wednesday", "usually at night": a kind of day, and no day of the calendar.
-_USUAL_RE = re.compile(
+_USUAL_RE = one_sentence.compiled(
     r"\b(?:normal|typical|usual|average|regular)\s+(?:(?:week|work(?:ing)?)[\s-]?)?(?:day|night|"
     r"morning|afternoon|evening|weekend|week|" + "|".join(_DAYS) + r")\b"
     r"|\b(?:usually|normally|typically|generally|tends?\s+to)\b"
@@ -44,7 +46,7 @@ _USUAL_RE = re.compile(
 
 
 #: "What time of day do we use the most electricity?": an hour of every day, unless one is named.
-_WHICH_HOUR_RE = re.compile(
+_WHICH_HOUR_RE = one_sentence.compiled(
     r"\b(?:what|which)\s+(?:time|hours?|part)s?\s+of\s+(?:the\s+|each\s+|every\s+)?(?:day|night)\b"
     r"|\b(?:what\s+time|which\s+hours?|when)\s+(?:is|are|does|do)\b(?:[^.?!]|\.(?=\d)){0,60}\b(?:busiest|quietest|"
     r"emptiest|(?:hot|warm|cool|cold|loud|nois|bright|dark)i?est|the\s+(?:most|least)|peaks?)\b",
@@ -59,7 +61,7 @@ _ONE_PERIOD_RE = re.compile(
 
 
 #: "Is Suite 101 stuffy during the day?", asked on a Sunday, was looked up for that Sunday.
-_BY_DAY_RE = re.compile(
+_BY_DAY_RE = one_sentence.compiled(
     r"\b(?:is|are|do|does|gets?|becomes?|runs?|stays?)\b(?:[^.?!]|\.(?=\d))*\b(?:during\s+the\s+day(?!\s+of)|"
     r"(?:in|during)\s+(?:the\s+)?day-?time|(?:during|in|outside|out\s+of)\s+(?:normal\s+)?(?:working|"
     r"office|opening|business)\s+hours)\b",
@@ -350,7 +352,10 @@ _NOTES: Tuple[Tuple["re.Pattern[str]", str], ...] = (
         re.compile(
             r"\bhow\s+(?:do|can|would|should|could)\s+(?:i|we|they|visitors?|someone)\s+(?:get|go|"
             r"walk)\s+(?:to|from|there|up|down)\b"
-            r"|\bdirections\s+(?:to|from)\b|\b(?:route|way)\s+(?:to|from)\b"
+            r"|\bdirections\s+(?:to|from)\b|\broute\s+(?:to|from)\b"
+            # "The way to the lecture hall", and not "is there a way to reduce the lighting?".
+            r"|\bway\s+(?:to|from)\s+(?:(?:the|my|our|your|an?|any|here|there|rooms?|floors?|levels?|"
+            r"reception|\d)\b|(?:get|go|walk)\s+(?:to|from|there|here|up|down|in(?:to)?|out)\b|reach\b)"
             # "How far is it from reception to 5.16?" is answered in minutes, which are recorded.
             r"|\bhow\s+far\s+(?:(?:away\s+)?is\s+it\s+(?:from|to|between)\b|(?:away\s+)?is\s+"
             r"(?:the\s+|room\s+|floor\s+)?(?:[\w.-]+\s+){1,3}from\s+(?:here\b|(?:the\s+|my\s+|room\s+)?"
@@ -396,7 +401,7 @@ _NOTES: Tuple[Tuple["re.Pattern[str]", str], ...] = (
         "say how warm it was at most, and for how much of the time it was outside the range.",
     ),
     (
-        re.compile(
+        one_sentence.compiled(
             r"\b(?:sav(?:e|ed|ing)s?|cut|cutting|reduc(?:e|ed|ing)|lower(?:ed)?)\b[^.?!]{0,40}\b(?:energy|"
             r"electricity|power|water|gas|money|cost|costs|bills?)\b",
             re.IGNORECASE,
@@ -424,7 +429,7 @@ def nothing_measures_it(question: str) -> bool:
     return bool(_NOTHING_MEASURES_IT_RE.search(question or ""))
 
 
-_VERDICT_IN_LAW_RE = re.compile(
+_VERDICT_IN_LAW_RE = one_sentence.compiled(
     r"\b(?:compl(?:y|ies|iant|iance|ying)|conform\w*)\b(?:[^.?!]|\.(?=\d)){0,40}\b(?:regulations?|"
     r"laws?|legislation|legal(?:ly)?|statut\w+|requirements?)\b"
     r"|\bis\s+(?:the|this|our)\s+(?:building|site)\s+(?:\w+\s+)?(?:compliant|legal)\b",
@@ -434,7 +439,7 @@ _VERDICT_IN_LAW_RE = re.compile(
 _NOTES += (
     (
         # "What could be left running there?" was answered with the kWh of the floor (BUG-2378).
-        re.compile(
+        one_sentence.compiled(
             r"\bwhat\b[^.?!]{0,40}\b(?:left|still|kept|staying|stays)\s+(?:running|on|switched\s+on)\b"
             r"|\bwhat(?:['\u2019]s|\s+is|\s+could\s+be|\s+might\s+be)\s+(?:using|drawing|eating|burning)\b",
             re.IGNORECASE,
@@ -529,7 +534,7 @@ _NOTES += (
         "was wrong: say so. No other register is needed.",
     ),
     (
-        re.compile(
+        one_sentence.compiled(
             r"\b(?:contractors?|engineers?|suppliers?|who)\b[^.?!]*\bon[\s-]site\b", re.IGNORECASE
         ),
         "A contract in force does not show that anybody is here. Look for permits and planned "
@@ -556,7 +561,7 @@ def asks_how_current(question: str) -> bool:
 
 
 #: "Are the lights being left on?", "which lights are still on at night?"
-_LIGHTS_LEFT_ON_RE = re.compile(
+_LIGHTS_LEFT_ON_RE = one_sentence.compiled(
     r"\blights?\b(?:[^.?!]|\.(?=\d)){0,40}\b(?:left|still|stay(?:s|ing)?|kept|burning)\s+(?:\w+\s+)?on\b"
     r"|\blights?\b(?:[^.?!]|\.(?=\d)){0,30}\bon\s+(?:at\s+night|overnight|all\s+night|when\s+(?:nobody|no\s+one|"
     r"empty|it['\u2019]?s\s+empty))\b"
@@ -570,7 +575,7 @@ _NOBODY = (
     r"not\s+(?:in\s+use|occupied|being\s+used)|unused)"
 )
 #: "Are the lights on in rooms with nobody in them?": two readings of every room at once.
-_LIT_AND_EMPTY_RE = re.compile(
+_LIT_AND_EMPTY_RE = one_sentence.compiled(
     rf"\b(?:lights?|lighting|lit)\b[^.?!]{{0,60}}\b{_NOBODY}\b|\b{_NOBODY}\b[^.?!]{{0,40}}\b(?:lights?|"
     r"lighting|lit)\b",
     re.IGNORECASE,
@@ -582,14 +587,26 @@ _AT_NIGHT_RE = re.compile(
 LIT_LUX = 150
 
 
+#: "Do you turn off the lights when nobody is there?": who switches them, and not which are on.
+_WHO_SWITCHES_RE = re.compile(
+    r"\b(?:do|does|can|could|will|would)\s+(?:you|it|they|the\s+(?:building|system|lights?|lighting|"
+    r"\w+\s+lights?))\s+(?:\w+\s+){0,3}(?:turn|switch|dim|shut|go|power)\w*\b",
+    re.IGNORECASE,
+)
+
+
 def asks_for_lit_and_empty(question: str) -> bool:
     """Whether a question asks which rooms have light and nobody in them now."""
     text = question or ""
-    return bool(_LIT_AND_EMPTY_RE.search(text)) and not _AT_NIGHT_RE.search(text)
+    return (
+        bool(_LIT_AND_EMPTY_RE.search(text))
+        and not _AT_NIGHT_RE.search(text)
+        and not _WHO_SWITCHES_RE.search(text)
+    )
 
 
 #: "Which rooms have nobody in them but the window open?"
-_OPEN_AND_EMPTY_RE = re.compile(
+_OPEN_AND_EMPTY_RE = one_sentence.compiled(
     rf"\b(?P<a>windows?|doors?)\b[^.?!]{{0,40}}\bopen(?:ed)?\b[^.?!]{{0,60}}\b{_NOBODY}\b|"
     rf"\b{_NOBODY}\b[^.?!]{{0,60}}\b(?P<b>windows?|doors?)\b[^.?!]{{0,30}}\bopen\b|"
     rf"\b{_NOBODY}\b[^.?!]{{0,60}}\bopen\s+(?P<c>windows?|doors?)\b|"
@@ -694,7 +711,7 @@ _NOT_SAID_RE = re.compile(r"\b(?:no|not|none|without|unknown)\b|n['\u2019]t\b", 
 _NOTES += (
     (
         # "Which rooms weren't used at all?" was answered with every room nobody had booked.
-        re.compile(
+        one_sentence.compiled(
             r"\b(?:rooms?|labs?|laborator(?:y|ies)|offices?|spaces?|areas?|floors?)\b[^.?!]{0,40}\b(?:used|"
             r"unused|occupied|unoccupied|empty|busiest|busy|quietest)\b|\b(?:un)?used\s+(?:rooms?|"
             r"labs?|spaces?)\b|^\W*(?:and\s+)?which\s+(?:ones?\s+)?(?:were|was|are|is|have|has)(?:n['\u2019]t|"
@@ -929,7 +946,12 @@ def quiet_of_people(question: str, quantity: str) -> str:
 
 def cautions(question: str) -> str:
     """What the answer to a question of this shape must not claim, or ""."""
-    said = [text for shape, text in _NOTES if shape.search(question or "")]
+    switched = bool(_WHO_SWITCHES_RE.search(question or ""))
+    said = [
+        text
+        for shape, text in _NOTES
+        if shape.search(question or "") and not (switched and shape is _LIT_AND_EMPTY_RE)
+    ]
     floor = floor_in_short(question)
     said += [f"The floor the question names is floor {floor}."] if floor is not None else []
     said += [what_it_is_for(question)] if what_it_is_for(question) else []
@@ -939,7 +961,7 @@ def cautions(question: str) -> str:
 
 
 #: "What's running at night?", "is anything left on overnight?"
-_RUNS_AT_NIGHT_RE = re.compile(
+_RUNS_AT_NIGHT_RE = one_sentence.compiled(
     r"\b(?:what(?:['\u2019]?s|\s+is|\s+are|\s+(?:equipment|plant|machines?|systems?)(?:\s+is|\s+are|\s+stays?)?)|"
     r"(?:is|are)\s+(?:there\s+)?(?:any\s?thing|something|any\s+(?:equipment|plant|machines?|systems?)))\s+"
     r"(?:still\s+|always\s+|being\s+|left\s+|kept\s+)*(?:running|runs?|on|switched\s+on|using\s+(?:power|"
@@ -950,6 +972,18 @@ _RUNS_AT_NIGHT_RE = re.compile(
 )
 
 
+#: "What uses the most energy when the building is empty?"
+_USES_MOST_AT_NIGHT_RE = one_sentence.compiled(
+    r"\b(?:what|which\s+(?:equipment|plant|machines?|systems?|things?|devices?))\s+(?:\w+\s+)?"
+    r"(?:uses?|using|consumes?|consuming|draws?|drawing|takes?|taking)\s+(?:up\s+)?(?:the\s+)?"
+    r"(?:most|so\s+much|all\s+(?:the|that|this))\b[^.?!]{0,40}\b(?:at\s+night|overnight|out\s+of\s+hours|"
+    r"after\s+hours|(?:when|while)\s+(?:(?:we|it|the\s+building)(?:['\u2019]re|['\u2019]s|\s+are|\s+is)\s+)?"
+    r"(?:closed|shut|empty|unoccupied)|(?:when|while)\s+(?:nobody|no\s?-?\s?one))\b",
+    re.IGNORECASE,
+)
+
+
 def asks_what_runs_at_night(question: str) -> bool:
-    """Whether the question is what is left running when nobody is in."""
-    return bool(_RUNS_AT_NIGHT_RE.search(question or ""))
+    """Whether the question is what is left running, or uses most, when nobody is in."""
+    said = question or ""
+    return bool(_RUNS_AT_NIGHT_RE.search(said) or _USES_MOST_AT_NIGHT_RE.search(said))

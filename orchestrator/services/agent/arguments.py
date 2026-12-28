@@ -22,7 +22,9 @@ from . import catalogue as cat
 #: Names that mean one thing. The first that the lookup takes is the one filled.
 _SAME_NAME: Tuple[Tuple[str, ...], ...] = (
     ("text", "query", "name", "about", "question", "search", "words", "term", "terms", "keyword",
-     "keywords", "phrase", "topic", "q"),
+     "keywords", "phrase", "topic", "q",
+     # "Which conference rooms are on floor 3?": the kind was dropped, and all 51 rooms came back.
+     "kind", "type", "room_type", "kind_of_room", "place_type", "category"),
     ("place", "room", "location", "space", "zone", "area", "floor", "level"),
     ("floor", "level", "storey", "story", "place"),
     ("quantity", "measurement", "metric", "measure", "reading", "sensor_type", "sensor",

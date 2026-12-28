@@ -13,14 +13,7 @@ import pytest
 
 from orchestrator.services.agent import watch
 from orchestrator.services.agent.readings import Newest
-from tests.test_agent_toolbox import (  # noqa: F401
-    NOW,
-    Policy,
-    Reader,
-    box,
-    fresh_copies,
-    graph,
-)
+from tests.test_agent_toolbox import NOW, Policy, Reader, box, fresh_copies, graph  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -303,6 +296,12 @@ def test_too_warm_takes_the_recommended_limit_and_says_whose_it_is(
     assert "the recommended maximum, Guide X" in out["text"]
 
 
+def test_the_limit_is_found_under_the_buildings_own_name_for_it():
+    """An alert for "VOC" read a "tvoc_level", and the limit is held under "tvoc"."""
+    assert watch._recommended(["tvoc_level"], "ppb") is None
+    assert watch._recommended(["tvoc_level", "tvoc"], "ppb")["to"] > 0
+
+
 def test_a_limit_in_another_unit_is_put_in_the_sensors_own(box, redis):  # noqa: F811
     store = Store()
     out = say(box(Reader(newest=WARM)), store, "alert me above 77 F in room 7.31",
@@ -347,7 +346,7 @@ def test_a_place_that_is_not_here_gets_no_alert(box, redis):  # noqa: F811
     store = Store()
     out = say(box(Reader()), store, "alert me above 25 in room 9.99",
               set_one(place="Room 9.99", value=25))  # fmt: skip
-    assert not store.docs and "no place called 'Room 9.99'" in out["text"]
+    assert not store.docs and "no room or area called 'Room 9.99'" in out["text"]
 
 
 def test_what_a_reader_may_not_be_given_is_not_watched_for_them(box, redis):  # noqa: F811

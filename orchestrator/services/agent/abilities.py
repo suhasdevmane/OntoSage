@@ -33,7 +33,9 @@ _AN_ABILITY = (
     r"(?:monitor|track|detect|determine|recogni[sz]e|identify|distinguish|differentiate|spot|sense|"
     r"measure|record|log|store|watch|listen|hear|see|smell|feel|tell\s+(?:if|whether|when|who|the\s+"
     r"difference)|know\s+(?:if|when|whether)\s+(?:i|we|some\w*|any\w*|people)|"
-    r"guide|direct|navigate|lead|escort|control|adjust|change|regulate|automat\w+|turn|switch|dim|"
+    # "Can you guide me to the nearest washroom?" wants the washroom.
+    r"(?:guide|direct|navigate|lead|escort)(?!\s+(?:me|us)\s+(?:to|towards?|through)\b)|"
+    r"control|adjust|change|regulate|automat\w+|turn|switch|dim|"
     r"open|close|lock|unlock|shut|pause|override|reset|restart|call|contact|phone|message|predict|"
     r"anticipate|prevent|stop|learn|adapt|remember|support|help(?!\s+me\s+(?:find|understand|choose|"
     r"decide))|assist|handle|manage|protect|respond|react|integrate|connect|sync|work\s+with|speak|"
@@ -46,7 +48,12 @@ _WHO = (
 )
 _ABLE_RE = re.compile(
     rf"\b(?:can|could|would|will|do|does|are|is)\s+{_WHO}\s+(?:(?:able|allowed|going)\s+to\s+|"
-    rf"(?:also|even|ever|always|automatically|actually|please|just)\s+){{0,2}}{_AN_ABILITY}\b",
+    rf"(?:also|even|ever|always|automatically|actually|please|just)\s+){{0,2}}{_AN_ABILITY}\b"
+    # "Do you have any control over the vehicles?" was told "you do have control over them".
+    rf"|\b(?:do|does|can|could|are|is)\s+{_WHO}\s+(?:(?:able|allowed)\s+to\s+)?"
+    r"(?:(?:have\s+)?(?:any\s+|some\s+|full\s+|direct\s+)?control|play|(?:be\s+)?in\s+(?:charge|control))\b"
+    rf"|\bwhat\s+(?:[\w/]+\s+){{0,6}}?(?:capabilit(?:y|ies)|features|functions|abilities)\s+(?:do|does)\s+"
+    rf"{_WHO}\s+have\b",
     re.IGNORECASE,
 )
 _WARNED_RE = re.compile(
@@ -217,8 +224,11 @@ def _warnings(building_id: str) -> Dict[str, Any]:
         ),
         "an_alert_of_ones_own": (
             "somebody signed in can say, for example, 'alert me when CO2 goes above 1000 ppm in' "
-            "a room; the sensor is then checked every minute, and they are told here, with the "
-            "next answer they get"
+            "a room. It can be on anything that is measured: how warm, damp, noisy or bright it is, or "
+            "how many people are in a room or an area ('alert me when there are more than 20 people "
+            "in' it, or fewer than 5: a number, not a percentage), so it tells of a place that is "
+            "crowded or quiet. The sensor is then checked every minute, and they are told here, with "
+            "the next answer they get"
             + (
                 ", and on that same channel"
                 if reached

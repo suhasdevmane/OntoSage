@@ -540,3 +540,39 @@ ontosage:Rainfall_Sensor         ontosage:measuresQuantityKind ontosage:Rainfall
 # and owl:NamedIndividual. Every one is a supertype or a structural type. Giving any of
 # them a band would reach every instrument beneath it, which is the defect this whole
 # file exists to prevent, restated one level up.
+
+# ── The supply of electricity itself ──────────────────────────────────────────
+#
+# A power factor of 45.5 was on its way to being told as one (28 December 2026): the
+# generator had no range for a new sensor and fell back to 0-100, and nothing here said that
+# a power factor above one cannot be. A quantity that a building starts to measure is
+# declared here, like the others.
+
+ontosage:PowerFactor a ontosage:Measurand ;
+    rdfs:label "power factor"@en ;
+    ontosage:physicalUnit "1" ; ontosage:physicalMin -1 ; ontosage:physicalMax 1 ;
+    ontosage:bandSource "Definitional: the share of the apparent power that does work, with a sign for its direction." ;
+    ontosage:typicalMin 0.9 ; ontosage:typicalMax 0.99 ; ontosage:typicalDecimals 3 .
+
+ontosage:SupplyVoltage a ontosage:Measurand ;
+    rdfs:label "voltage"@en ;
+    ontosage:physicalUnit "V" ; ontosage:physicalMin 0 ; ontosage:physicalMax 36000 ;
+    ontosage:bandSource "Judgement: the ceiling of a medium-voltage intake. No voltage at all is a power cut, and is a reading." ;
+    ontosage:typicalMin 229 ; ontosage:typicalMax 243 ; ontosage:typicalDecimals 1 .
+
+ontosage:ElectricalCurrent a ontosage:Measurand ;
+    rdfs:label "electric current"@en ;
+    ontosage:physicalUnit "A" ; ontosage:physicalMin 0 ; ontosage:physicalMax 10000 ;
+    ontosage:bandSource "Judgement: above the largest low-voltage switchgear in common use (6,300 A)." ;
+    ontosage:typicalMin 40 ; ontosage:typicalMax 200 ; ontosage:typicalDecimals 1 .
+
+ontosage:ElectricalFrequency a ontosage:Measurand ;
+    rdfs:label "frequency"@en ;
+    ontosage:physicalUnit "Hz" ; ontosage:physicalMin 0 ; ontosage:physicalMax 1000 ;
+    ontosage:bandSource "Judgement: a mains supply runs at 50 or 60 Hz, and the drive of a motor below a few hundred." ;
+    ontosage:typicalMin 49.9 ; ontosage:typicalMax 50.1 ; ontosage:typicalDecimals 2 .
+
+brick:Power_Factor_Sensor ontosage:measuresQuantityKind ontosage:PowerFactor .
+brick:Voltage_Sensor      ontosage:measuresQuantityKind ontosage:SupplyVoltage .
+brick:Current_Sensor      ontosage:measuresQuantityKind ontosage:ElectricalCurrent .
+brick:Frequency_Sensor    ontosage:measuresQuantityKind ontosage:ElectricalFrequency .

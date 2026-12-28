@@ -301,6 +301,28 @@ databases:
     nature: synthetic
     note: "V5-T09 - simulated building parking free-bays count"
 
+  # The mains supply itself (voltage, current, power factor, frequency), and the air outside.
+  power_quality_data:
+    type: mysql_narrow
+    table: power_quality_data
+    host: "${MYSQL_HOST:-mysql}"
+    port: "${MYSQL_PORT:-3306}"
+    user: "${MYSQL_USER:-root}"
+    password: "${MYSQL_PASSWORD:-mysql}"
+    database: "${MYSQL_DATABASE:-sensordb}"
+    nature: synthetic
+    note: "simulated readings of the meter at the mains supply"
+  outdoor_air_data:
+    type: mysql_narrow
+    table: outdoor_air_data
+    host: "${MYSQL_HOST:-mysql}"
+    port: "${MYSQL_PORT:-3306}"
+    user: "${MYSQL_USER:-root}"
+    password: "${MYSQL_PASSWORD:-mysql}"
+    database: "${MYSQL_DATABASE:-sensordb}"
+    nature: synthetic
+    note: "simulated readings of the outdoor air station on the roof"
+
   # V5 Event Framework (T07) — generic S2 interval/event store: bookings,
   # work orders, access events, alarms, compliance checks, anomaly episodes.
   events_data:

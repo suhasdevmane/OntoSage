@@ -92,13 +92,36 @@ _LEAVE_IT_OUT = (
 )
 _STATES_A_FIGURE_RE = re.compile(r"^it states ")
 
-#: What it is told when its draft, read beside the question, answers something else (``reread``).
+#: What it is told when a fault was found in its draft, read beside the lookups (``reread``).
 _ANOTHER_THING = (
-    "Somebody read that answer beside the question and says it does not answer it: {missed} If "
-    "they are right, look up what was asked for and answer that; when the building holds nothing "
-    "on it, say so in the first sentence. If the answer does give it, write it again with that "
-    'part first. Give the whole answer to "{question}", and nothing about this check.'
+    "Somebody read that draft beside the question and the lookups, and found this wrong with it: "
+    "{missed} If they are right, correct it: from the results above, or with another lookup when "
+    "what was asked has not been looked up; when the building holds nothing on it, say so in the "
+    "first sentence. If they are wrong, give the draft again as it was. Give the whole answer to "
+    '"{question}", and nothing about this check.'
 )
+
+#: The draft quoted back above the corrected answer, and the heading of either.
+_ITS_DRAFT_RE = re.compile(
+    r"\A\W*(?:(?:the|my)\s+)?(?:draft|previous|earlier|first|original)\s+(?:answer|reply|draft)\b[^\n]*:"
+    r"[ \t]*\n+(?:[ \t]*>[^\n]*(?:\n|\Z)|[ \t]*\n)+",
+    re.IGNORECASE,
+)
+_ITS_HEADING_RE = re.compile(
+    r"\A\W*(?:the\s+)?(?:(?:corrected|revised|new|final|full|whole)\s+)?(?:answer|reply)"
+    r"(?:\s+to\s+[\"\u201c\u2018'][^\n]*[\"\u201d\u2019'])?[ \t*_]*:[ \t*_]*\n+",
+    re.IGNORECASE,
+)
+
+
+def the_answer_alone(text: str) -> str:
+    """A corrected answer without the draft that it quotes, and without its heading.
+
+    "Is there wheelchair access anywhere?" began "The draft answer was:", with the draft below it.
+    """
+    alone = _ITS_HEADING_RE.sub("", _ITS_DRAFT_RE.sub("", text or "", count=1), count=1).strip()
+    return alone or text
+
 
 #: Lookups that only locate something. Finding a room is not finding its temperature.
 _LOCATING = frozenset({"find_places"})
@@ -160,7 +183,7 @@ Rules:
 13. Times in the results are the building's local time. Give them as they are and never call them UTC or GMT.
 14. A record's status, count or note holds for the date the record gives: "operational when last checked on 17 September", never "operational today".
 15. For "why" a reading is so or has changed use what_else_changed. Give what it lists under "differs", with its figures, as a possible reason, never a proven one. If nothing differs, say the records do not give the reason. Work orders are not a reason for a reading. For "why" about your own choice or ranking, repeat that lookup and give the fields that decided it.
-16. What no record covers is not known. Say that it is not recorded, and never conclude from it that something is missing, incomplete, safe or in order.
+16. What no record covers is not known. Say in one sentence that it is not recorded, and then the nearest thing that is, if there is one. Say it to somebody who knows the building and not its records: do not tell which registers, tables, columns or documents were searched, or that a search returned nothing. Never conclude from it that something is missing, incomplete, safe or in order.
 17. When the question itself states a cause ("because of", "due to", "have the changes caused"), give what the records say happened and their own reason for it, and say so if no record gives that cause.
 
 Answer in plain sentences, the direct answer first, in one to four sentences unless a list is asked for. Do not describe the tools or your steps, and do not add citation marks."""
@@ -264,6 +287,16 @@ _NOT_RECORDED_RE = re.compile(
 )
 
 
+#: "No information about the ontology or its use for linking different devices is recorded": the
+#: verb stands far behind, and nothing between can make an answer of a sentence that begins so.
+_NOTHING_ON_IT_RE = re.compile(
+    r"^\W*(?:sorry\W+)?(?:there\s+(?:is|are)\s+)?no\s+(?:information|record|records|data|details?|"
+    r"mention|entry|entries|documentation|figure|reading)s?\b[^.!?;\n]{0,220}\b(?:recorded|held|"
+    r"available|found|listed|given|kept|stored|mentioned|documented)\b",
+    re.IGNORECASE,
+)
+
+
 def _says_not_recorded(text: str) -> bool:
     """Whether an answer opens by saying that what was asked is not there.
 
@@ -271,7 +304,11 @@ def _says_not_recorded(text: str) -> bool:
     """
     opening = re.split(r"\n\s*(?:\||[-*\u2022]\s|\d+[.)]\s)", text.strip(), maxsplit=1)[0]
     first = " ".join(re.split(r"(?<=[.!?])\s+", opening)[:2])
-    return _reads_as_a_refusal(text) or bool(_NOT_RECORDED_RE.search(first))
+    return (
+        _reads_as_a_refusal(text)
+        or bool(_NOT_RECORDED_RE.search(first))
+        or bool(_NOTHING_ON_IT_RE.match(opening))
+    )
 
 
 def _said_more(first: str, then: str, question: str) -> bool:
@@ -429,7 +466,7 @@ async def answer(
     begin_with: Sequence[Tuple[str, Dict[str, Any]]] = (),
     may_ask: bool = True,
     last_look: Sequence[Tuple[str, Dict[str, Any]]] = (),
-    reread: Optional[Callable[[str], Awaitable[str]]] = None,
+    reread: Optional[Callable[[str, List[Dict[str, Any]]], Awaitable[str]]] = None,
 ) -> Dict[str, Any]:
     """Answer one question with tool calls. Never raises; the outcome says how it ended.
 
@@ -450,8 +487,9 @@ async def answer(
     the model has used itself. The lift's door width and inner size were said not to be recorded
     after a look in one register; the facilities held both (BUG-1950).
 
-    ``reread`` reads a draft that passed ``check`` beside the question, once, and returns what was
-    asked for and what was given instead, or "". The loop may then look again.
+    ``reread`` reads a draft that passed ``check`` beside the question and the lookups, once, and
+    returns what is wrong with it, or "". The loop may then correct it or look again. When what it
+    then writes does not pass ``check``, the draft is the answer after all.
     """
     started = time.monotonic()
     user = f"Today's date and time in the building: {today_local}\n\n"
@@ -478,14 +516,21 @@ async def answer(
     must_look = False
     objection = ""
     another_thing = ""
-    read_again = False
+    read_again, first_draft = False, ""
+
+    #: Whether a call of this turn has already thought past its limit.
+    cut_short = False
 
     async def _ask(force: bool, **how: Any) -> Optional[Dict[str, Any]]:
-        nonlocal model_calls, error, slowest
+        nonlocal model_calls, error, slowest, cut_short
         model_calls += 1
         begun_at = time.monotonic()
+        if cut_short:
+            how["think_less"] = True
         try:
-            return await generate(messages, offered, force_answer=force, **how)
+            reply = await generate(messages, offered, force_answer=force, **how)
+            cut_short = cut_short or bool((reply or {}).get("cut_short"))
+            return reply
         except Exception as exc:  # the manager has already retried once and recorded it
             error = f"{type(exc).__name__}: {str(exc)[:300]}"
             logger.warning(f"[agent.loop] model call failed: {error}")
@@ -672,9 +717,10 @@ async def answer(
             in_time = time.monotonic() - started < 0.4 * time_limit_s
             if reread and text and steps and in_time and not (objection or read_again or force):
                 read_again = True
-                live_progress.say("Reading the answer beside the question")
-                another_thing = await reread(text)
+                live_progress.say("Reading the answer beside what was found")
+                another_thing = await reread(text, steps)
                 if another_thing:
+                    first_draft = text
                     # The words of the question may not have been looked for at all yet.
                     if not await _look_once_more(SEARCH):
                         messages.append({"role": "assistant", "content": text})
@@ -732,6 +778,13 @@ async def answer(
             shown = _record(name, arguments, result, t_tool)
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": shown})
 
+    if objection or first_draft:
+        text = the_answer_alone(text)
+    if first_draft and (outcome != ANSWERED or not text or (check and check(text, steps))):
+        # The draft had passed. A correction that states a figure nobody read is no better, and
+        # nor is none at all.
+        logger.info("[agent.loop] the corrected answer does not pass, so the draft is kept")
+        text, outcome, objection, error = first_draft, ANSWERED, "", ""
     own = steps
     if looked_again and _says_not_recorded(text):
         # Nothing in them after all: what the model's own lookups established still stands. The
@@ -760,6 +813,7 @@ async def answer(
         "hit_call_limit": len(steps) >= max_tool_calls,
         "told_to_correct": objection,
         "another_thing": another_thing,
+        "first_draft": first_draft,
         "told_to_look": told and not steps,
         "error": error,
     }

@@ -210,6 +210,57 @@ def leads_up_to_a_question(message: str) -> bool:
     return SemanticRouter.is_information_question(said[-1])
 
 
+#: "Can you check the security logs for that window?": what is recorded is to be looked at, and
+#: nothing is to be mended. It was filed as a maintenance request, for a floor.
+_LOOK_IT_UP_RE = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|and|so|then|now|well|please|just|(?:can|could|would|will)\s+you|"
+    r"i(?:'d|\s+would)\s+like\s+(?:you\s+)?to|i\s+(?:want|need)\s+(?:you\s+)?to)\W+)*"
+    r"(?:check|look\s+(?:at|in|into|through|up)|see|search|pull\s+up|show\s+me|read|open|go\s+through|"
+    r"review|consult)\s+(?:in\s+|through\s+)?(?:(?:the|your|its|our|any|all|those|these|that)\s+)?"
+    r"(?:[\w-]+\s+){0,3}?(?:logs?|records?|registers?|history|data|database|readings?|schedules?|"
+    r"calendar|timetable|bookings?|figures|documents?|files)\b"
+    r"(?!\s+(?:port|point|socket|cable|cabinet|cupboard|room|store|centre|center|line|jack)s?\b)",
+    re.IGNORECASE,
+)
+
+
+#: "I need to determine whether the kitchen is closed in the afternoons": a question said as a
+#: statement. It has no word that opens a question where one is looked for.
+_FIND_OUT_RE = re.compile(
+    r"^\W*(?:(?:hi|hello|hey|ok(?:ay)?|and|so|then|now|well|please|sorry|also)\W+)*"
+    r"(?:i|we)(?:\s+(?:am|are|was|were)|['\u2019](?:m|re|d))?(?:\s+(?:just|also|really|only|would|still))*\s+"
+    r"(?:(?:need|want|like|have|trying|try|hoping|looking)\s+to\s+(?:be\s+able\s+to\s+)?"
+    r"(?:know|determine|find\s+out|check|see|understand|work\s+out|learn|confirm|figure\s+out|"
+    r"establish|verify|ask|be\s+sure)|wondering|wonder|curious|unsure|not\s+sure)\b"
+    r"[^.?!]{0,30}?\b(?:if|whether|how|when|where|what|which|who|why)\b",
+    re.IGNORECASE,
+)
+#: "I was wondering if somebody could fix the tap" asks for the repair.
+_SOMEBODY_COULD_RE = re.compile(
+    r"\b(?:some(?:one|body)|any(?:one|body)|you|they|maintenance|the\s+team)\s+(?:could|can|would|will|"
+    r"might)\b|\b(?:could|can)\s+(?:be|get)\s+(?:fixed|repaired|replaced|cleaned|mended)\b",
+    re.IGNORECASE,
+)
+
+
+def wants_to_find_out(message: str) -> bool:
+    """Whether a message says what somebody wants to know, and asks for nothing to be put right."""
+    said = (message or "").strip()
+    if not _FIND_OUT_RE.match(said) or _SOMEBODY_COULD_RE.search(said):
+        return False
+    # "I need to know when it will be mended. The tap is leaking badly." tells of a leak as well.
+    others = [s for s in re.split(r"(?<=[.!?;])\s+", said)[1:] if s.strip()]
+    return not any(says_something_is_wrong(s) or states_a_fault_or_hazard(s) for s in others)
+
+
+def asks_to_look_it_up(message: str) -> bool:
+    """Whether a message asks for a look at what is recorded, and tells of nothing wrong."""
+    said = (message or "").strip()
+    return bool(_LOOK_IT_UP_RE.match(said)) and not (
+        states_a_fault_or_hazard(said) or _TROUBLE_RE.search(said)
+    )
+
+
 # ── 4. an order to log something ────────────────────────────────────────────
 
 #: "Log a fault for it then", "can you report this for me", "file a complaint about the noise".
@@ -274,6 +325,11 @@ _FOR_SOMEBODY_RE = re.compile(
     r"|(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?(?:send\s+(?:someone|somebody|an?\s+engineer)\b"
     r"[\w\s]{0,30}|(?:get|have)\s+(?:it|this|that|them)\s+(?:fixed|sorted|repaired|looked\s+at|checked|"
     r"seen\s+to))"
+    r"|(?:(?:can|could|will|would)\s+you\s+|i\s+need\s+you\s+to\s+)?(?:please\s+)?(?:(?:call|ring|phone|get|"
+    r"fetch|contact|send|ask|order)\s+(?:for\s+)?(?:me\s+|us\s+)?|(?:i|we)\s+need\s+(?=an?\s))"
+    r"(?:an?\s+|the\s+|some\s+)?(?:repair\s*(?:man|men|person|people|er|guy)|handyman|plumber|"
+    r"electrician|engineer|technician|maintenance(?:\s+(?:man|team|person|guy|crew))?|caretaker|"
+    r"janitor|locksmith)s?(?:\s+(?:to\s+come|out|over|round|up|down|in|here))*"
     r")(?:\s+(?:please|then|now|today|soon|for\s+me))*\W*$",
     re.IGNORECASE,
 )
@@ -297,6 +353,12 @@ _LOOK_BACK = 12
 def asks_for_somebody(message: str) -> bool:
     """Whether a message only asks that somebody comes or puts it right, and not what."""
     return bool(_FOR_SOMEBODY_RE.match(message or ""))
+
+
+def whom_to_send_for() -> str:
+    """The reply to a request for a repairer that does not say what is broken."""
+    said = NOTHING_SAID_REPLY.replace("I can record that for", "I can record a fault for", 1)
+    return f"I can't telephone anyone. {said}"
 
 
 def says_something_is_wrong(message: str) -> bool:

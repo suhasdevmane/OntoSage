@@ -54,6 +54,98 @@ def _book():
     return book
 
 
+def test_the_same_facility_on_every_floor_is_shown_once_with_the_others_named():
+    """Six toilets, one for each floor, hid the lift and the ramp behind them."""
+    toilets = [
+        (bm.Entry("topic", f"Toilet - Floor {n}", ["t"], {"says": "x"}), 0.9) for n in range(6)
+    ]
+    ramp = (bm.Entry("topic", "Ramp at the door", ["r"], {"says": "y"}), 0.8)
+    log = (bm.Entry("log:outage", "Lift_1", ["l"], {"asset": "Lift_1"}), 0.79)
+    got = bm.chosen([*toilets, ramp, log])
+    assert [e.name for e, _ in got] == ["Toilet - Floor 0", "Ramp at the door", "Lift_1"]
+    assert got[0][0].shown["others_like_it"] == [f"Toilet - Floor {n}" for n in range(1, 6)]
+    assert "others_like_it" not in got[1][0].shown
+    assert "others_like_it" not in toilets[0][0].shown  # what is kept in the index is not changed
+
+
+def test_a_misspelled_word_is_searched_as_the_building_writes_it():
+    texts = ["Energy use of the mill", "Energy tariff and lighting", "Lighting of the hall"]
+    entries = [bm.Entry("topic", t, [t]) for t in texts]
+    bm._VECTORS.update({t: np.ones(2, np.float32) for t in texts})
+    held = bm._made(entries)
+
+    def is_a_word(word):
+        return word in ("lightning", "tested", "where", "seating")
+
+    assert bm.as_spelled_here(held, "how to cut eneergy use", is_a_word) == "how to cut energy use"
+    assert bm.as_spelled_here(held, "how to cut enregy use", is_a_word) == "how to cut energy use"
+    for asked in ("is the lightning rod tested", "Where is the seating"):
+        assert bm.as_spelled_here(held, asked, is_a_word) == asked
+    # Nothing is put right where no list of words can say that it is wrong.
+    for none in (None, lambda word: None):
+        assert bm.as_spelled_here(held, "how to cut eneergy use", none) == "how to cut eneergy use"
+
+
+def test_a_register_is_also_searched_by_what_the_ontology_says_it_answers():
+    row = types.SimpleNamespace(
+        id="S1", label="LED lamps", fields={"cost": "low"}, shown=lambda: {}
+    )
+    book = types.SimpleNamespace(
+        rows={"SavingMeasure": [row]}, titles={"SavingMeasure": "Saving measure"}
+    )
+    plain = bm.of_registers(book, {"SavingMeasure": "payback, saving"})[0]
+    told = {"SavingMeasure": ["How can the building be made greener?"]}
+    described = bm.of_registers(book, {"SavingMeasure": "payback, saving"}, told)[0]
+    assert described.texts == [
+        *plain.texts,
+        "Saving measure. How can the building be made greener?",
+    ]
+    assert described.shown == plain.shown
+
+
+def test_the_descriptions_are_read_from_the_classes_of_the_ontology(monkeypatch):
+    says = "how much did the lights save? -> SavingMeasure; read measuredSavingPerYear"
+
+    async def sparql(query):
+        assert "ontosage:Record" in query
+        one = {"c": {"value": "http://x.org/v#SavingMeasure"}, "says": {"value": says}}
+        return {"results": {"bindings": [one, one]}}
+
+    got = asyncio.run(bm._described(types.SimpleNamespace(_sparql=sparql)))
+    assert got == {"SavingMeasure": ["how much did the lights save?"]}
+
+    async def fails(query):
+        raise RuntimeError("no graph")
+
+    monkeypatch.setattr(bm, "_PARTS", {})
+    monkeypatch.setattr(bm, "_MISSED", set())
+    tools = types.SimpleNamespace(_sparql=fails)
+    got = asyncio.run(bm.part("descriptions", lambda: bm._described(tools), {}))
+    assert got == {} and bm._MISSED == {"descriptions"}
+
+
+def test_a_misspelt_question_is_put_right_with_the_index_in_hand(monkeypatch):
+    monkeypatch.setattr(bm, "_KEPT", {})
+    assert bm.put_right("how to cut eneergy use") == "how to cut eneergy use"
+    texts = ["Energy use of the mill", "Energy tariff and lighting"]
+    bm._VECTORS.update({t: np.ones(2, np.float32) for t in texts})
+    held = bm._made([bm.Entry("topic", t, [t]) for t in texts])
+    monkeypatch.setattr(bm, "_KEPT", {"shelf": held, "is_a_word": lambda word: False})
+    assert bm.put_right("how to cut eneergy use") == "how to cut energy use"
+
+
+@pytest.mark.parametrize(
+    "question, telling",
+    [
+        ("Can you please guide me to the nearest washroom?", "nearest washroom"),
+        ("washroom floor 3", ""),  # it is short already
+        ("What is it?", ""),
+    ],
+)
+def test_a_question_is_also_searched_by_its_telling_words(question, telling):
+    assert bm.in_its_telling_words(question) == telling
+
+
 LOGS = {
     "outage": [
         {
@@ -221,6 +313,70 @@ def test_only_a_new_text_is_embedded(monkeypatch):
     assert asked[first:] == ["a new topic"]
 
 
+@pytest.fixture
+def renewed(monkeypatch):
+    """Renew an index of one row and one topic, whose topics may not answer."""
+    monkeypatch.setattr(bm, "_file", lambda: None)
+    for name in ("_VECTORS", "_PARTS", "_KEPT"):
+        monkeypatch.setattr(bm, name, {})
+    monkeypatch.setattr(bm, "_MISSED", set())
+    embedded = []
+
+    async def counting(texts):
+        embedded.extend(texts)
+        return await _embed(texts)
+
+    def _renew(answers=True):
+        async def _topics():
+            if not answers:
+                raise TimeoutError
+            return [bm.Entry("topic", "Quiet room", ["a quiet room to pray"])]
+
+        async def _all(_tools):
+            row = bm.Entry("register", "Green roof", ["a green roof of sedum"])
+            return [row] + await bm.part("topics", _topics, [])
+
+        monkeypatch.setattr(bm, "everything", _all)
+        embedded.clear()
+        asyncio.run(bm.warm(types.SimpleNamespace(), counting))
+        held = [e.name for e in bm._KEPT["shelf"].entries]
+        due_in = bm._KEPT_S - (bm.time.monotonic() - bm._KEPT["at"])
+        return held, list(embedded), due_in
+
+    return _renew
+
+
+def test_a_part_that_does_not_answer_stays_as_it_was(renewed):
+    """A slow store cost the index all its topics, and their vectors were worked out again."""
+    held, embedded, due_in = renewed()
+    assert held == ["Green roof", "Quiet room"] and len(embedded) == 2 and due_in > 800
+    held, embedded, due_in = renewed(answers=False)
+    assert held == ["Green roof", "Quiet room"] and embedded == []
+    assert due_in <= bm._AGAIN_S  # and it is asked again soon
+    held, embedded, due_in = renewed()
+    assert held == ["Green roof", "Quiet room"] and embedded == [] and due_in > 800
+
+
+def test_a_part_never_read_is_left_out_and_asked_for_again(renewed):
+    held, _embedded, due_in = renewed(answers=False)
+    assert held == ["Green roof"] and due_in <= bm._AGAIN_S
+    held, embedded, _due_in = renewed()
+    assert held == ["Green roof", "Quiet room"] and embedded == ["a quiet room to pray"]
+
+
+def test_a_renewal_that_fails_keeps_the_index_and_waits(renewed, monkeypatch):
+    """Each question began another one while the store was down."""
+    renewed()
+
+    async def _down(_tools):
+        raise TimeoutError
+
+    monkeypatch.setattr(bm, "everything", _down)
+    asyncio.run(bm.warm(types.SimpleNamespace(), _embed))
+    assert len(bm._KEPT["shelf"].entries) == 2
+    assert 0 < bm._KEPT_S - (bm.time.monotonic() - bm._KEPT["at"]) <= bm._AGAIN_S
+
+
 def test_vectors_are_kept_on_disk(monkeypatch, tmp_path):
     monkeypatch.setattr(bm, "_file", lambda: tmp_path / "kept.npz")
     monkeypatch.setattr(bm, "_VECTORS", {})
@@ -313,6 +469,38 @@ def test_a_question_about_readings_or_a_follow_up_needs_a_nearer_find(
     assert bool(out) is made
 
 
+@pytest.mark.parametrize(
+    "question, follows, found, first",
+    [
+        ("do you have to be very intelligent", False, False, ["what_can_be_done"]),
+        ("How do you stay polite?", False, False, ["what_can_be_done"]),
+        ("do you have a pool?", False, True, [tb.SEARCH]),
+        ("do you have to be let in there?", True, False, []),
+        ("is it far to walk?", False, False, []),
+    ],
+)
+def test_a_question_to_the_assistant_begins_with_what_it_can_do(
+    monkeypatch, question, follows, found, first
+):
+    """ "Do you have to be very intelligent?" was looked for as a record of that name."""
+
+    async def _measured(_tools, _question):
+        return {}
+
+    async def _nearest(_tools, _text, least=0.0):
+        return []
+
+    monkeypatch.setattr(sa, "_what_is_measured", _measured)
+    monkeypatch.setattr(sa.by_meaning, "nearest", _nearest)
+
+    class Box:
+        async def search_everything(self, _text):
+            return {"status": tb.OK if found else tb.NOTHING_MATCHED}
+
+    got = asyncio.run(sa._found_by_meaning(Box(), question, follows))
+    assert [tool for tool, _ in got] == first
+
+
 def test_a_few_words_that_go_on_are_not_searched_for_alone(monkeypatch):
     """After a question on doors, "what about September?" was answered with September's waste."""
 
@@ -392,3 +580,50 @@ def test_a_place_the_text_gives_already_is_not_given_again():
     assert "location" not in entry.shown
     [entry] = bm.of_topics([_fact(label="First aid", answer=says, location="Room 7.31")])
     assert entry.shown["location"] == "Room 7.31"
+
+
+def test_a_row_shown_names_the_others_like_it_and_not_a_list_of_events():
+    def row(source, name):
+        return bm.Entry(source, name, [name], {"name": name}, "")
+
+    exits = [row("FireSafetyAsset", f"Fire exit - Floor {n} North") for n in range(1, 4)]
+    ground = row("place", "Fire Exit, Ground Floor North")
+    trips = [row("AlarmEvent", f"Breaker trip - panel floor {n}") for n in (1, 1, 2, 3)]
+    cycles = [row("ComplianceCheck", f"Fire door inspection (cycle -{n})") for n in range(3)]
+    everything = [*exits, ground, *trips, *cycles]
+
+    got = dict(
+        (e.name, e.shown)
+        for e, _ in bm._with_the_rows_like_them(
+            [(ground, 0.9), (exits[0], 0.8), (trips[0], 0.7), (cycles[0], 0.6)], everything
+        )
+    )
+    assert got[ground.name]["others_like_it"] == [exits[1].name, exits[2].name]
+    assert "others_like_it" not in got[exits[0].name]  # named once
+    assert "others_like_it" not in got[trips[0].name]
+    assert "others_like_it" not in got[cycles[0].name]
+    assert "others_like_it" not in ground.shown
+
+
+def test_a_heading_that_leads_does_not_push_out_the_row_that_answers():
+    """ "How often are the air filters changed?" was shown the heading of the schedule alone."""
+    heading = bm.Entry("ServiceSchedule", "Planned service", ["x"], {"rows": 25, "fields": "x"}, "")
+    change = bm.Entry("ServiceSchedule", "Filter change", ["x"], {"id": "SVC-11"}, "")
+    lift = bm.Entry("ServiceSchedule", "Lift service", ["x"], {"id": "SVC-02"}, "")
+    got = [e.name for e, _ in bm.chosen([(heading, 1.03), (change, 0.82), (lift, 0.63)])]
+    assert got == ["Planned service", "Filter change"]
+    assert [e.name for e, _ in bm.chosen([(heading, 1.03)])] == ["Planned service"]
+
+
+def test_one_entry_far_ahead_does_not_hide_what_comes_right_behind_it():
+    """ "Accessible in an emergency?" was shown one group of people and no provision (0.98, 0.78)."""
+    ahead = (bm.Entry("StakeholderGroup", "People who need a level way", [""]), 0.98)
+    behind = [(bm.Entry("place", f"Refuge {n}", [""]), 0.79 - n / 100) for n in range(3)]
+    behind += [(bm.Entry("rule", f"Rule {n}", [""]), 0.76 - n / 100) for n in range(3)]
+    far = (bm.Entry("log", "Far", [""]), 0.70)
+    names = [e.name for e, _ in bm.chosen([ahead, *behind, far])]
+    assert len(names) == bm._AT_LEAST and names[0] == "People who need a level way"
+    assert "Refuge 0" in names and "Rule 0" in names and "Far" not in names
+    # As many near ones as before are shown where there are enough of them.
+    near = [(bm.Entry(f"s{n}", f"N{n}", [""]), 0.98 - n / 100) for n in range(9)]
+    assert len(bm.chosen(near)) == bm._SHOWN

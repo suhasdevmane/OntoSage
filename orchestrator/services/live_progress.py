@@ -101,6 +101,8 @@ _DOING = {
     "query_tables": "Working through the records",
     "do_they_move_together": "Comparing the {what} with another reading",
     "what_else_changed": "Looking for what else changed",
+    "find_spikes": "Looking for sudden rises of {what}{there}",
+    "is_it_running": "Checking what runs: {what}",
     "what_is_wrong_now": "Checking what is wrong at the moment",
     "what_is_due": "Checking what is due",
     "what_changed": "Checking what has changed",
@@ -121,7 +123,7 @@ def _plain(value: Any) -> str:
 def doing(tool: str, arguments: Optional[Dict[str, Any]]) -> str:
     """One lookup in a person's words, as it starts."""
     given = arguments if isinstance(arguments, dict) else {}
-    named = ("quantity", "register", "kind", "text", "name", "about")
+    named = ("quantity", "register", "kind", "text", "name", "about", "what")
     what = next((_plain(given[k]) for k in named if given.get(k)), "")
     if given.get("register"):
         what = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", what).lower()  # the class name, "WorkOrder"

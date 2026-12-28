@@ -158,6 +158,58 @@ def recommended(
     return out
 
 
+def _how_far_out(where: Dict[str, str]) -> str:
+    """Whether every room, most or a few are outside, from where the figures of the rooms lie."""
+    out = {name for name, said in where.items() if said != "inside it"}
+    if len(out) == len(where):
+        return "in every room" if "lowest_room_is" in where else ""
+    if "average_is" in out:
+        return "on average, though not in every room"
+    return "only in some rooms: the average is inside the range"
+
+
+def all_in_all(parts: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The verdict on a reading made of several: what is outside its range, how far, and what is not.
+
+    With PM2.5 above its limit in every room of a building, the air was called "within acceptable
+    ranges in most rooms": eight pollutants, each with three figures and a range, were left for
+    the model to sum up (28 December 2026).
+    """
+    outside: List[str] = []
+    inside: List[str] = []
+    unjudged: List[str] = []
+    for part in parts:
+        name, held = str(part.get("quantity") or ""), part.get("recommended_range") or {}
+        where = {k: str(v) for k, v in held.items() if k.endswith("_is")}
+        if not where or "to" not in held:
+            unjudged.append(name)
+            continue
+        out = {said for said in where.values() if said != "inside it"}
+        if not out:
+            inside.append(name)
+            continue
+        ends = [part.get(k) for k in ("lowest_room", "highest_room")]
+        read = [e.get("value") for e in ends if isinstance(e, dict)]
+        of = f"{read[0]:g} to {read[1]:g}" if len(read) == 2 else f"{part.get('value', '')}"
+        limit = f"{held['to']:g}" if "above it" in out else f"{held.get('from', 0):g}"
+        side = " and ".join(sorted(said.split()[0] for said in out))
+        said = (
+            f"{name} is {side} the recommended {limit} {held.get('unit', '')} {_how_far_out(where)}"
+        )
+        outside.append(f"{said.strip()}{f' ({of})' if of else ''}")
+    if not (outside or inside):
+        return {}
+    return {
+        "verdict": (
+            f"not all as recommended: {'; '.join(outside)}"
+            if outside
+            else "all that can be judged is as recommended"
+        ),
+        **({"as_recommended": inside} if inside and outside else {}),
+        **({"no_limit_is_held_for": unjudged} if unjudged else {}),
+    }
+
+
 #: The units under which a store keeps 0 and 1.
 _ON_OFF = frozenset({"binary", "bool", "boolean", "on/off", "0/1"})
 

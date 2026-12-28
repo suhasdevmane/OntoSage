@@ -2210,6 +2210,13 @@ Return ONLY the JSON object.
             return
         if not (user_query or "").strip():
             return
+        from orchestrator.services.agent import first_attempt
+
+        if str(result.get("intent") or "").startswith("general") and first_attempt.searches_first():
+            # The loop looks through the same documents before a general answer is given. Named
+            # a question for the documents here, one about an ontology in general ended at "this
+            # is not recorded in the building".
+            return
         try:
             from orchestrator.agents.capability_agent import _search_documents
 

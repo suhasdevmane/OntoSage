@@ -153,8 +153,8 @@ TOOLS: List[Dict[str, Any]] = [
                 "type": "string",
                 "enum": ["too_high", "too_low", "not_said"],
                 "description": "When they gave no number. too_high: they said too high, too hot, "
-                "too humid, stuffy, unsafe or over the limit. too_low: too cold, too dry, too "
-                "dark. not_said: neither.",
+                "too humid, stuffy, unhealthy, unsafe, bad, poor or over the limit. too_low: too "
+                "cold, too dry, too dark. not_said: neither.",
             },
             "unit": {"type": "string", "description": "The unit of the number, if they said one."},
             "for_minutes": {
@@ -339,8 +339,8 @@ def _figure(value: float, unit: str = "") -> str:
     return f"{shown}{unit}" if unit.startswith(("°", "%")) else f"{shown} {unit}"
 
 
-def _recommended(specs: Sequence[Any], unit: str) -> Optional[Dict[str, Any]]:
-    held = (judgement.recommended(str(getattr(s, "name", "")), unit, {}) for s in specs)
+def _recommended(names: Sequence[str], unit: str) -> Optional[Dict[str, Any]]:
+    held = (judgement.recommended(str(name), unit, {}) for name in names)
     return next((h for h in held if h), None)
 
 
@@ -425,7 +425,7 @@ def _not_there(stop: Dict[str, Any], place: str, quantity: str) -> str:
     if status == tb.NOT_FOUND:
         near = stop.get("rooms_with_the_nearest_numbers") or []
         return (
-            f"I have set nothing: this building's model has no place called '{place}'."
+            f"I have set nothing: I find no room or area called '{place}' with a reading to watch."
             + (f" The nearest numbers are {', '.join(map(str, near[:4]))}." if near else "")
             + " Which place should I watch?"
         )
@@ -552,7 +552,10 @@ async def _set(
         for h in held
         if h["uuid"] in newest and newest[h["uuid"]].possible
     ]
-    limits = _recommended(specs, unit)
+    # The words may find a "tvoc_level", and the limit is held under the building's own "tvoc".
+    book = await tools._map()
+    own = sorted({n for p in points[:20] for n in book.quantities_of(p)})
+    limits = _recommended([*(str(getattr(s, "name", "")) for s in specs), *own], unit)
     limit, whose = _the_limit(order, unit, limits, above, [message, *said_before])
     if limit is None:
         return _asks_for_the_value(quantity, said, unit, whose, limits, readings, tools.tz), True
@@ -614,6 +617,12 @@ def _any_of(said: str, n: int) -> str:
     return f"any of the {n} places with a sensor for it ({said})"
 
 
+#: Quantities whose reading is a number of people.
+_COUNTED_RE = re.compile(
+    r"\b(?:occup\w*|people|persons?|crowd\w*|head\s?count|busy|full)\b|_count\b", re.I
+)
+
+
 def _the_limit(
     order: Dict[str, Any],
     unit: str,
@@ -628,6 +637,12 @@ def _the_limit(
     given = order.get("limit") != "recommended" and isinstance(value, (int, float))
     if given and not isinstance(value, bool) and _was_said(float(value), texts):
         frm = _spelt(str(order.get("unit") or ""), unit)
+        share = frm == "%" or bool(
+            re.search(rf"\b{float(value):g}\s*(?:%|per\s?cent)", texts[0], re.I)
+        )
+        if share and unit != "%" and _COUNTED_RE.search(str(order.get("quantity") or "")):
+            # "Less than 20 % occupied" would be watched as fewer than 20 people.
+            return None, "People are counted there, and I cannot turn a percentage into a number. "
         if not frm or not unit or frm == unit:
             return float(value), ""
         got = units.convert(float(value), frm, unit)

@@ -1,9 +1,10 @@
 # Plan, 24 December 2026 (v3, revised 25 December): one conversational agent over a building's data, measured on three buildings
 
-**Status: direction agreed by the owner on 24 December; order of work revised on 25 December after a review
-(section 0d). W0 and W6 are done; S1 is next.** The evidence in sections 1 to 4 is v2's and still stands;
-sections 5 and 6 are new. Product code changed so far is behind flags that default to off, except the
-record-only answer kind. Nothing is committed. Effort is in working days; the owner places the dates.
+**Status, 28 December: W0, W6 and S1 are done; S3 and S5 are built and measured on the three buildings; charts and
+files (S6) are built. Section 0a is the record and the table in section 6 says what is owed.** Direction agreed by the
+owner on 24 December; order of work revised on 25 December after a review (section 0d). The evidence in sections 1 to 4
+is v2's and still stands; sections 5 and 6 are the revised plan. Every new part is behind a flag that is off in the
+code and on in the three buildings' settings. Effort is in working days; the owner places the dates.
 
 Scope: the system. The documentation site and the article follow; section 8 says what this hands to them.
 
@@ -80,6 +81,15 @@ Scope: the system. The documentation site and the article follow; section 8 says
 | 27 Dec | **S5: three more sets of conversations, first pass, graded by the developer.** The fourteenth, unseen, on bldg2: about 18 of 37 turns good. The thirteenth on bldg2, which had been tuned on bldg3: about 28 of 37. **The fifteenth, unseen, on Abacws: about 25 of 35 (71 %)**, against 17 of 46 for the first unseen set there the same morning. The two sets are of different questions, so the difference is a sign and not a measurement. The worst faults: a contract that had ended told as paying for a breakdown today, expired contracts counted by their mark only, two meters mixed in one comparison, hours counted over a limit nobody gave, and the jobs of four other machines given as the lift's history (BUG-2421 to BUG-2450). Asked again after the fixes the failed turns are right, which is no rate for new questions. |
 | 27 Dec | **S5: the regression gate on the evening's code, on Abacws.** 48 of 51 as recorded; the three flagged were read. Two are known misreadings by the gate (a question about an earlier answer asked with no earlier answer, and a refusal worded as an answer). The third, whether the building meets every regulation, rightly gave no yes or no but said that nothing else was recorded while fire safety checks were overdue. That was mended after the gate and asked again by hand (BUG-2454). |
 | 27 Dec | **S5: rooms that were too hot, cold, humid or stuffy, and the gate again.** "Which rooms were too hot last week?" fell from up to 115 s to 12 s, and its follow-ups now keep the reading (BUG-2456). The same work found a worse fault: asked which rooms on a floor were over a limit, the floor's own sensor answered "none of the rooms" where 53 rooms had been (BUG-2457; one room counted by hand in the store and the same). The regression gate was run a second time on this code: 48 of 51 as recorded, the same three flagged, and all three answers are right when read. |
+| 28 Dec | **Third autonomous round: how it was judged.** Questions are drawn from 4,200 of the pre-development survey that are kept for development (no sealed half among them) by one script (`scripts/keyed_bench/fresh.py`), so every set has the same make-up: 40 single questions and 10 conversations of 4 turns. Every score is a row of `tasks/SCORES.csv`. A set `held1` of 110 turns was answered by the code this round began with and put away unread. |
+| 28 Dec | **Three unseen sets, first pass, graded by the developer.** Good, partial, bad of 80 turns: `d1` on the code of the start 53, 17, 10 (66 %); `d2` after the causes of `d1` were mended 45, 25, 10 (56 %); `d3` after those of `d2` 45, 22, 13 (56 %). The right source was reached in 70, 67 and 66 of 80. **Mending what one set shows does not raise the share on the next.** Of the 35 weak turns of `d3`, 4 went to a wrong lane, about 9 read a wrong source and about 21 had the right record in hand and told it badly. |
+| 28 Dec | **The draft read again by the same model** (`AGENT_REREADS_ITS_ANSWER`), measured on `d3`: it changed 15 of 72 drafts, 5 for the better, 6 for the worse and 4 neither way, for 4.5 s a turn. It is off. |
+| 28 Dec | **A fourth unseen set on building 1, and one on each of the others.** `d4`, building 1, after the causes of `d3`: 46, 24, 10 of 80 (58 %), the right source in 68. `e2`, building 2, never asked before: 25, 14, 1 of 40 (62 %), the right source in 37. `e3`, building 3, never asked before: 26, 8, 6 of 40 (65 %), the right source in 36. The two synthetic buildings do as well as the real one, on the same code and with no building named in it. |
+| 28 Dec | **What did not help, and is off or gone**: the model's reading of its own draft; a rule against "you" in every answer; a reminder beside the question; the model's high effort setting; worked examples beside the question (`AGENT_EXAMPLES_ENABLED`). Each was measured on questions already asked, and none did better than leaving it out. |
+| 28 Dec | **What changed in the lookups**: `is_it_running` reads whether equipment runs from its own readings; quiet places, spikes, use by hour, and a saving idea looked up before it is filed; the functions a building has or lacks (`ontosage:BuildingFunction`, 104, 98 and 96 rows) with "(NOT in this building)" said in the name; readings set against the recommended limit in one verdict; closed water loops kept apart from water used; the peak of a day not yet over called so. Tracker: BUG-2476 to BUG-2576. |
+| 28 Dec | **The set held back, answered by both versions and graded blind** (`held1`, 50 single questions and 15 conversations, 110 turns). The code this round began with: 68 good, 30 partial, 12 bad (62 %). The code after the round: 84, 15, 11 (76 %). Paired, 23 turns are good only at the end and 7 only at the start (exact p 0.005); with a conversation as one unit 20 and 5 (p 0.004). Single questions rose from 31 to 41 of 50, conversation turns from 37 to 43 of 60, and the second rise alone is not significant (p 0.21). Limits: one grader, who is the developer; some answers gave away their side by the clock times in them; the code and the synthetic data changed together; and the level (76 %) is not to be set beside `d1` to `d4`, which were graded alone. The evidence is the difference. |
+| 28 Dec | **What `held1` still got wrong, by cause, mended after it was graded**: a question said as a statement was filed as a repair; "who should I talk to" was read as an order for a document; a general question was refused for holding the word "the"; an alert on how crowded a place is was denied, or sent to the helpdesk; a yearly target was compared with one meter reading; and 20 % would have been watched as 20 people. BUG-2568 to BUG-2576. The questions were asked again as a check, which is not a score. |
+| 28 Dec | **The benchmark and the regression gate on the final code of the round, on Abacws** (one run each, questions already seen). Benchmark `s34`: the scorer calls 129 of 131 turns with data supported (part A 60 of 62, part B 69 of 69) and 14 of 15 turns without data rightly refused, none invented; the three it does not accept were read by hand and are right ("12 recorded, of those 2 are defective" against a key of 2, a "yes" after the question was repeated, and a refusal in other words). Only those three were read by hand. Median 15.7 and 22.5 s, on a slow model server. Gate: 48 of 51 as recorded, the three known misreadings (#37, #68, #70) read and right. |
 
 W0 was finished when: the six baseline runs were scored; the scorer's agreement with a hand read of
 run 1 was printed; the owner has read the sealed phrasings
@@ -610,12 +620,12 @@ does.
 | W0 benchmark, W6 housekeeping | 3.5 | done |
 | S1 make the loop sound | 1 | done |
 | S2 benchmark part B | 2 | drawn, asked and scored; three clean runs of the final code are owed |
-| S3 bldg2 and bldg3 | 2 | next |
+| S3 bldg2 and bldg3 | 2 | done: both benchmarked, and an unseen set asked on each |
 | S4 catalogue | 1.5 | built with S1, tried on bldg1 only |
-| S5 loop first, conversation | 4.5 | built; last unseen set and eight conversations being asked |
-| S6 what the loop cannot do | 2 | |
-| S7 fit to run | 1 | |
-| S8 final run | 1.5 | |
+| S5 loop first, conversation | 4.5 | built; the held-back set of 28 December is the last measurement |
+| S6 what the loop cannot do | 2 | charts and files built; the rest open |
+| S7 fit to run | 1 | open |
+| S8 final run | 1.5 | owed; the owner reads the sealed phrasings first |
 | **Total** | **19** | one day of slack |
 
 If a step overruns, cut S6, then the memory part of S5. **Never cut S2, S3 or S8.** S2 and S3 are what turn a good

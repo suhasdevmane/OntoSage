@@ -26,6 +26,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from . import by_meaning
 from .catalogue import Kept, Place, RunQuery, bindings
 from .registers import _FILING, Record, Registers, _joined, plain, words
 
@@ -406,6 +407,29 @@ class Facilities:
 
 
 _FACILITIES = Kept("facilities", lambda f: True)
+
+
+#: Words that say what a place is like, or that it is a place.
+_ANY_PLACE = by_meaning.stems(
+    "open quiet public shared small large free available area areas space spaces room rooms place "
+    "places zone zones spot spots general common informal"
+)
+
+
+def placed_by_name(phrase: str, placed: Dict[str, List[str]]) -> Dict[str, str]:
+    """Room IRI -> facility, for the facilities whose own name has what a phrase asks for.
+
+    "Study areas" were found and "quiet study" was not, so "where is the least crowded place to
+    study?" was told that no room is recorded as such (28 December 2026).
+    """
+    wanted = by_meaning.stems(phrase) - _ANY_PLACE
+    out: Dict[str, str] = {}
+    for label, rooms in placed.items() if wanted else ():
+        # "Study area — Room 1.08 — Computer Laboratory": what it is, before where.
+        if wanted <= by_meaning.stems(re.split(r"\s+[\u2014\u2013-]\s+", label)[0]):
+            for iri in rooms:
+                out.setdefault(iri, label)
+    return out
 
 
 async def facility_rooms(run: RunQuery, key: str) -> Dict[str, List[str]]:

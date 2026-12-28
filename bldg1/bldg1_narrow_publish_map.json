@@ -3097,6 +3097,17 @@
     "uuid": "17ab57e7-6126-569b-b3af-e354f74e4502",
     "value_col": "occupancy"
   },
+  "17f20775-6957-5dc2-aa65-ef3a8b6b6f9e": {
+    "band_from": "2026-12-28",
+    "dec": 0,
+    "hi": 60.0,
+    "label": "Outdoor ozone, roof",
+    "lo": 0.0,
+    "sensor": "Roof_Air_Ozone",
+    "table": "outdoor_air_data",
+    "uuid": "17f20775-6957-5dc2-aa65-ef3a8b6b6f9e",
+    "value_col": "generic"
+  },
   "17f3fa79-fec4-bc2f-615e-4510ad7c78f0": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 0,
@@ -5217,6 +5228,17 @@
     "table": "pm25_data",
     "uuid": "29b461a0-6a54-5de8-a7af-bb7ed4034fb1",
     "value_col": "pm25"
+  },
+  "29ba2ab1-121b-5618-91f4-cba48d9c584a": {
+    "band_from": "2026-12-28",
+    "dec": 1,
+    "hi": 200.0,
+    "label": "Supply current, phase 2",
+    "lo": 40.0,
+    "sensor": "Main_Supply_Current_L2",
+    "table": "power_quality_data",
+    "uuid": "29ba2ab1-121b-5618-91f4-cba48d9c584a",
+    "value_col": "generic"
   },
   "29cbbb5c-4cc5-5259-b76d-b1c4211c76fe": {
     "label": "Room 4.59 \u2014 Research Laboratory noise [dB]",
@@ -12640,6 +12662,17 @@
     "uuid": "69610f41-af6b-5685-b722-92c16464448b",
     "value_col": "kwh"
   },
+  "6961cb6b-dca3-52df-b25d-89a3aa5e64cb": {
+    "band_from": "2026-12-28",
+    "dec": 1,
+    "hi": 200.0,
+    "label": "Supply current, phase 1",
+    "lo": 40.0,
+    "sensor": "Main_Supply_Current_L1",
+    "table": "power_quality_data",
+    "uuid": "6961cb6b-dca3-52df-b25d-89a3aa5e64cb",
+    "value_col": "generic"
+  },
   "697127e4-619f-b9bf-fdb6-a54ce9397a2e": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 2,
@@ -16205,6 +16238,17 @@
     "uuid": "8475adb2-f201-5ec2-b38a-293b74e7442f",
     "value_col": "occupancy"
   },
+  "848eee9c-fd79-5865-a902-11f514973e3c": {
+    "band_from": "2026-12-28",
+    "dec": 3,
+    "hi": 0.99,
+    "label": "Supply power factor",
+    "lo": 0.9,
+    "sensor": "Main_Supply_Power_Factor",
+    "table": "power_quality_data",
+    "uuid": "848eee9c-fd79-5865-a902-11f514973e3c",
+    "value_col": "generic"
+  },
   "84a71841-4b02-53ae-a810-0442927adaae": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 0,
@@ -17335,6 +17379,17 @@
     "uuid": "8d4f543c-e402-8479-1e36-0f65718eb851",
     "value_col": "generic"
   },
+  "8d589f4a-b206-5180-9665-37063d6e8d99": {
+    "band_from": "2026-12-28",
+    "dec": 2,
+    "hi": 50.1,
+    "label": "Supply frequency",
+    "lo": 49.9,
+    "sensor": "Main_Supply_Frequency",
+    "table": "power_quality_data",
+    "uuid": "8d589f4a-b206-5180-9665-37063d6e8d99",
+    "value_col": "generic"
+  },
   "8d600690-4746-5ae6-9954-761736efd225": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 2,
@@ -17646,6 +17701,17 @@
     "sensor": "Air_Temperature_Sensor_3.52",
     "table": "sensor_data_floors04",
     "uuid": "8f92f3af-019c-9331-eeb3-3d94b2d41df9",
+    "value_col": "generic"
+  },
+  "8fd29c2a-040a-5610-857b-e38be616cfbd": {
+    "band_from": "unknown: this band predates the valid-from stamp",
+    "dec": 1,
+    "hi": 243.0,
+    "label": "Supply voltage, phase 1",
+    "lo": 229.0,
+    "sensor": "Main_Supply_Voltage_L1",
+    "table": "power_quality_data",
+    "uuid": "8fd29c2a-040a-5610-857b-e38be616cfbd",
     "value_col": "generic"
   },
   "8ff47ad0-148c-5739-a0da-312bdf4ebc44": {
@@ -19719,6 +19785,17 @@
     "uuid": "a23d52f9-c52d-50ae-98a2-2a51ef1e817a",
     "value_col": "co2_ppm"
   },
+  "a297f1eb-d95d-5ae5-952a-9576363094cf": {
+    "band_from": "2026-12-28",
+    "dec": 0,
+    "hi": 40.0,
+    "label": "Outdoor nitrogen dioxide, roof",
+    "lo": 5.0,
+    "sensor": "Roof_Air_NO2",
+    "table": "outdoor_air_data",
+    "uuid": "a297f1eb-d95d-5ae5-952a-9576363094cf",
+    "value_col": "generic"
+  },
   "a2a70729-06c8-515e-b19a-535e6cb8feeb": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 0,
@@ -21234,6 +21311,17 @@
     "uuid": "afcd2e81-096a-5366-9d7f-ed0140510689",
     "value_col": "occupancy"
   },
+  "afdaf13f-ec70-5fbc-8eef-bdd9e5dda063": {
+    "band_from": "2026-12-28",
+    "dec": 0,
+    "hi": 35.0,
+    "label": "Outdoor PM2.5, roof",
+    "lo": 2.0,
+    "sensor": "Roof_Air_PM25",
+    "table": "outdoor_air_data",
+    "uuid": "afdaf13f-ec70-5fbc-8eef-bdd9e5dda063",
+    "value_col": "generic"
+  },
   "affa4ebd-fa5d-59d9-aa70-3c4cff06d2fb": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 0,
@@ -21883,6 +21971,17 @@
     "uuid": "b5dbd519-d27f-5316-bc35-ccbd142943cc",
     "value_col": "occupancy"
   },
+  "b5fe583d-5d3b-58b0-b4b1-405ebfdda33c": {
+    "band_from": "2026-12-28",
+    "dec": 0,
+    "hi": 1200.0,
+    "label": "Outdoor carbon dioxide, roof",
+    "lo": 400.0,
+    "sensor": "Roof_Air_CO2",
+    "table": "outdoor_air_data",
+    "uuid": "b5fe583d-5d3b-58b0-b4b1-405ebfdda33c",
+    "value_col": "generic"
+  },
   "b5fecdc2-43ab-f93a-df18-e1301f203937": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 2,
@@ -22398,6 +22497,17 @@
     "table": "light_data",
     "uuid": "b90f4e93-4b69-51f4-be1c-05128da19eab",
     "value_col": "lux"
+  },
+  "b940bb15-6018-57eb-952f-1f1052e8dbcf": {
+    "band_from": "2026-12-28",
+    "dec": 1,
+    "hi": 200.0,
+    "label": "Supply current, phase 3",
+    "lo": 40.0,
+    "sensor": "Main_Supply_Current_L3",
+    "table": "power_quality_data",
+    "uuid": "b940bb15-6018-57eb-952f-1f1052e8dbcf",
+    "value_col": "generic"
   },
   "b95ce1e8-46c4-5a1a-91c9-c1cc4d2963e9": {
     "band_from": "unknown: this band predates the valid-from stamp",
@@ -26244,6 +26354,17 @@
     "uuid": "d657cbfb-5041-5eb9-b081-72595b5ff5c3",
     "value_col": "vib_mm_s"
   },
+  "d67ae545-b991-5290-8bff-6cabf7df3096": {
+    "band_from": "unknown: this band predates the valid-from stamp",
+    "dec": 1,
+    "hi": 243.0,
+    "label": "Supply voltage, phase 3",
+    "lo": 229.0,
+    "sensor": "Main_Supply_Voltage_L3",
+    "table": "power_quality_data",
+    "uuid": "d67ae545-b991-5290-8bff-6cabf7df3096",
+    "value_col": "generic"
+  },
   "d688026b-daaa-5550-aff9-3a384ccf4127": {
     "band_from": "unknown: this band predates the valid-from stamp",
     "dec": 0,
@@ -27251,6 +27372,17 @@
     "table": "contact_data",
     "uuid": "e00759f1-c39e-53bb-acf0-13d5cefff79f",
     "value_col": "contact"
+  },
+  "e028a5d3-a6ca-59dc-86ea-cfbaa569673e": {
+    "band_from": "2026-12-28",
+    "dec": 0,
+    "hi": 35.0,
+    "label": "Outdoor PM10, roof",
+    "lo": 2.0,
+    "sensor": "Roof_Air_PM10",
+    "table": "outdoor_air_data",
+    "uuid": "e028a5d3-a6ca-59dc-86ea-cfbaa569673e",
+    "value_col": "generic"
   },
   "e056bab9-a560-5094-988d-5801e12598b9": {
     "band_from": "unknown: this band predates the valid-from stamp",
@@ -30929,6 +31061,17 @@
     "table": "contact_data",
     "uuid": "fd63d9b7-49e7-5c92-bb41-552f7a6ab390",
     "value_col": "contact"
+  },
+  "fd6b690b-ef10-5f6d-a3b6-601604bac885": {
+    "band_from": "unknown: this band predates the valid-from stamp",
+    "dec": 1,
+    "hi": 243.0,
+    "label": "Supply voltage, phase 2",
+    "lo": 229.0,
+    "sensor": "Main_Supply_Voltage_L2",
+    "table": "power_quality_data",
+    "uuid": "fd6b690b-ef10-5f6d-a3b6-601604bac885",
+    "value_col": "generic"
   },
   "fd7537ca-8457-54f2-956a-37281bbf1355": {
     "band_from": "unknown: this band predates the valid-from stamp",

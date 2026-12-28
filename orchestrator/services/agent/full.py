@@ -13,6 +13,7 @@ the result says how many rooms have none.
 
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Optional, Sequence, Tuple
 
 #: The unit a count of people has in this package's results.
@@ -21,6 +22,19 @@ PEOPLE = "people"
 NOTE = (
     "places left are the seats or the capacity recorded for a room, less the people counted in "
     "it; desks are not recorded one by one, and a room without a recorded number is left out"
+)
+
+
+#: Asked for the rooms with more people than they hold, and not for the busiest.
+OVER_FULL_RE = re.compile(
+    r"\bover[\s-]?(?:crowd\w*|full|filled|capacity|occupied|occupancy)|\btoo\s+(?:full|crowded|"
+    r"many\s+people)|\b(?:above|beyond|exceed\w*|more\s+(?:people\s+)?than)\b[^.?!]{0,40}"
+    r"\b(?:capacity|holds?|seats?)\b",
+    re.IGNORECASE,
+)
+OVER_FULL = (
+    "overcrowded means more people than the room is recorded to hold: name only the rooms of "
+    "'rooms_with_more_people_than_they_hold'. A room that is exactly full is not one of them"
 )
 
 

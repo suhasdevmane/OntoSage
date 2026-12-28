@@ -1683,6 +1683,15 @@ def _first_sentence_declines(text: str) -> bool:
     return bool(_DECLINE_FIRST_SENTENCE_RE.search(first))
 
 
+def _found_by_the_loop(results: Dict[str, Any]) -> bool:
+    """True when a direct lookup, checked against the answer's words, found what was asked for."""
+    kind = results.get("answer_kind") or {}
+    by_the_loop = any(
+        (kind.get(k) or {}).get("accepted") for k in ("first_attempt", "second_attempt")
+    )
+    return bool(by_the_loop and kind.get("kind") == "answered" and kind.get("established"))
+
+
 async def _relevance_gated(state, ctx, text: str) -> str:
     """``text``, or the honest decline when the model judges it does not respond (2D-16 wave 8).
 
@@ -6166,6 +6175,10 @@ SELECT ?l WHERE {
             "stop. You may still explain concepts, standards and how things work in "
             "general. "
         )
+        from orchestrator.services.agent import first_attempt
+
+        if first_attempt.found_to_be_general(state.intermediate_results):
+            system_message += first_attempt.ASKED_IN_GENERAL_CONTEXT
         if live_context:
             system_message += (
                 "Live data is provided below the question — base your answer ONLY on "
@@ -6207,6 +6220,8 @@ SELECT ?l WHERE {
             # Anything taken from the model is LABELLED, by code and once: a reader must never be
             # able to take it for something this building's records say (2D-16 wave 2).
             answer = _gk.labelled(answer)
+            missing = first_attempt.what_is_not_here(user_query, state.intermediate_results)
+            answer = f"{answer}\n\n{missing}" if missing else answer
             state.intermediate_results["dialogue_response"] = answer
             state.intermediate_results["general_knowledge_answer"] = answer
             state.intermediate_results["answer_length_used"] = length
@@ -8448,8 +8463,12 @@ SELECT ?l WHERE {
                     inline=True,
                     # CAVEAT-1708: a decline states no figure, and its panel must not say
                     # "observed — read from an instrument" over the rows read while looking.
+                    # The loop has compared its own answer with its lookups: where it found the
+                    # thing, only a first sentence that declines makes the turn a decline ("The
+                    # power factor is 0.96. I have no figure for other buildings.").
                     declined=(
-                        is_decline(final_response) or _first_sentence_declines(final_response)
+                        (is_decline(final_response) and not _found_by_the_loop(results))
+                        or _first_sentence_declines(final_response)
                     )
                     and not has_quantitative_claim(final_response),
                 )
@@ -9002,6 +9021,7 @@ SELECT ?l WHERE {
             target,
             first_attempt.question_of(state),
             state.intermediate_results,
+            first_turn=len(state.messages or []) <= 1,
         )
         if first_attempt.enabled():
             logger.info(f"[first_attempt] {'asked' if ask_first else 'not asked'}: {why}")
@@ -9031,6 +9051,12 @@ SELECT ?l WHERE {
             lane=str(state.current_intent or ""),
             persona=str(getattr(state, "persona", "") or ""),
         )
+        held = state.intermediate_results.get(first_attempt.RESULT_KEY) or {}
+        if held.get(first_attempt.IN_GENERAL):
+            logger.info(
+                f"[agent_first] {state.current_intent} -> general_knowledge: {held['reason']}"
+            )
+            state.current_intent = "general_knowledge"
         return state
 
     def _route_to_lane(self, state: ConversationState) -> str:
@@ -11523,8 +11549,13 @@ SELECT ?l WHERE {
         user_query = state.user_message or (state.messages[-1].content if state.messages else "")
 
         try:
+            from orchestrator.services.agent import first_attempt
+
             agent = get_floor_plan_agent()
-            result = await agent.resolve(user_query, state)
+            named_on = await first_attempt.floor_of_what_is_named(user_query)
+            result = await agent.resolve(
+                user_query if named_on is None else f"{user_query} (floor {named_on})", state
+            )
 
             # Persist floor context for subsequent turns
             if result.floor is not None:
@@ -11640,6 +11671,18 @@ SELECT ?l WHERE {
         logger.info(f"[control_node] intent={state.intermediate_results.get('intent')}")
         try:
             result = await self.control_agent.execute_command(state)
+            if result.get("status") == "denied":
+                from orchestrator.services.agent import first_attempt
+
+                beside = await first_attempt.beside_a_refusal(
+                    first_attempt.question_of(state),
+                    state.intermediate_results,
+                    state.messages,
+                    persona=str(getattr(state, "persona", "") or ""),
+                    conversation_id=str(state.conversation_id or ""),
+                )
+                if beside:
+                    result = {**result, "message": f"{result['message']}\n\n{beside}"}
             state.intermediate_results["control_result"] = result
             if self.postgres_manager and result.get("log_entry"):
                 await self._persist_control_log(result["log_entry"])
@@ -11847,12 +11890,25 @@ SELECT ?l WHERE {
             category = service.category_for_intent(intent)
             action = service.classify_action(user_message or "")
 
+            from orchestrator.services.agent import first_attempt as _fa
+            from orchestrator.services.report_statement import asks_for_somebody, whom_to_send_for
+
+            if action == "create" and _fa.enabled() and asks_for_somebody(user_message or ""):
+                # "Can you call for a repairman?" was looked for among the building's things.
+                logger.info("[report_intake] somebody is asked for and nothing is said to be wrong")
+                state.intermediate_results["report_intake_skipped"] = "nothing_said_to_be_wrong"
+                state.intermediate_results["dialogue_response"] = whom_to_send_for()
+                return state
+
             # A QUESTION IS NOT A REPORT (BUG-548). `classify_action` defaults to "create",
             # so every question classified into an intake intent WROTE a record: "Which
             # drains have needed jetting more than twice this year?" was filed as
             # maintenance request REP-452756 — the classifier had even explained it was "a
             # maintenance history query". Answer it from the building's records instead.
-            from orchestrator.services.report_statement import leads_up_to_a_question
+            from orchestrator.services.report_statement import (
+                asks_to_look_it_up,
+                leads_up_to_a_question,
+            )
             from orchestrator.services.semantic_router import SemanticRouter as _SRq
 
             if (
@@ -11860,6 +11916,7 @@ SELECT ?l WHERE {
                 and (
                     _SRq.is_information_question(user_message or "")
                     or leads_up_to_a_question(user_message or "")
+                    or asks_to_look_it_up(user_message or "")
                 )
                 and not _SRq.is_report_intake_query(user_message or "")
             ):

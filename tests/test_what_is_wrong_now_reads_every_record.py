@@ -6,7 +6,7 @@ One run said that no lift is out of service while the outage log held two open f
 
 import asyncio
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -136,6 +136,38 @@ MARKED = (
 )  # fmt: skip
 
 
+def test_a_fault_that_was_to_end_on_a_day_gone_by_says_so_and_stands_last():
+    """In December a lift "out of service to 12 September" was told as what stands in the way."""
+    gone = (NOW - timedelta(days=30)).strftime("%Y-%m-%d")
+    ahead = (NOW + timedelta(days=30)).strftime("%Y-%m-%d")
+    rows = (
+        _row("RouteRecord", "Route A", liftStatus="out_of_service", note=f"Lift out to {gone}"),
+        _row("RouteRecord", "Route B", liftStatus="out_of_service", note=f"Lift out to {ahead}"),
+        _row("RouteRecord", "Route C", recordStatus="defective", effectiveTo=gone),
+    )
+    lines = look(Box(Events(), registers=rows))["marked_defective_in_other_registers"]
+    assert [line["what"] for line in lines] == ["Route B", "Route A", "Route C"]
+    assert "was_to_end_on" not in lines[0]
+    assert all(line["was_to_end_on"].startswith(gone) for line in lines[1:])
+
+
+def test_what_was_to_end_by_now_is_apart_from_what_is_wrong_now():
+    """ "The lift is currently out of service" was told twice from a row that ended in September."""
+    gone = (NOW - timedelta(days=30)).strftime("%Y-%m-%d")
+    over = _row("RouteRecord", "Route A", liftStatus="out_of_service", note=f"Lift out to {gone}")
+    still = _row("RouteRecord", "Route B", liftStatus="out_of_service", note="Lift out")
+    got = look(Box(Events(), registers=(over, still)), "lift")
+    assert [x["what"] for x in got["wrong_now"]] == ["Route B"]
+    assert [x["what"] for x in got["recorded_earlier_and_may_be_over"]] == ["Route A"]
+    assert "Never call one out of service" in got["about_what_may_be_over"]
+    # Alone, it is not a list of what is wrong now at all.
+    alone = look(Box(Events(), registers=(over,)), "lift")
+    assert isinstance(alone["wrong_now"], str) and alone["recorded_earlier_and_may_be_over"]
+    # And in the overview the note stands beside the rows.
+    assert "when_the_end_date_has_passed" in look(Box(Events(), registers=(over, still)))
+    assert "when_the_end_date_has_passed" not in look(Box(Events(), registers=(still,)))
+
+
 def test_a_row_whose_own_register_calls_it_defective_is_wrong_now():
     """BUG-2137: a dead refuge intercom stood in no log of outages, and nothing was said of it."""
     got = look(Box(Events(), registers=MARKED))
@@ -165,7 +197,9 @@ def test_a_row_whose_own_register_calls_it_defective_is_wrong_now():
 def test_one_kind_of_thing_is_picked_out_of_every_record(about, named):
     orders = {"counts": {"door closer adjustment": 3, "tap dripping": 5, "(not recorded)": 1}}
     got = look(Box(Events([LIFT, *SCREENS]), orders=orders, registers=MARKED), about)
-    assert got["status"] == tb.OK and [x["what"] for x in got["wrong_now"]] == named
+    # What nothing speaks against, and then what a later record calls working.
+    lines = [*got["wrong_now"], *got.get("recorded_earlier_and_may_be_over", [])]
+    assert got["status"] == tb.OK and sorted(x["what"] for x in lines) == sorted(named)
     assert "alarms_most_urgent_first" not in got and got["wrong_in_the_whole_building"]
 
 

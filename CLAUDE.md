@@ -433,6 +433,10 @@ First `Read` target for a task — go straight to the symbol (line numbers drift
 | Tool loop asked before the lane (`AGENT_FIRST_ENABLED`, `AGENT_FIRST_LANES`) | `services/agent/first_attempt.py` · `wanted`, `run`; `workflow/_orchestrator.py` · `_agent_first_node`, `_respond_from_loop` |
 | Personal alerts set in the chat (with `AGENT_FIRST_ENABLED`) | `services/agent/watch.py` · `goes_on`, `turn`, `check`, `told`; `main.py` · `_with_their_alerts` |
 | Charts and files made of the loop's own lookups (`AGENT_DRAWS`) | `services/agent/drawn.py` · `asked`, `make`, `picture_of`, `words_beside` |
+| Search by meaning over everything held (`AGENT_SEARCH_BY_MEANING`) | `services/agent/by_meaning.py` · `everything`, `nearest`; `other_lookups.py` · `entries` |
+| Lookups made at once because a question's shape names them | `services/agent/first_attempt.py` · `lookups_known`; `running.py`, `savings.py`, `spikes.py`, `by_hour.py`, `quiet_places.py`, `wasted.py` · `lookups` |
+| What the building does and does not do (`ontosage:BuildingFunction`) | `ontology/record_documents/building_function.yaml`; `documents/building_function_register.md`; `services/agent/registers.py` · `in_this_building` |
+| Unseen question sets, two versions graded blind | `scripts/keyed_bench/fresh.py` · `draw`, `ask`, `pack`, `tally`; scores in `tasks/SCORES.csv` |
 | What a served model is shown of a tool | `services/agent/spelled_out.py` · `spelled_out`; `llm_manager.py` · `_tool_request` |
 | Second attempt by tool calls (`SECOND_ATTEMPT_ENABLED`) | `services/agent/second_attempt.py` · `wanted`, `run`, `decide`; `toolbox.py`; `loop.py`; `llm_manager.py` · `generate_with_tools` |
 | Two periods in one question | `services/comparison_windows.py` · `resolve_pair`, `clock_pair`; `comparison_lane.py` · `try_compare` |

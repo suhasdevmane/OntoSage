@@ -44,6 +44,20 @@ def test_a_server_that_answers_is_ready_and_one_that_is_not_there_is_not(health)
     assert not ask.server_ready("http://127.0.0.1:9", wait_s=0)
 
 
+def test_the_speed_of_the_machine_stands_beside_the_seconds(capsys):
+    """Answers grew slower through a night in which the laptop ran at a fifth of its speed."""
+    from scripts.keyed_bench import score
+
+    assert ask.machine_ms() > 0
+    row = {"klass": "K", "label": "W", "held": True, "seconds": 9.0}
+    then = score.summarise([{**row, "machine_ms": n} for n in (30, 130, 140)])
+    assert then["seconds"]["machine_ms"] == 130
+    score.print_table(then, "now")
+    score.print_table(score.summarise([row]), "a run of before")  # which has none
+    said = capsys.readouterr().out
+    assert said.count("the fixed loop took") == 1 and "took 130 ms" in said
+
+
 def test_a_lost_server_stops_the_run_and_writes_no_blank_answer(tmp_path, monkeypatch):
     rows = [{"qid": f"D-{i}", "klass": "k", "turns": ["q"]} for i in range(3)]
     keys = [{"qid": r["qid"], "turns": [{"kind": "list"}]} for r in rows]

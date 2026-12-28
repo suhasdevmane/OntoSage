@@ -475,3 +475,25 @@ def test_a_month_by_name_is_a_period():
     assert why_so.period_of("How warm was it the day before yesterday?", now)["start"][:10] == (
         "2026-12-25"
     )
+
+
+def test_what_about_x_is_the_question_before_it_asked_of_x(monkeypatch):
+    """ "What about the emergency exits?", after locks, was answered with where an exit is."""
+    monkeypatch.setattr(in_full, "on", lambda: True)
+    prompts = []
+
+    async def model(prompt):
+        prompts.append(prompt)
+        first = len(prompts) == 1
+        return "What about the exits?" if first else "Can the exits be locked from one place?"
+
+    before = [
+        {"role": "user", "content": "Can the doors be locked from one place?"},
+        {"role": "assistant", "content": "Yes, from the desk."},
+    ]
+    got = asyncio.run(in_full.read("And what about the exits?", before, model))
+    assert got == "Can the exits be locked from one place?"
+    assert len(prompts) == 2 and "in place of what it was about" in prompts[1]
+    prompts.clear()
+    asyncio.run(in_full.read("Which exits are there?", before, model))
+    assert len(prompts) == 1  # another form is asked once

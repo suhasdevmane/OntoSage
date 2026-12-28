@@ -10,6 +10,7 @@ for the one person in the rooms whose names fit "parking".
 from __future__ import annotations
 
 import asyncio
+import sys
 from datetime import datetime
 
 import pytest
@@ -75,6 +76,7 @@ def call(tool, reader=None, question="", **arguments):
                 ("FireSafetyAsset", "Fire safety asset"),
                 ("AssetProfile", "Asset profile"),
                 ("CostLine", "Cost line"),
+                *([("BuildingFunction", "Building function")] if "BuildingFunction" in TTL else []),
             )
         ]
 
@@ -116,6 +118,18 @@ def test_what_is_overdue_and_what_is_due_soon_over_every_register():
     late = {line["register"]: line.get("longest_overdue") for line in got["registers"]}
     # Tested after it was due: done. Its next date was simply not moved on.
     assert [r["what"] for r in late["Fire safety asset"]] == ["Dry riser"]
+
+
+def test_what_peoples_safety_hangs_on_is_named_apart_from_what_is_latest(monkeypatch):
+    """Asked which to deal with first, the thing overdue longest was named: a fan."""
+    fan = """b:p2 a o:AssetProfile ; rdfs:label "Extract fan" ; o:recordId "P2" ; o:lastVisited "2026-01-10" ;
+ o:inspectionIntervalDays "30" .
+"""
+    monkeypatch.setattr(sys.modules[__name__], "TTL", TTL + fan)
+    got = call("what_is_due", days_ahead=7)
+    assert got["the_longest_overdue_of_all"]["what"] == "Extract fan"
+    first = got["overdue_and_peoples_safety_hangs_on_it"]
+    assert first["in_all"] == 1 and first["longest_overdue_first"][0]["what"] == "Dry riser"
 
 
 def test_one_subject_is_kept_and_a_longer_period_reaches_further():
@@ -468,3 +482,21 @@ def test_the_quantity_map_is_made_once_for_a_lookup(monkeypatch):
     first = Reader(beside=(None, datetime(2025, 1, 1, 0, 5)))
     assert call("what_is_measured", reader=first)["sensors_in_all"] == 3
     assert len(made) <= 2  # once for the building's map and once for the units
+
+
+def test_the_age_of_a_thing_is_not_that_of_the_register_it_is_in(monkeypatch):
+    """ "The boiler was installed 27 days ago" was counted from the day the register was issued."""
+    rows = "\n".join(
+        f'b:bf{n} a o:BuildingFunction ; rdfs:label "Boiler {n}" ; o:recordId "BF-{n}" ; '
+        f'o:functionInPlace "yes" ; o:effectiveFrom "2026-07-16" .'
+        for n in range(6)
+    )
+    monkeypatch.setitem(globals(), "TTL", TTL + rows)
+    got = call(
+        "query_records",
+        question="How old is boiler 3?",
+        register="Building function",
+        where={"id": "BF-3"},
+    )
+    assert got["matched"] == 1 and got["register_is_dated"] == "2026-07-16"
+    assert "effectiveFrom" not in str(got["rows"]) and "so_long_ago" not in got["rows"][0]

@@ -135,3 +135,27 @@ def test_the_readings_beside_a_gap_are_one_step_each_way(book):
 def test_a_store_that_cannot_be_asked_leaves_the_gap_unexplained(book):
     reader = StoreReader(lambda _s: None)
     assert asyncio.run(reader.beside(book.by_uuid["u-air"], START, END)) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "of, impossible, possible",
+    [
+        ("Power_Factor_Sensor", 45.5, 0.96),
+        ("Voltage_Sensor", -3.0, 0.0),  # no voltage at all is a power cut, and is a reading
+        ("Frequency_Sensor", 4000.0, 49.98),
+        ("Current_Sensor", 99999.0, 120.0),
+    ],
+)
+def test_the_supply_of_electricity_has_physical_ranges_too(of, impossible, possible):
+    """A generator without a range for it wrote a power factor of 45.5, ready to be told."""
+    from pathlib import Path
+
+    from rdflib import Graph, Namespace
+
+    ons = Namespace("http://ontosage.org/capabilities#")
+    brick = Namespace("https://brickschema.org/schema/Brick#")
+    g = Graph()
+    g.parse(Path(__file__).resolve().parents[1] / "ontology/measurand_kinds.ttl")
+    [kind] = g.objects(brick[of], ons.measuresQuantityKind)
+    low, high = (float(g.value(kind, ons[p])) for p in ("physicalMin", "physicalMax"))
+    assert not low <= impossible <= high and low <= possible <= high

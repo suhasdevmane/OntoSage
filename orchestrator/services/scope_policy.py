@@ -81,7 +81,9 @@ _ASSET = (
     r"bitcoin|btc|ethereum|crypto\w*|dogecoin|nfts?|stocks?|shares|equities|bonds?|etfs?|"
     r"mutual\s+funds?|forex|penny\s+stocks?|stock\s+market|ipo|index\s+funds?|options\s+trading"
 )
-_TRADE_VERB = r"buy|buying|sell|selling|invest(?:ing)?|trade|trading|short|hold|worth\s+(?:buying|investing)"
+_TRADE_VERB = (
+    r"buy|buying|sell|selling|invest(?:ing)?|trade|trading|short|hold|worth\s+(?:buying|investing)"
+)
 
 FINANCIAL_ADVICE_RE = re.compile(
     rf"\b(?:{_TRADE_VERB})\b[^.?!]{{0,40}}\b(?:{_ASSET})\b"
@@ -130,9 +132,12 @@ DISTANCE_COMPARISON_RE = re.compile(
 #: and does not transact, so the answer is a statement of that, not a list of bookings. A PROCEDURE
 #: question ("how do I book a room?") and a user's own ability ("can I book a room?") are not this.
 TRANSACTION_RE = re.compile(
-    r"\b(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:make|book|reserve|cancel|order|place|"
+    r"\b(?:can|could|will|would)\s+you\s+(?:please\s+)?(?:book|reserve|cancel|order|place|"
     r"arrange|purchase|buy)\b[^.?!]{0,50}\b(?:reservations?|bookings?|room|rooms|table|tables|"
     r"seat|seats|meeting|order|orders|appointments?|tickets?|space|lunch|food|coffee)\b"
+    # Not "make ... room": "can you make my room cooler?" was told that nothing can be booked.
+    r"|\b(?:can|could|will|would)\s+you\s+(?:please\s+)?make\b[^.?!]{0,50}\b(?:reservations?|"
+    r"bookings?|orders?|appointments?)\b"
     r"|\b(?:book|reserve)\s+(?:me|us)\s+(?:a|an|the|some)\b"
     r"|^\s*please\s+(?:book|reserve|cancel|order)\b"
     r"|\bmake\s+(?:me\s+|us\s+)?(?:a\s+)?(?:reservations?|bookings?)\b(?!\s+(?:data|records?|list))",
@@ -294,7 +299,7 @@ def compose_statement(
         )
     if kind == KIND_DISTANCE_COMPARISON:
         return (
-            "**I can't compare distances between kinds of place.** \"Closer\" needs two named "
+            '**I can\'t compare distances between kinds of place.** "Closer" needs two named '
             "places to measure from, and this asks about all of them at once. Ask for the "
             "distance or route from one named place to another (*route from room 2.14 to the "
             "nearest lift*) and I will give the walking route and its length."
@@ -347,7 +352,9 @@ async def scope_boundary_node(state: Any, run_select: Optional[RunSelect] = None
         from shared.config import settings
 
         building_name = (
-            resolve_building_context(getattr(state, "building_id", None) or settings.BUILDING_ID).name
+            resolve_building_context(
+                getattr(state, "building_id", None) or settings.BUILDING_ID
+            ).name
             or building_name
         )
     except Exception as exc:  # pragma: no cover - the generic name is a sane fallback
@@ -382,4 +389,3 @@ __all__: List[str] = [
     "scope_boundary_node",
     "weather_forecast_question",
 ]
-

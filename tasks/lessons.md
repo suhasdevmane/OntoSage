@@ -4353,3 +4353,41 @@ unsupported; what was wrong was the thing that had been read.
 
 **The practice:** before a "none" is accepted, compare the kind of thing the question asks about with
 the kind of thing that was read. Count one of the "none" answers by hand in the store.
+
+## #229 — Mending what one set shows does not raise the next one (2026-12-28)
+
+Three sets of 80 questions nobody had read were asked one after the other. After the causes of
+every weak answer of the first were mended, the second scored 56 % against its 66 %, and after
+those of the second were mended the third scored 56 % again. Each mended question was answered
+well when it was asked again, and that said nothing about the next question.
+
+**The practice:** the score of a change is the first answer to questions drawn after it was made.
+A set that has been read is a list of faults, and never a score.
+
+## #230 — A trial must start the way the system starts (2026-12-28)
+
+Two ways of prompting were compared in a process of its own, and one looked better. That process
+had built its own tools and never started the search by meaning, so both ways were answering
+without the lookup that most answers rest on. With it the difference was gone: 7 pairs better,
+7 worse, 13 the same.
+
+**The practice:** a trial calls the same start-up as the application, and its first line prints
+which parts are ready.
+
+## #231 — A source that does not answer is not an empty source (2026-12-28)
+
+The search index is renewed every 15 minutes. The graph was slow for two minutes, the renewal took
+"no answer" for "no topics", and the index lost all 124 of them for 15 minutes. It also threw their
+vectors away, and working them out again used the whole processor for over four minutes.
+
+**The practice:** a renewal that cannot read a part keeps that part as it was, says so, and tries
+again soon. Something is deleted only after a complete reading.
+
+## #232 — Measure the machine before the system (2026-12-28)
+
+Answers grew slower through the night and the code was blamed. The laptop was in its power-saving
+mode and very hot, and its processor ran at a fifth of its speed: one sentence took 0.7 s to embed
+whatever the number of threads. Own tests run beside a benchmark had slowed it as well.
+
+**The practice:** time a fixed loop before and after every timed run, write it beside the result,
+and compare seconds only between runs where it is the same. Nothing else runs during a benchmark.

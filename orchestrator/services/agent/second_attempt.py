@@ -29,18 +29,7 @@ import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from itertools import groupby
-from typing import (
-    Any,
-    Awaitable,
-    Callable,
-    Dict,
-    Iterator,
-    List,
-    Optional,
-    Sequence,
-    Set,
-    Tuple,
-)
+from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 from shared.utils import get_logger
 
@@ -48,16 +37,27 @@ from . import abilities, another_period, at_hours, by_meaning
 from . import catalogue as cat
 from . import closures, days_ahead, drawn, examples
 from . import loop as agent_loop
-from . import of_them, of_which_row, out_of_use, question_notes, reread, why_so
+from . import (
+    of_them,
+    of_which_row,
+    other_lookups,
+    out_of_use,
+    question_notes,
+    reread,
+    supposed,
+    transcript,
+    whose,
+    why_so,
+)
 from .complete import (
     _plain,
     a_record_of_another,
     amount_given_as_a_load,
     called_well_or_ill_wrongly,
     coming_left_out,
+    current_though_old,
     ended_left_out,
     floors_without_figure,
-    current_though_old,
     ground_floor_taken_for_another,
     judged_without_a_reading,
     late_and_called_in_order,
@@ -116,6 +116,8 @@ _COUNTS: Dict[str, int] = {
     "rejected_name_not_found": 0,
     "sentence_left_out": 0,
     "told_to_correct": 0,
+    "supposed": 0,
+    "supposed_said_first": 0,
     "corrected": 0,
     "read_again": 0,
     "answered_after_that": 0,
@@ -734,6 +736,14 @@ def _in_a_name_given(raw: str, answer: str, given: str) -> bool:
     return bool(said) and set(said) <= kept
 
 
+#: "Security (24/7)" in a directory: the answer that said so was sent back twice for a 7 that no
+#: lookup gave, and the turn took 130 s.
+_AT_ALL_HOURS_RE = re.compile(
+    r"\b24\s*[/x]\s*7\b(?:\s*[/x]\s*365\b)?|\b24[\s-]*h(?:(?:ou)?rs?)?\b(?:\s+(?:a|per)\s+day)?"
+    r"(?:,?\s+(?:7|seven)\s+days(?:\s+(?:a|per)\s+week)?)?|\bround[\s-]the[\s-]clock\b",
+    re.IGNORECASE,
+)
+
 #: "Change every three months", as a manual writes it.
 _EVERY_RE = re.compile(
     r"\b(?:every|each)\s+(?:(?P<n>\d{1,3}|two|three|four|five|six|nine|ten|twelve)\s+)?"
@@ -1111,6 +1121,18 @@ def _the_year_of_a_month(raw: str, answer: str, days: Set[str]) -> bool:
     return bool(said) and all(f"{m} {year}".lower() in known for m in said)
 
 
+#: What a total says of a period that was read in part.
+_READ_IN_PART_RE = re.compile(r"(\d{1,2})% of the period; the rest has no reading")
+
+
+def _the_rest_of_a_period(claim: Any, given: str) -> bool:
+    """Whether "no reading for the other 94 %" is what "6% of the period" leaves."""
+    percent = str(claim.unit or "") in ("%", "percent") or str(claim.raw).strip().endswith("%")
+    if not percent or claim.value is None:
+        return False
+    return any(float(claim.value) == 100 - int(n) for n in _READ_IN_PART_RE.findall(given))
+
+
 def bind(
     answer: str,
     steps: List[Dict[str, Any]],
@@ -1133,7 +1155,9 @@ def bind(
         results = {"sql_result": {"success": True, "rows": rows}}
         named = {k.lower() for k in _names_in_keys(rows)}
         # {"Thursday 2027-01-07": "08:00 to 18:00"}: a day a result lists by is a day it gives.
+        # So is {"Thu 17 Dec 2026": 3935}: the people of each day were refused twice for their days.
         listed_days = {m.group(0) for k in named for m in _ISO_DATE_RE.finditer(k)}
+        listed_days |= _dates_in(" . ".join(k for k in named if re.search(r"\d{4}", k)))
         # A FIGURE THE ANSWER REPEATS FROM THE QUESTION IS NOT A CLAIM. Measured on 62 answers,
         # the check without this rejected nine, all of them correct: eight restated the
         # question's own times or limit ("above 25.5 °C", "from 1 pm to 5 pm") and one wrote a
@@ -1167,6 +1191,8 @@ def bind(
         answer = _without_known_phones(answer, _phones_in(f"{question}\n{stated}\n{given}"))
         answer = _without_known_days(answer, asked_days | _dates_in(given))
         answer = _ranges_in_words(answer)
+        if _AT_ALL_HOURS_RE.search(given):
+            answer = _AT_ALL_HOURS_RE.sub("at all hours", answer)
 
         floors = _floors_in(json.dumps(rows, default=str, ensure_ascii=False))
 
@@ -1189,6 +1215,7 @@ def bind(
                 or _in_a_name_given(raw, answer, given)
                 or raw.strip() in _floors_in(str(claim.sentence)) & floors
                 or _the_year_of_a_month(raw, answer, asked_days | _dates_in(given))
+                or _the_rest_of_a_period(claim, given)
             )
 
         report = cb.analyse(
@@ -1259,6 +1286,10 @@ def looked_at(steps: List[Dict[str, Any]]) -> List[str]:
             add(f"{quantity} in {' and '.join(dict.fromkeys(sides))}")
         elif tool == "compare_with_usual":
             add(f"what is usual for {quantity} in {place}")
+        elif tool == "is_it_running":
+            add(f"whether {args.get('what', '')} are running")
+        elif tool == "find_spikes":
+            add(f"sudden rises of {quantity} in {place}")
         elif tool == "rank_places":
             add(f"{quantity} in the rooms of {args.get('floor') or 'the building'}")
         elif tool == "find_rooms":
@@ -1987,6 +2018,41 @@ def without_the_working(text: str) -> str:
     return rest if len(rest.split()) >= 5 else text
 
 
+#: Where was looked, told to somebody who asked about the building: "The asset engineering profile
+#: table does not contain a "standby" column", "a search for a condition named "noise" returned no
+#: rows".
+_WHERE_IT_LOOKED_RE = re.compile(
+    r"\b(?:tables?|registers?|logs?|quer(?:y|ies)|search(?:es)?)\b[^.!?\n]*\b(?:columns?|returned|rows?|"
+    r"(?:does|do|did)\s+not\s+(?:contain|have|include)\s+an?\s+[\"\u201c\u2018'][^\"\u201d\u2019']+)"
+    r"|\bpassages?\s+(?:returned|found|retrieved)\b|\bno\s+rows?\s+(?:were|was|matched|match)\b"
+    r"|\bcolumns?\b[^.!?\n]*\btables?\b",
+    re.IGNORECASE,
+)
+_NOT_HELD_RE = re.compile(
+    r"\bnot\s+(?:\w+\s+)?recorded\b|\b(?:no|not\s+have|not\s+hold|not\s+find|n['\u2019]t\s+(?:find|have))\b[^.!?\n]*"
+    r"\b(?:record|recorded|data|information|sensor|reading|figure)s?\b",
+    re.IGNORECASE,
+)
+_SO_RE = re.compile(
+    r"^(\W*)(?:therefore|thus|hence|so|consequently|as\s+a\s+result),?\s+(\w)", re.I
+)
+
+
+def without_where_it_looked(text: str) -> str:
+    """An answer that something is not recorded, without the sentences on where was looked.
+
+    Only when a sentence that says it is not recorded is left; the first one is never taken.
+    """
+    parts = _SENTENCE_RE.findall(text or "")
+    if len(parts) < 2 or "\n" in (text or "").strip():
+        return text
+    kept = [p for i, p in enumerate(parts) if i == 0 or not _WHERE_IT_LOOKED_RE.search(p)]
+    if len(kept) == len(parts) or not any(_NOT_HELD_RE.search(p) for p in kept):
+        return text
+    kept[1:] = [_SO_RE.sub(lambda m: m.group(1) + m.group(2).upper(), p) for p in kept[1:]]
+    return "".join(kept).strip()
+
+
 _WHICH_BUILDING_RE = re.compile(
     r"\b(?:which|what)\s+building\b[^.!?\n]*\?|\bname\s+of\s+the\s+building\b[^.!\n]*\?", re.I
 )
@@ -2419,7 +2485,8 @@ def _list_without_the_loose(answer: str, loose: Sequence[str]) -> str:
 #: The lookups that read sensors.
 _READ_SENSORS = frozenset(
     {"read_now", "read_period", "rank_places", "read_over_time", "compare", "compare_with_usual",
-     "what_is_usual", "find_rooms", "do_they_move_together", "what_else_changed"}
+     "what_is_usual", "find_rooms", "do_they_move_together", "what_else_changed", "find_spikes",
+     "is_it_running"}
 )  # fmt: skip
 
 
@@ -2646,6 +2713,31 @@ def objection_to(
 #: Asked when the model's own wording cannot be used.
 WHICH_PLACE = "Which room do you mean? Give me its name or number and I will look it up."
 WHICH_THING = "Which one do you mean? Give me its name or number, or the room it is in, and I will look it up."
+
+
+def _supposed_in(
+    question: str, answer: str, steps: Sequence[Dict[str, Any]], theirs: str = ""
+) -> str:
+    """The thing an answer describes and only the question speaks of, or "".
+
+    ``theirs`` is what the person has said in the conversation. A follow-up put in full may hold
+    words of the answer before it: "locked from a central desk" was the assistant's own wording,
+    and "no 'central desk' is recorded" was said to somebody who had named none.
+    """
+    held = by_meaning.beside_each_other() if by_meaning_on() else frozenset()
+    name = supposed.described_though_nowhere(question, answer, steps, held)
+    return name if not theirs or supposed.said_by(name, theirs) else ""
+
+
+def _of_a_supposed_thing(
+    question: str, answer: str, steps: Sequence[Dict[str, Any]], theirs: str = ""
+) -> str:
+    """What to say to an answer that describes a thing only the question speaks of, or ""."""
+    name = _supposed_in(question, answer, steps, theirs)
+    if name:
+        _COUNTS["supposed"] += 1
+        logger.info(f"[second_attempt] nothing here speaks of a {name!r}: sent back")
+    return supposed.objection(name) if name else ""
 
 
 def _asks_only(text: str) -> bool:
@@ -2900,6 +2992,7 @@ async def run(
         read_before = [(f.get("arguments") or {}).get("register") for f in earlier_focus]
         toolbox.registers_before = [str(r) for r in read_before if r]
         toolbox.in_full = full
+        theirs = f"{question}\n{toolbox.asked_before}"
         toolbox.making = making = drawn.asked(question) or drawn.asked(full)
         with_before = full or _with_what_it_goes_on_from(question, history)
         if hasattr(toolbox, "places_in"):
@@ -2971,7 +3064,10 @@ async def run(
                     check=lambda text, done: objection_to(
                         text, done, question, stated, measured, kinds, full
                     )
-                    or of_them.objection(question, text, history),
+                    or of_them.objection(question, text, history)
+                    or _of_a_supposed_thing(full or question, text, done, theirs)
+                    or whose.objection(text, theirs)
+                    or supposed.the_only_of_a_few(text, done),
                     begin_with=begin_with,
                     may_ask=bool(place_unsaid or thing_unsaid or history or earlier_focus),
                     last_look=(
@@ -2980,7 +3076,7 @@ async def run(
                         ("search_documents", {"query": with_before}),
                     ),
                     reread=(
-                        (lambda text: reread.read(question, text, history, full))
+                        (lambda text, done: reread.read(question, text, done, history, full))
                         if reread.on()
                         else None
                     ),
@@ -3052,6 +3148,10 @@ async def run(
             with_it = "" if form else _or_none(still_to_be_said, text, steps)
             said = [moments_in_words(text), rooms, with_it, gone, more]
             out["answer"] = (" " if form else "\n\n").join(x for x in said if x)
+            name = _or_none(_supposed_in, asked, out["answer"], steps, theirs)
+            if name:
+                out["answer"] = supposed.said_first(name, out["answer"])
+                _COUNTS["supposed_said_first"] += 1
             if making:
                 record["made"] = await drawn.make(toolbox, making, full or question, steps)
                 out["answer"] = drawn.words_beside(out["answer"], record["made"])
@@ -3065,6 +3165,12 @@ async def run(
                     else ""
                 ),
                 "declined_with": _declined_with(out, verdict, binding, steps),
+                # What it wrote when nothing was found: a general answer says it of the building.
+                "found_nothing": (
+                    str(out.get("answer") or "")
+                    if verdict.get("tally") == "kept_first_nothing_found"
+                    else ""
+                ),
                 "kind": verdict.get("kind"),
                 "outcome": out.get("outcome"),
                 "model_calls": out.get("model_calls"),
@@ -3084,6 +3190,7 @@ async def run(
                 "steps": steps if _uses_the_models_text else [],
             }
         )
+        await transcript.keep(question, full, history, out, record, context)
         logger.info(
             f"[second_attempt] {'ACCEPTED' if record['accepted'] else 'not accepted'}: "
             f"{record['reason']} ({out.get('tool_calls')} lookups, {out.get('seconds')}s; "
@@ -3104,6 +3211,7 @@ _TOOLS_IN_WORDS = {
     "read_now": "the readings", "read_period": "the readings", "read_over_time": "the readings",
     "rank_places": "the readings", "compare_with_usual": "the readings",
     "what_else_changed": "the readings", "do_they_move_together": "the readings",
+    "find_spikes": "the readings", "is_it_running": "the readings",
     "find_rooms": "the building's records",
     "find_places": "the building model", "find_record": "the building's records",
     "query_records": "the building's records", "query_events": "the building's log",
@@ -3160,6 +3268,8 @@ _RUN_ON_RE = re.compile(r"(?<=[a-z][.!?])(?=(?:I|The|There|No|It|This|These|You|
 #: How near the best find must be when the question is about readings, which are not in the
 #: index, or leans on the turn before and does not say itself what it is about.
 _NEAR_ALL_THE_SAME = 0.80
+#: Telling words beside a quantity, its place and its time that make a question more than a reading.
+_MORE_THAN_A_READING = 2
 
 
 def _with_what_it_goes_on_from(question: str, history: Sequence[Dict[str, Any]]) -> str:
@@ -3180,21 +3290,41 @@ def _with_what_it_goes_on_from(question: str, history: Sequence[Dict[str, Any]])
     return said
 
 
+#: "Do you have to be very intelligent?" is about the one who is asked. With nothing near it in
+#: the records, the model looked for a record of that name for 20 s (28 December 2026).
+_TO_THE_ASSISTANT_RE = re.compile(
+    r"^\W*(?:(?:and|so|but|well|ok|okay|hi|hello|hey)\W+)*"
+    r"(?:(?:what|how|why|who|where|when)\s+)?(?:do|are|have|can|could|would|will|did|were)\s+you\b",
+    re.IGNORECASE,
+)
+
+
 async def _found_by_meaning(
     toolbox: Any, question: str, follows: bool
 ) -> List[Tuple[str, Dict[str, Any]]]:
     """The search made before the model is asked, or [] when nothing held is near the question."""
     if follows and len(by_meaning.stems(question)) < 2:
         return []  # "which door most", with nothing said before it
+    to_it = not follows and _TO_THE_ASSISTANT_RE.match(question)
+    of_itself: List[Tuple[str, Dict[str, Any]]] = [(_ABILITIES, {})] if to_it else []
     try:
-        least = _NEAR_ALL_THE_SAME if follows or await _what_is_measured(toolbox, question) else 0.0
-        if least and not await by_meaning.nearest(toolbox, question, least):
-            return []
+        read = await _what_is_measured(toolbox, question)
+        # "Are the fans using more power than the air flow needs?" names two things measured and
+        # asks about the fans. Of thirteen questions like it seven had a weak answer, and four of
+        # twenty that were searched for first (28 December 2026).
+        more = len(by_meaning.beyond_a_reading(question, read)) if read else 0
+        least = _NEAR_ALL_THE_SAME if follows or (read and more < _MORE_THAN_A_READING) else 0.0
+        near = await by_meaning.nearest(toolbox, question, least) if least else []
+        # That its readings are held is known by then, and is no reason to search the records. How
+        # many people the building may hold is a fact of it, and no reading.
+        known = (other_lookups.MEASURED, other_lookups.ASSISTANT, other_lookups.MODELLED)
+        if least and all(entry.source in known for entry, _ in near):
+            return of_itself if any(e.source == other_lookups.ASSISTANT for e, _ in near) else []
         found = await toolbox.search_everything(question)
     except Exception as exc:  # a help, never a reason to fail a turn
         logger.warning(f"[second_attempt] no search by meaning: {type(exc).__name__}: {exc}")
         return []
-    return [(SEARCH, {"text": question})] if found.get("status") == OK else []
+    return [(SEARCH, {"text": question})] if found.get("status") == OK else of_itself
 
 
 async def _solved_before(
@@ -3208,6 +3338,23 @@ async def _solved_before(
     return await examples.in_words(question, getattr(toolbox, "embed_many", None))
 
 
+#: "Log a fault for it.", said to a person who does not know that these are words for the assistant.
+_LOG_A_FAULT_RE = re.compile(
+    r"(?im)(?:(?<=[.!?]\s)|(?<=[.!?]\s\s)|^)(?:(?:if|when|once)\b[^.!?\n\"\u201c]{0,60},\s*)?(?:please\s+)?"
+    r"(?:say\s+)?[\"'\u201c\u2018]?log a fault for (?:it|this|that|the [\w -]{2,30})[\"'\u201d\u2019]?"
+    r"(?:\s+and I will[^.!?\n]*)?[.!]?[\"'\u201d\u2019]?(?=\s|$)"
+)
+_SAY_LOG_A_FAULT = 'To have me record it, say "log a fault for it".'
+
+
+def with_the_words_to_say(text: str) -> str:
+    """An answer whose "log a fault for it" is given as what to say to the assistant, once."""
+    if _SAY_LOG_A_FAULT in text or not _LOG_A_FAULT_RE.search(text):
+        return text
+    first = iter([_SAY_LOG_A_FAULT])
+    return re.sub(r"[ \t]{2,}", " ", _LOG_A_FAULT_RE.sub(lambda _m: next(first, ""), text)).rstrip()
+
+
 def in_plain_words(text: str, steps: Sequence[Dict[str, Any]]) -> str:
     """An answer without the names of tools and of the fields in their results.
 
@@ -3215,7 +3362,8 @@ def in_plain_words(text: str, steps: Sequence[Dict[str, Any]]) -> str:
     returned by what_is_wrong_now", were told to people (BUG-1914). A field's name is taken
     only when a result has it: an asset may be called Lift_Main.
     """
-    text = closures.not_the_reason(without_the_working(text))
+    text = closures.not_the_reason(without_where_it_looked(without_the_working(text)))
+    text = with_the_words_to_say(text)
     text = _THE_TOOL_RE.sub(lambda m: "The lookup" if m.group(0)[0] == "T" else "the lookup", text)
     text = _RUN_ON_RE.sub(" ", text)
     if "_" not in text:

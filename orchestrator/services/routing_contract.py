@@ -637,8 +637,18 @@ def _r_forecast_skill(c: _Ctx) -> Optional[str]:
     return "observability" if is_skill_question(c.query) else None
 
 
+#: "How does barometric pressure help predict storms?" asks how something is of use, and for no
+#: forecast. It was given one of the filters' pressure, after 131 s.
+_HELPS_TO_PREDICT_RE = re.compile(
+    r"\b(?:helps?|helping|used|useful|good)\s+(?:to\s+|in\s+|for\s+|with\s+)?(?:predict|forecast)\w*",
+    re.IGNORECASE,
+)
+
+
 def _r_forecast(c: _Ctx) -> Optional[str]:
     if c.intent in ("trend", "analytics"):
+        return None
+    if c.intent != "sensor_data" and _HELPS_TO_PREDICT_RE.search(c.query):
         return None
     # A question about forecast ACCURACY is not a request for a forecast. This
     # contract applies every matching rule in order and the LAST one wins, so

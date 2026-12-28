@@ -60,7 +60,7 @@ from orchestrator.services.graph_snapshot import repository_fingerprint
 from orchestrator.services.modality_units import _unit_local, stated_unit
 from shared.utils import get_logger
 
-from . import stated
+from . import everyday_names, stated
 
 logger = get_logger(__name__)
 
@@ -200,6 +200,19 @@ _OUTDOOR_CLASSES = frozenset({"Outside", "Outdoor_Area", "Outdoor_Space", "Outdo
 _OUTSIDE_SENSOR_RE = re.compile(
     r"^(?:Outside|Outdoor|Weather)_(?!.*(?:Flow|Damper|Enable|Differential|Surface|Reset)).*Sensor$"
 )
+#: The same by the name a sensor was given, where its class does not say it.
+_OUTSIDE_NAME_RE = re.compile(r"^\s*(?:outside|outdoors?|external|ambient)\b", re.IGNORECASE)
+_NOT_ITS_AIR_RE = re.compile(
+    r"\b(?:flow|damper|enable|differential|surface|reset|door|lighting|setpoint)\b", re.IGNORECASE
+)
+#: Classes above several quantities: two sensors of one of these may measure different things.
+MANY_KINDS = _VAGUE | {"Sensor", "Point", "Air_Quality_Sensor", "Gas_Sensor"}
+#: What stands outside to measure the air there, and is no machine that takes it in.
+_OUTSIDE_STATION_RE = re.compile(
+    r"\bweather\s+(?:station|mast|sensor)|\b(?:outside|outdoor|external|ambient)\b[\w\s-]*"
+    r"\b(?:station|monitor|mast|sensors?|probe)\b",
+    re.IGNORECASE,
+)
 _WHOLE_RE = re.compile(
     r"^\s*(?:the\s+)?(?:whole\s+|entire\s+)?(?:building|site)\s*$"
     r"|^\s*(?:everywhere|anywhere)(?:\s+in\s+the\s+building)?\s*$"
@@ -338,6 +351,11 @@ _CODE_RE = re.compile(r"([a-z]{0,4})(0*)([1-9]\d*|0)([a-z]?)")
 _ROOM_WORDS = frozenset(
     ("", "r", "rm", "room", "office", "lab", "laboratory", "class", "classroom", "studio")
 )
+
+
+def _says(match: "Match", name: str) -> bool:
+    """Whether the name a place goes by has a word of the name that it was found for."""
+    return bool(set(tokens(name)) & set(tokens(match.said)))
 
 
 def codes(name: Sequence[str]) -> Set[Tuple[str, str, str, str]]:
@@ -480,6 +498,28 @@ def _ducts_asked(specs: Sequence[Any]) -> bool:
     )
 
 
+#: The classes of water that goes round and comes back. What is drawn from a hot tap does not.
+_IN_A_LOOP_RE = re.compile(
+    r"Chilled_Water|Condenser_Water|(?<!Domestic_)Hot_Water_(?:Supply|Return|Flow|Discharge)"
+)
+_OF_ANY_WATER = {"water_flow", "water_flow_rate"}
+
+
+def goes_round(point: Any) -> bool:
+    """Whether a point is of water in a closed loop, which is not used up."""
+    return any(_IN_A_LOOP_RE.search(c) for c in point.classes)
+
+
+def is_a_sensor(point: Any) -> bool:
+    """Whether a point is of a class of sensors."""
+    return any(c.endswith("Sensor") for c in point.classes)
+
+
+def is_a_meter(point: Any) -> bool:
+    """Whether a point is of a class of meters ("Water_Meter")."""
+    return any(c.endswith("Meter") for c in point.classes)
+
+
 class Catalogue:
     """The building's places and points. Build it with ``load``; ask it anything twice for free."""
 
@@ -497,6 +537,8 @@ class Catalogue:
         #: The area the model states for a place, in square metres.
         self.area_m2: Dict[str, float] = {}
         self.area_said: Dict[str, str] = {}
+        #: The area measured on the floor plans, for a room its model gives none; None unread.
+        self.area_drawn: Optional[Dict[str, float]] = None
         self.rank: Dict[str, int] = {}
         #: The quantities the building's modality map names, to tell a point that is one of them
         #: from a point that is another as well. Set by whoever reads the catalogue.
@@ -709,22 +751,44 @@ class Catalogue:
         )
         return cat
 
+    def _of_the_air_outside(self, point: Point) -> bool:
+        """Whether a sensor reads the air outside: by its class, its name, or what it is part of.
+
+        Brick has a class for the CO2 of the outside air and none for its ozone, so a station on a
+        roof is known by its name, or by its sensors' names, and not by their classes alone.
+        """
+        if not any(c.endswith("Sensor") for c in point.classes):
+            return False
+        if any(_OUTSIDE_SENSOR_RE.match(c) for c in point.classes):
+            return True
+        if _NOT_ITS_AIR_RE.search(point.text.replace("_", " ")):
+            return False
+        on = [self.places[i] for i in point.at if i in self.places]
+        return bool(_OUTSIDE_NAME_RE.match(point.label)) or any(
+            "Weather_Station" in p.types or _OUTSIDE_STATION_RE.search(p.label) for p in on
+        )
+
     def _find_the_outside(self) -> None:
         """Make the outside a place where the model has only sensors of its air.
 
         "How cold is it outside?" was told that nothing is named so, in a building with an
         outside air temperature sensor. One in an air handler's intake is read when no other is.
         """
-        if any(p.outdoor and self.at.get(p.iri) for p in self.places.values()):
+        found = [p for p in self.points.values() if self._of_the_air_outside(p)]
+        named = [p for p in self.places.values() if p.outdoor and self.at.get(p.iri)]
+        if named:
+            if len(named) == 1:
+                # A garden with a rain gauge, and a station on the roof with the rest.
+                read = {c for p in self.at[named[0].iri] for c in p.classes} - MANY_KINDS
+                self.at[named[0].iri] += [
+                    p
+                    for p in found
+                    if named[0].iri not in p.at
+                    and not self._in_a_unit(p)
+                    and not read & set(p.classes)
+                ]
             return
-        found = [
-            p for p in self.points.values() if any(_OUTSIDE_SENSOR_RE.match(c) for c in p.classes)
-        ]
-        in_units = [
-            p
-            for p in found
-            if any(self.places[i].kind == "equipment" for i in p.at if i in self.places)
-        ]
+        in_units = [p for p in found if self._in_a_unit(p)]
         if found:
             self.outside = Place("urn:outside", "room", "Outside", ("Outside",))
             free = [p for p in found if p not in in_units]
@@ -732,6 +796,15 @@ class Catalogue:
             self.at[self.outside.iri] = free + [
                 p for p in in_units if not measured & {c for c in p.classes if "Outside" in c}
             ]
+
+    def _in_a_unit(self, point: Point) -> bool:
+        """Whether a sensor of the outside is part of a machine that takes its air in."""
+        on = [self.places[i] for i in point.at if i in self.places]
+        return any(
+            p.kind == "equipment"
+            and not ("Weather_Station" in p.types or _OUTSIDE_STATION_RE.search(p.label))
+            for p in on
+        )
 
     def tell_apart(self) -> None:
         """Give places that share a short name one that says which is meant.
@@ -810,6 +883,22 @@ class Catalogue:
 
     # ------------------------------------------------------------------ places
     def resolve(self, name: str) -> Match:
+        """Which place a name means, by its own name or by another ordinary name of the same."""
+        found = self._by_its_name(name)
+        # "Car park" stood in the full name of an assembly point, whose own name says nothing of it.
+        by_the_way = found.status == FOUND and bool(found.note) and not _says(found, name)
+        if found.status != NONE and not by_the_way:
+            return found
+        for other in everyday_names.others(name):
+            match = self._by_its_name(other)
+            if match.status != NONE and (not by_the_way or _says(match, other)):
+                called = match.said if match.status == FOUND else f"'{other}'"
+                match.note = f"nothing here is called '{found.asked}': read as {called}"
+                match.asked = found.asked
+                return match
+        return found
+
+    def _by_its_name(self, name: str) -> Match:
         """Which place a name means. Several different places are SEVERAL, never the first."""
         asked = " ".join(str(name or "").split())
         if not asked:
@@ -847,6 +936,10 @@ class Catalogue:
             return Match(NONE, asked, note=f"the building model has no floor {number}")
         if exact:
             return self._one_place(asked, exact)
+        if self.called_with_no_readings(asked):
+            # "Chilled Water Pump 1" is held under that very name and has no readings. It was read
+            # as "Heat Pump 1", whose alarms were then given as its own (28 December 2026).
+            return Match(NONE, asked)
         if want:
             loose = [p for p in self.places.values() if any(set(want) <= set(n) for n in p.names)]
             if loose:
@@ -874,6 +967,16 @@ class Catalogue:
         if len(said) != 1:
             return Match(NONE, asked)
         [(letters, noughts, number, after)] = said
+        # "Chilled water pump 1" is no "Heat Pump 1": every word that says which one must fit.
+        which = {
+            w
+            for w in want
+            if w.isalpha() and len(w) > 2 and w != letters and w not in _ROOM_WORDS | _LINK_WORDS
+        } - {"the", "floor", "level", "number", "unit", "no"}
+
+        def all_said_of(place: Place) -> bool:
+            its = {w for name in (*place.names, *map(tokens, place.types)) for w in name}
+            return which <= {_SAME_WORD.get(w, w) for w in its}
 
         def alike(place: Place, its: str) -> bool:
             if letters not in _ROOM_WORDS:
@@ -884,6 +987,8 @@ class Catalogue:
 
         near: Dict[str, Tuple[bool, bool]] = {}
         for place in self.places.values():
+            if which and place.kind == "equipment" and not all_said_of(place):
+                continue
             for its, zeros, digits, tail in {c for name in place.names for c in codes(name)}:
                 if digits == number and tail in (after, after or tail) and alike(place, its):
                     fit = (tail == after, zeros == noughts)
@@ -895,6 +1000,11 @@ class Catalogue:
         if match.status == FOUND:
             match.note = f"read '{asked}' as {match.said}"
         return match
+
+    def called_with_no_readings(self, asked: str) -> List[Place]:
+        """The equipment of exactly this name that no reading is stored for."""
+        want = tokens(" ".join(str(asked or "").split()))
+        return [p for p in self.silent.values() if want and want in p.names]
 
     def unread(self, asked: str) -> Match:
         """``resolve`` among the equipment no reading is stored for, which the building does have.
@@ -909,10 +1019,14 @@ class Catalogue:
             kinds = (tokens(class_words(t)) for t in place.types)
             return any(set(want) <= set(n) for n in (*place.names, *kinds))
 
-        exact = [p for p in self.silent.values() if want in p.names]
+        exact = self.called_with_no_readings(asked)
         found = exact or [p for p in self.silent.values() if want and fits(p)]
         if not found:
             return Match(NONE, asked)
+        # "Hot water pump 1" is the pump, and not the sensor that is named for it.
+        asked_for_one = "sensor" in want or "monitor" in want
+        no_sensors = [p for p in found if not any("Sensor" in t for t in p.types)]
+        found = found if asked_for_one else no_sensors or found
         if len(found) > 1:
             return Match(SEVERAL, asked, candidates=sorted(found, key=lambda p: p.said))
         note = f"{found[0].said} is in the building model, and no reading of it is stored"
@@ -1039,9 +1153,11 @@ class Catalogue:
     def quantities_of(self, point: Point) -> FrozenSet[str]:
         """The names of the building's quantities a point is one of."""
         if point.iri not in self._named:
-            self._named[point.iri] = frozenset(
-                q.name for q in self.quantities if q.matches(point.classes, point.text)
-            )
+            names = {q.name for q in self.quantities if q.matches(point.classes, point.text)}
+            if goes_round(point):
+                # "Water flow" was listed as measured, of a building with a chiller's loop alone.
+                names = (names - _OF_ANY_WATER) or names
+            self._named[point.iri] = frozenset(names)
         return self._named[point.iri]
 
     def _only_this(self, chosen: List[Chosen]) -> List[Chosen]:
@@ -1068,13 +1184,21 @@ class Catalogue:
                     out[iri] = place
         return sorted(out.values(), key=lambda p: (p.floor is None, p.floor or 0, p.said))
 
-    def sensors(self, specs: Sequence[Any] = ()) -> List[Tuple[Point, Optional[Place]]]:
-        """Every sensor once, or every one for ``specs``, with the place it is on."""
+    def sensors(
+        self, specs: Sequence[Any] = (), meters: bool = False
+    ) -> List[Tuple[Point, Optional[Place]]]:
+        """Every sensor once, or every one for ``specs``, with the place it is on.
+
+        With ``meters``, the meters that keep readings of their own as well: a building whose
+        water is metered on every floor was said to have 13 flow sensors "for the whole building".
+        """
         out: Dict[str, Tuple[Point, Optional[Place]]] = {}
         for held in (self.at, self.attached):
             for iri, points in held.items():
                 for p in points:
-                    if p.iri in out or not any(c.endswith("Sensor") for c in p.classes):
+                    if p.iri in out:
+                        continue
+                    if not is_a_sensor(p) and not (meters and p.uuid and is_a_meter(p)):
                         continue
                     if not specs or any(s.matches(p.classes, p.text) for s in specs):
                         out[p.iri] = (p, self.places.get(iri))

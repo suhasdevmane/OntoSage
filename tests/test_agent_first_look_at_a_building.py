@@ -14,8 +14,9 @@ import pytest
 os.environ.setdefault("STRICT_SECRETS", "false")
 
 from orchestrator.services.agent import at_hours  # noqa: E402
+from orchestrator.services.agent import changed, complete  # noqa: E402
 from orchestrator.services.agent import first_attempt as fa  # noqa: E402
-from orchestrator.services.agent import changed, complete, in_full, out_of_use  # noqa: E402
+from orchestrator.services.agent import in_full, out_of_use  # noqa: E402
 from orchestrator.services.agent import registers as reg  # noqa: E402
 from orchestrator.services.agent import second_attempt as sa  # noqa: E402
 from orchestrator.services.agent import toolbox as tb  # noqa: E402

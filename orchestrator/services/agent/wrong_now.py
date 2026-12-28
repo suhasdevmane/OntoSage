@@ -22,7 +22,7 @@ from collections import Counter
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from orchestrator.services import fault_overview
-from orchestrator.services.agent import by_meaning
+from orchestrator.services.agent import alike, by_meaning
 from orchestrator.services.agent import catalogue as cat
 from orchestrator.services.agent import closures
 from orchestrator.services.agent import registers as reg
@@ -69,8 +69,27 @@ _NO_KIND = by_meaning.stems(
 )
 
 
-def _marked(book: reg.Registers) -> List[Dict[str, str]]:
-    """The rows of the registers whose own state says that the thing does not do its work."""
+#: "Lift B is out of service to 2026-09-12": the day a row's own words give for the end of it.
+_TO_THE_DAY_RE = re.compile(
+    r"\b(?:to|until|till|through|by|back\s+on|expected(?:\s+on)?)\s+(\d{4}-\d\d-\d\d)\b",
+    re.IGNORECASE,
+)
+
+
+def _was_to_end(row: reg.Record, today: str) -> str:
+    """The day by which a row's own fields or words end it, when that day has gone by, or ""."""
+    said = [d for v in row.fields.values() for d in _TO_THE_DAY_RE.findall(str(v))]
+    if said and max(said) < today:
+        return max(said)
+    return "" if said else reg.ended_on(row.fields, today)
+
+
+def _marked(book: reg.Registers, today: str = "") -> List[Dict[str, str]]:
+    """The rows of the registers whose own state says that the thing does not do its work.
+
+    One that was to end on a day gone by is told so and stands last: a lift "out of service to
+    12 September" was given in December as what somebody would meet on the way that day.
+    """
     lines = []
     for name, rows in book.rows.items():
         title = book.titles.get(name, name)
@@ -94,22 +113,55 @@ def _marked(book: reg.Registers) -> List[Dict[str, str]]:
                 "register": title,
                 "recorded": str(row.fields.get("effectiveFrom") or "")[:10],
             }
+            over = _was_to_end(row, today) if today else ""
+            if over:
+                line["was_to_end_on"] = f"{over}, which has passed: may be over, no record says so"
             lines.append({k: v for k, v in line.items() if v})
-    lines.sort(key=lambda x: (not _SAFETY_RE.search(x["register"]), x["register"], x["what"]))
+    lines.sort(
+        key=lambda x: (
+            "was_to_end_on" in x,
+            not _SAFETY_RE.search(x["register"]),
+            x["register"],
+            x["what"],
+        )
+    )
     return lines
+
+
+#: What a line carries when its own end date, or a later record, speaks against it.
+_DOUBTED = ("was_to_end_on", "but_the_status_records_say")
+_OF_THE_DOUBTED = (
+    "these are not known to be wrong now: the end date that the record itself gave has passed, or "
+    "a later status calls the thing working. Never call one out of service or broken today: say "
+    "what was recorded, both dates, and that no record says it was closed"
+)
+
+
+def _apart(lines: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """The lines that nothing speaks against, and those that may be over.
+
+    In December "the lift is currently out of service" was told twice from a row of September,
+    with the day it was to end on standing in the same line.
+    """
+    doubted = [x for x in lines if any(k in x for k in _DOUBTED)]
+    return [x for x in lines if x not in doubted], doubted
 
 
 def _of_that_kind(about: str, lines: List[Tuple[str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """The lines that name the kind of thing asked about, by every word of it or else by any."""
     wanted = by_meaning.stems(about) - _NO_KIND
     said = [
-        (kind, line, by_meaning.stems(" ".join(map(str, line.values())))) for kind, line in lines
+        (kind, line, alike.things_in(" ".join(map(str, line.values())))) for kind, line in lines
     ]
     for enough in (len(wanted), 1):
-        fits = [{"from": k, **line} for k, line, words in said if len(wanted & words) >= enough]
+        fits = [
+            {"from": k, **line} for k, line, words in said if alike.fitting(wanted, words) >= enough
+        ]
         if fits and wanted:
             # A door before the lift whose door is at fault.
-            return sorted(fits, key=lambda x: not wanted & by_meaning.stems(x.get("what")))
+            return sorted(
+                fits, key=lambda x: not alike.fitting(wanted, alike.things_in(x.get("what")))
+            )
     return []
 
 
@@ -166,7 +218,9 @@ _NO_NAME = _NO_KIND | by_meaning.stems(
 def _named_in(question: str, lines: List[Tuple[str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """The lines whose own name has a word of the question."""
     words = by_meaning.stems(question) - _NO_NAME
-    return [{"from": k, **x} for k, x in lines if words & by_meaning.stems(x.get("what"))]
+    return [
+        {"from": k, **x} for k, x in lines if alike.fitting(words, alike.things_in(x.get("what")))
+    ]
 
 
 def _first(rows: List[Any], show: int, in_all: int = 0) -> List[Any]:
@@ -464,11 +518,13 @@ async def look(tools: Any, about: str = "") -> Dict[str, Any]:
         every += [("the status records", line) for line in marked]
         out["assets_marked_out_of_service_or_degraded"] = _first(marked, _SHOW_EQUIPMENT)
     book, _classes = await tools._book()
-    defects = _marked(book)
+    defects = _marked(book, tools._to_local(tools._now())[:10])
     if defects:
         counts["marked_defective_in_other_registers"] = len(defects)
         every += [("a register", line) for line in defects]
         out["marked_defective_in_other_registers"] = _first(defects, _SHOW_MARKED)
+        if any("was_to_end_on" in line for line in defects[:_SHOW_MARKED]):
+            out["when_the_end_date_has_passed"] = _OF_THE_DOUBTED
     if ov.alarms.items:
         counts["alarms_not_cleared"] = len(ov.alarms.items)
         by = Counter(str(a["priority"] or "no priority").lower() for a in ov.alarms.items)
@@ -524,6 +580,8 @@ async def look(tools: Any, about: str = "") -> Dict[str, Any]:
     if named:
         # "Are any doors faulty?": the door was the thirteenth of the lines, and twelve are shown.
         first = {"status": out["status"], "at": stamp, "named_in_the_question": named[:_SHOW_ABOUT]}
+        if _apart(named[:_SHOW_ABOUT])[1]:
+            first["when_the_end_date_has_passed"] = _OF_THE_DOUBTED
         out = {**first, **out}
     floor = cat.floor_number(about)
     if floor is not None:
@@ -580,11 +638,19 @@ def _narrowed(
             "register. A sensor's own faults are under about='sensors'",
             "wrong_elsewhere_in_the_building": out["counts"],
         }
+    sure, doubted = _apart(fits)
+    now: Dict[str, Any] = {"wrong_now": _first(sure, _SHOW_ABOUT)}
+    if doubted:
+        now = {
+            **(now if sure else {"wrong_now": "nothing that no other record speaks against"}),
+            "recorded_earlier_and_may_be_over": _first(doubted, _SHOW_ABOUT),
+            "about_what_may_be_over": _OF_THE_DOUBTED,
+        }
     return {
         "status": tb.OK,
         **kept,
         "asked_about": about,
-        "wrong_now": _first(fits, _SHOW_ABOUT),
+        **now,
         "how_it_is_known": f"from {read} column of every register, each as last recorded",
         "wrong_in_the_whole_building": out["counts"],
     }

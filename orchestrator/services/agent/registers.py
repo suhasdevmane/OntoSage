@@ -46,6 +46,9 @@ _FILING = frozenset(
         "sameAs",
     }
 )
+#: Words a row is found by, that say nothing of the thing: "the function asked as 'solar panels,
+#: renewable energy, PV, wind turbine'" was told to a person as a fact of the building.
+_FOR_THE_SEARCH_RE = re.compile(r"AskedAs$")
 _DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?")
 #: A value that is a time of day and no date: a session's start, "13:00".
 _CLOCK_ONLY_RE = re.compile(r"^\s*\d{1,2}:\d{2}(?::\d{2})?\s*$")
@@ -103,6 +106,16 @@ def _so_long(days: int) -> str:
     said = [f"{years} year{'s' if years > 1 else ''}"] if years else []
     said += [f"{rest} month{'s' if rest > 1 else ''}"] if rest else []
     return " and ".join(said)
+
+
+def date_of_the_document(every: Sequence[Any]) -> str:
+    """The one date that every row of a register takes effect on, or "".
+
+    It is that of the document the rows came in: "the roof is watered, effective from 1 December",
+    of a roof watered for years, and "it started on 1 September", of a measure only approved.
+    """
+    dated = {str(r.fields.get("effectiveFrom") or "") for r in every}
+    return dated.pop() if len(every) > 4 and len(dated) == 1 else ""
 
 
 def ages_of(row: "Record", today: str) -> Dict[str, str]:
@@ -173,6 +186,14 @@ _FINISHED_STATE_RE = re.compile(
 
 #: A status that says a thing is still on.
 _STILL_ON_RE = re.compile(r"^(?:active|current|valid|live|in\s+force|open|ongoing)$", re.IGNORECASE)
+
+#: A state in which a row that has no last day does not hold: a permission suspended, a test with
+#: no evidence.
+_DOES_NOT_HOLD_RE = re.compile(
+    r"^(?:expired|lapsed|suspended|revoked|rejected|refused|inactive|draft|planned|proposed|"
+    r"missing|no[\s_-]?evidence|not[\s_-]\w+)$",
+    re.IGNORECASE,
+)
 
 #: The two ends of a row that holds for a time: startedAt and endedAt, effectiveFrom and
 #: effectiveTo, validFrom and validUntil. "completedDate" ends a job and not a period.
@@ -270,15 +291,79 @@ class Record:
             return self.fields[key]
         return {"id": self.id, "name": self.label or self.id}.get(key, "")
 
-    def shown(self) -> Dict[str, str]:
-        """The row as a tool returns it."""
+    def shown(self, as_stored: bool = False) -> Dict[str, str]:
+        """The row as a tool returns it: its amounts with their unit, unless asked ``as_stored``."""
         out = {"id": self.id, "register": self.register}
         if self.label and self.label != self.id:
-            out["name"] = self.label
+            out["name"] = self.label if as_stored else self.label + in_this_building(self.fields)
         for key in sorted(self.fields):
-            if key not in _FILING and key not in ("label", "recordId"):
+            if key in _FILING or key in ("label", "recordId"):
+                continue
+            if as_stored or not _FOR_THE_SEARCH_RE.search(key):
                 out[key] = self.fields[key]
+        out = out if as_stored else _with_their_units(out)
         return {**out, **interval_ends(self.fields)}
+
+
+#: What is added to the name of a function that a building does not have, or has in some places.
+_NOT_ALL_OF_IT = {"no": " (NOT in this building)", "partly": " (only in part of this building)"}
+
+
+def in_this_building(fields: Dict[str, str]) -> str:
+    """What the name of a function leaves out, or "" for one the building has.
+
+    "Birds, insects and other animals watched" reads as a statement, and was told as one, of a
+    building whose row says further on that nothing counts them (28 December 2026).
+    """
+    held = next((v for k, v in fields.items() if k.endswith("InPlace")), "")
+    return _NOT_ALL_OF_IT.get(str(held).strip().lower(), "")
+
+
+def without_that(name: Any) -> Any:
+    """A name as it is stored, when it was copied out of a row that ``shown`` gave."""
+    for said in _NOT_ALL_OF_IT.values():
+        if isinstance(name, str) and name.endswith(said):
+            return name[: -len(said)]
+    return name
+
+
+#: A field that says what the amounts of its own row are in: measureCurrency, stockUnit.
+_IN_WHAT_RE = re.compile(r"^(?P<of>[a-z]\w*?)(?P<what>Currency|Unit)$")
+_PLAIN_NUMBER_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+_NO_AMOUNT_RE = re.compile(
+    r"version|years$|days$|hours$|minutes$|count|number|rate$", re.IGNORECASE
+)
+_AMOUNT_OF_A_THING_RE = re.compile(r"saving|quantity|level$|stock|on_?hand", re.IGNORECASE)
+
+
+def _with_their_units(row: Dict[str, str]) -> Dict[str, str]:
+    """The row with the unit and the currency it names written beside the figures they are of.
+
+    "moneySavedPerYear: 7687.0" beside "measureUnit: kWh" was told as 7,687 kWh saved so far.
+    """
+    out = dict(row)
+    for key in row:
+        said = _IN_WHAT_RE.match(key)
+        unit = str(row[key]).strip()
+        if said is None or not unit or _PLAIN_NUMBER_RE.match(unit):
+            continue
+        written = False
+        for other, value in row.items():
+            if not _PLAIN_NUMBER_RE.match(str(value)) or _NO_AMOUNT_RE.search(other):
+                continue
+            money = bool(MONEY_RE.search(other) or "money" in other.lower())
+            if said.group("what") == "Currency":
+                its = money
+            else:
+                its = not money and bool(
+                    other.startswith(said.group("of")) or _AMOUNT_OF_A_THING_RE.search(other)
+                )
+            if its:
+                out[other] = f"{re.sub(r'[.]0+$', '', str(value))} {unit}"
+                written = True
+        if written:
+            del out[key]
+    return out
 
 
 #: The fields that hold what a drawing or another system calls a thing: tagOnDrawings, assetTag.
@@ -357,6 +442,15 @@ def passes(held: Any, how: str, operand: Any) -> bool:
     }[how]  # fmt: skip
 
 
+#: The period a target is measured from, when that is a year: "2022/23 academic year", "2019/20".
+_OF_A_YEAR_RE = re.compile(
+    r"\byears?\b|\bannual|\b(?:19|20)\d\d\b(?!\s*-\s*\d\d\s*-)", re.IGNORECASE
+)
+_A_WHOLE_YEAR = (
+    "both figures are for a whole year: one reading or a few days cannot show whether it is met"
+)
+
+
 @dataclass(frozen=True)
 class Filtered:
     """The rows a filter kept, and which field it really used."""
@@ -408,6 +502,11 @@ class Registers:
             if beside:
                 noted = record.fields.get("note")
                 record.fields["note"] = f"{noted}; {beside}" if noted else beside
+            over_a_year = _OF_A_YEAR_RE.search(record.fields.get("targetBaselinePeriod", ""))
+            if over_a_year and "targetValue" in record.fields:
+                # A meter that stood at 33.51 kWh was called "far below the target" of a year.
+                noted = record.fields.get("note")
+                record.fields["note"] = f"{noted}; {_A_WHOLE_YEAR}" if noted else _A_WHOLE_YEAR
             # The graph infers, so a permit is also a Record. The smallest class is its own.
             record.register = min(kinds[iri], key=lambda k: (sizes.get(k, 1 << 30), k))
             book.rows.setdefault(record.register, []).append(record)
@@ -683,6 +782,13 @@ class Registers:
                 out[key] = dict(held.most_common())
         return out
 
+    def shown(self, row: "Record") -> Dict[str, Any]:
+        """A row as it is given out, without the date that is that of its whole document."""
+        its = row.shown()
+        if date_of_the_document(self.rows.get(row.register, ())):
+            its.pop("effectiveFrom", None)
+        return its
+
     def states_of(self, rows: Sequence[Record]) -> Dict[str, Any]:
         """The states a list of rows is in, and by name the few that are not in the usual one.
 
@@ -701,7 +807,8 @@ class Registers:
             }
             if odd:
                 of = next((r.fields[k] for k in sorted(r.fields) if _ABOUT_FIELD_RE.search(k)), "")
-                apart.append({"id": r.id, "name": r.label or of, **odd})
+                named = (r.label or of) + in_this_building(r.fields)
+                apart.append({"id": r.id, "name": named, **odd})
         if apart and len(apart) <= min(12, len(rows) // 2):
             out["rows_in_another_state_than_most"] = apart
         return out
@@ -1009,6 +1116,10 @@ class Registers:
 
         Closures of last autumn were given as "closed now", and the one that was running was not
         among them: each row held its two dates, and nobody had compared them (BUG-1958).
+
+        A row that has begun and has no last day holds while its state does not say otherwise.
+        "How many alarms are active now?" was answered "none" with eight that nobody had resolved:
+        only the ones that were over had an end (28 December 2026).
         """
         ends = self.ends_of(rows)
         if not ends:
@@ -1018,20 +1129,25 @@ class Registers:
         marked_on: List[Dict[str, str]] = []
         for r in rows:
             begun, over = self.period_of(r, ends)
-            if not begun or not over:
-                continue
-            which = "ahead" if begun > moment else "over" if over <= moment else "now"
+            state = next((r.fields[k] for k in sorted(r.fields) if _STATE_FIELD_RE.search(k)), "")
+            said = state.strip()
+            ended = not said or _FINISHED_STATE_RE.match(said) or _DOES_NOT_HOLD_RE.match(said)
+            if not begun or (not over and ended):
+                continue  # with neither a last day nor a state, nothing says that it holds
+            if over:
+                which = "ahead" if begun > moment else "over" if over <= moment else "now"
+            else:
+                which = "ahead" if begun > moment else "now"
             held[which].append(
                 {
                     "id": r.id,
                     "name": r.label or r.id,
                     **_what_it_is_of(r),
                     "from": begun[:16].replace("T", " "),
-                    "to": over[:16].replace("T", " "),
+                    "to": over[:16].replace("T", " ") if over else "no end recorded",
                 }
             )
-            state = next((r.fields[k] for k in sorted(r.fields) if _STATE_FIELD_RE.search(k)), "")
-            if which == "over" and _STILL_ON_RE.match(state.strip()):
+            if which == "over" and _STILL_ON_RE.match(said):
                 # Without what it is, each was given the subject of another contract (BUG-2360).
                 its = _what_it_is_of(r) or {"name": r.label or r.id}
                 marked_on.append({"id": r.id, **its, "ended": over[:10], "status_says": state})
@@ -1141,6 +1257,7 @@ class Registers:
 
     def rows_where(self, rows: Sequence[Record], name: str, value: Any) -> Filtered:
         """Rows whose field holds a value; the value's own field when the named one lacks it."""
+        value = [without_that(v) for v in value] if isinstance(value, list) else without_that(value)
         tests = tests_of(value)
         if tests:
             return self._compared(rows, name, tests)

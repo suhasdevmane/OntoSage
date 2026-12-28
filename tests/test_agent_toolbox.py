@@ -504,6 +504,20 @@ def test_a_period_is_sliced_and_its_change_computed(box):
     assert result["change_from_first_to_last_third"] == 4.0
 
 
+def test_the_peak_of_a_day_that_is_not_over_is_the_one_so_far(box):
+    """ "The peak occupancy time today is 10:00" was said at 10:21."""
+    reader = Reader(buckets={"00000001": [Bucket(i, 10, 20.0 + i) for i in range(6)]})
+    asked = dict(place="Room 7.31", quantity="temperature", every="hour")
+    today = call(
+        box(reader), "read_over_time", start="2026-08-12T04:00", end="2026-08-12T23:59", **asked
+    )
+    assert "read up to 10:00" in today["so_far"]
+    before = call(
+        box(reader), "read_over_time", start="2026-08-11T04:00", end="2026-08-11T12:00", **asked
+    )
+    assert "so_far" not in before
+
+
 def test_one_slice_is_a_period_with_its_own_highest_reading(box):
     """'And the maximum?' of one hour was given the average of its only slice (BUG-2212)."""
     reader = Reader(stats={"00000001": stat(22.0, low=20.5, high=24.5)})
@@ -915,6 +929,23 @@ def test_a_logged_name_is_found_by_a_part_of_it(box, asked, kept):
     assert (got.get("taken_as") or {}).get("asset", [] if kept == [] else None) == kept
     n = (got.get("not_finished_now_whenever_it_began") or {}).get("in_all", 0)
     assert n == (1 if kept is None else len(kept))
+
+
+def test_the_arrivals_of_several_days_are_told_day_by_day(box):
+    """641 of two days were told as the second day's."""
+    log = [
+        {"subject_uuid": "x", "start_dt": NOW - timedelta(days=back), "end_dt": None,
+         "status": "done", "attrs": json.dumps({"count": n})}
+        for back, n in ((0, 7), (1, 100), (2, 80), (3, 90), (4, 10), (4, 20))
+    ]  # fmt: skip
+    days = {"start": "2026-08-08", "end": "2026-08-12"}
+    got = call(box(events=Log(log)), "query_events", kind="arrivals", **days)
+    assert got["arrivals"] == 307 and got["today_so_far"] == 7  # Wed 12 Aug, not over
+    assert got["on_each_day"] == {
+        "Sat 08 Aug 2026": 30, "Sun 09 Aug 2026": 90, "Mon 10 Aug 2026": 80, "Tue 11 Aug 2026": 100,
+    }  # fmt: skip
+    assert (got["average_on_a_weekday"], got["average_at_the_weekend"]) == (90, 60)
+    assert got["most_on_one_day"] == {"day": "Tue 11 Aug 2026", "how_many": 100}
 
 
 def test_what_is_open_at_this_moment_is_an_answer_from_the_log(box):

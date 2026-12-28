@@ -53,6 +53,14 @@ _WRITTEN = (
     (re.compile(r"ppm|parts", re.I), r"\d\s*(?:ppm|parts\s+per)"),
     (re.compile(r"^db|decib", re.I), r"\d\s*(?:db|decibel)"),
     (re.compile(r"lux|lx", re.I), r"\d\s*(?:lux|lx)\b"),
+    (re.compile(r"^v$|volt", re.I), r"\d\s*(?:v|volts?)\b"),
+    (re.compile(r"^a$|amp", re.I), r"\d\s*(?:a|amps?|amperes?)\b"),
+    (re.compile(r"hz|hertz", re.I), r"\d\s*(?:hz|hertz)\b"),
+    (re.compile(r"ppb", re.I), r"\d\s*(?:ppb|parts\s+per\s+billion)"),
+    (
+        re.compile(r"[\u00b5\u03bcu]g/m", re.I),
+        r"\d\s*(?:[\u00b5\u03bcu]g\s*/\s*m|micrograms?\s+per)",
+    ),
 )
 _MOST = 3
 _LONG = 500
@@ -152,6 +160,62 @@ def said_of(
     return out[:_MOST]
 
 
+_THE_OUTSIDE_RE = re.compile(r"\b(?:outdoors?|outside)\b", re.IGNORECASE)
+
+
+def said_of_what_is_measured(
+    quantity: str, unit: str, outside: bool, found: Sequence[passages.Passage]
+) -> List[Dict[str, str]]:
+    """The sentences that say what a quantity should be here, whatever place it is read at.
+
+    "The supply voltage is held between 216.2 V and 253.0 V" names no room and no machine. It is
+    used for a quantity that no standard here has a range for, and only when the sentence has all
+    of the quantity's words, so that a boiler's temperature says nothing of a room's.
+    """
+    words = [w for w in re.findall(r"[a-z0-9.]{2,}", quantity.lower()) if w not in _NO_WORDS]
+    if not words:
+        return []
+    names = [re.compile(rf"(?<![\w.]){re.escape(w)}s?(?![\w])", re.IGNORECASE) for w in words]
+    figure = _unit_as_written(unit) if unit else re.compile(r"\d")
+    out: List[Dict[str, str]] = []
+    for passage in found:
+        for block in passage.blocks:
+            for item in re.split(r"\n\s*[-*]\s+|^\s*[-*]\s+", block):
+                sentences = re.split(r"(?<=[.!?;])\s+", item.strip())
+                for sentence in sentences:
+                    here = bool(_THE_OUTSIDE_RE.search(f"{passage.heading} {sentence}"))
+                    if here == outside and figure.search(sentence) and _RULES_RE.search(sentence):
+                        if all(n.search(sentence) for n in names):
+                            text = " ".join(item.split())[:_LONG]
+                            if all(text != r["says"] for r in out):
+                                out.append({"document": passage.document, "says": text})
+                            break
+    return out[:_MOST]
+
+
+#: Words of a quantity that a document leaves out or says otherwise.
+_NO_WORDS = frozenset("the of in at supply mains grid level reading current_reading".split())
+
+
+def _of_the_quantity(result: Dict[str, Any], found: Sequence[passages.Passage]) -> Dict[str, Any]:
+    """The same for a lookup's result, or for each reading it is made of."""
+    outside = cat.is_outside(result.get("place")) or bool(
+        _THE_OUTSIDE_RE.search(f"{result.get('place')} {result.get('sensor')}")
+    )
+    said: List[Dict[str, str]] = []
+    for part in result.get("made_of") or [result]:
+        if "recommended_range" in part or part.get("status", "ok") != "ok":
+            continue
+        rules = said_of_what_is_measured(
+            str(part.get("quantity") or ""), str(part.get("unit") or ""), outside, found
+        )
+        said += [r for r in rules if all(r["says"] != s["says"] for s in said)]
+    if not said:
+        return {}
+    by = "what the document says it should be, and name the document"
+    return {"the_buildings_documents_say": said[: 2 * _MOST], "judge_the_reading_by": by}
+
+
 #: A figure that holds while the building works: "150 to 165 F on working days".
 _WHILE_OPEN_RE = re.compile(
     r"\b(?:working\s+(?:days?|hours)|week\s?days?|occupied|(?:opening|office|business)\s+hours|"
@@ -202,20 +266,21 @@ async def beside(tools: Any, name: str, given: Dict[str, Any], result: Dict[str,
     if name not in READS or not judges(tools.in_full or tools.question):
         return {}
     unit = str(result.get("unit") or "")
-    if not unit or not given.get("place") or not getattr(tools, "building_id", ""):
+    if not getattr(tools, "building_id", ""):
         return {}
     try:
-        book, match, _ = await tools._place(str(given["place"]))
-        main = match.main if match is not None else None
-        if main is None or main.kind not in ("room", "zone", "equipment"):
-            return {}
         loop = asyncio.get_running_loop()
         found = await loop.run_in_executor(None, _read, tools.building_id)
-        said = said_of(main, book, unit, found)
+        said: List[Dict[str, str]] = []
+        if unit and given.get("place"):
+            book, match, _ = await tools._place(str(given["place"]))
+            main = match.main if match is not None else None
+            if main is not None and main.kind in ("room", "zone", "equipment"):
+                said = said_of(main, book, unit, found)
+        if not said:
+            return _of_the_quantity(result, found)
     except Exception as exc:  # an extra: the reading stands without it
         logger.warning(f"[agent.should_be] not read: {type(exc).__name__}: {exc}")
-        return {}
-    if not said:
         return {}
     by = "what the document says it should be, and name the document"
     then: Dict[str, Any] = {}

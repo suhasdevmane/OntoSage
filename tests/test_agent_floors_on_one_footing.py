@@ -378,3 +378,38 @@ def test_a_floor_is_read_itself_where_no_room_measures_it(ask):
     tools = ask(_sensor("F2", "AF2"), "Which rooms on floor 2 were too stuffy last week?")
     got = asyncio.run(tools.call("read_period", {"place": "floor 2", "quantity": "CO2", **DAY}))
     assert got["status"] == "ok" and got["average"] == 900.0
+
+
+# --- machines, and what few of them measure ------------------------------------------------------
+MACHINES = (
+    'q:HP1 a brick:Heat_Pump ; rdfs:label "Heat Pump 1 — Plant" ; brick:isPartOf q:F1 .\n'
+    'q:T9 a brick:Air_Temperature_Sensor ; rdfs:label "Heat Pump 1 leaving air temperature" ; '
+    "brick:isPointOf q:HP1 ; ref:hasExternalReference q:rT9 .\n"
+    'q:rT9 ref:hasTimeseriesId "T9" ; ref:storedAt q:readings .\n'
+    'q:CP1 a brick:Pump ; rdfs:label "Chilled Water Pump 1" ; brick:isPartOf q:F1 .\n'
+    'q:HW1 a brick:Pump ; rdfs:label "Hot Water Circulation Pump 1" ; brick:isPartOf q:F1 .\n'
+    'q:V1 a brick:Vibration_Sensor ; rdfs:label "Lift Vibration Sensor, Floor 1" ; '
+    "brick:isPointOf q:F1 ; ref:hasExternalReference q:rV1 .\n"
+    'q:rV1 ref:hasTimeseriesId "V1" ; ref:storedAt q:readings .\n'
+)
+
+
+@pytest.mark.parametrize("said", ["chilled water pump 1", "hot water pump 1"])
+def test_a_machine_is_the_one_of_that_name_and_no_other_with_its_number(ask, said):
+    """The alarms of "Heat Pump 1" were given as those of a pump that has no readings."""
+    got = asyncio.run(ask(MACHINES, f"How is {said}?").call("find_places", {"text": said}))
+    names = [p["name"] for p in got["places"]]
+    assert len(names) == 1 and "Heat Pump" not in names[0], got
+    assert set(said.split()) <= set(names[0].lower().split())
+
+
+def test_what_one_sensor_reads_is_said_to_be_that_and_is_among_what_is_measured(ask):
+    """ "No vibration sensor in the building", of one whose lift had just been read."""
+    tools = ask(MACHINES, "Is anything vibrating?")
+    got = asyncio.run(
+        tools.call("read_period", {"place": "the building", "quantity": "vibration", **DAY})
+    )
+    assert got["the_only_sensors_of_it"] == ["Lift Vibration Sensor, Floor 1"], got
+    assert "'Lift Vibration Sensor, Floor 1'" in got["_goes_with"]["text"]
+    listed = asyncio.run(tools.call("what_is_measured", {"about": "vibration"}))
+    assert listed["status"] == "ok" and listed["quantities"][0]["sensors"] == 1, listed

@@ -385,6 +385,17 @@ def test_a_count_written_with_a_thin_space_is_one_figure():
     assert sa.bind(text, steps, "How many readings are there?")["unbound"] == []
 
 
+def test_the_rest_of_a_period_read_in_part_is_no_new_figure():
+    """ "There is no reading for the other 94 %" cost the answer about a day's water."""
+    covers = "6% of the period; the rest has no reading"
+    steps = [
+        {"result": {"status": "ok", "total": 403.3, "total_unit": "L", "total_covers": covers}}
+    ]
+    said = "403.3 L were counted; the other {} % of the day has no reading."
+    assert sa.bind(said.format(94), steps, "How much water today?")["unbound"] == []
+    assert sa.bind(said.format(81), steps, "How much water today?")["unbound"]
+
+
 def test_a_figure_from_nowhere_is_still_caught_beside_repeated_ones():
     steps = [{"arguments": {"start": "2026-08-11T09:00"}, "result": READINGS}]
     out = sa.bind("From 9:00 to 12:00 the average was 27.4 °C.", steps, QUESTION)

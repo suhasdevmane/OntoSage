@@ -51,7 +51,7 @@ import re
 import statistics
 from collections import Counter
 from dataclasses import asdict, dataclass, field, is_dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
@@ -64,6 +64,7 @@ from . import by_meaning
 from . import catalogue as cat
 from . import (
     closures,
+    everyday_names,
     free_times,
     full,
     instruments,
@@ -71,6 +72,7 @@ from . import (
     measured,
     metered,
     next_to,
+    one_use,
     opening,
     out_of_hours,
     question_notes,
@@ -166,6 +168,18 @@ _STATISTIC = {"type": "string", "enum": ["average", "highest", "lowest", "latest
 _FEW_ENOUGH_TO_READ = 4
 #: For "which rooms have the most complete data?": a room is ranked by its readings' number.
 _HOW_MANY_READ = "number of readings"
+_KILOWATTS = {"W": 0.001, "kW": 1.0}
+_BY_THE_LAST_HOUR = "the average of the last hour: what the meter counted in it"
+
+
+def _disagree(figure: Any, unit: Any, by_the_meter: Optional[float]) -> bool:
+    """Whether a power reading is less than half, or more than twice, what the meter counted."""
+    if figure is None or not by_the_meter or str(unit) not in _KILOWATTS:
+        return False
+    times = float(figure) * _KILOWATTS[str(unit)] / float(by_the_meter)
+    return not 0.5 <= times <= 2.0
+
+
 #: For "which room swings the most?": the highest less the lowest reading of each room.
 _SWING = "swing"
 #: "The average humidity on each floor": answered for the two floors that were read one by one.
@@ -312,6 +326,33 @@ TOOL_SPECS: List[Dict[str, Any]] = [
             "top": {"type": "integer"},
         },
         ["quantity", "days"],
+    ),
+    _spec(
+        "find_spikes",
+        "Sudden rises of a quantity: 'any spikes in noise', 'has water use jumped', 'sudden CO2 "
+        "peaks'. Holds each room or floor against what it usually reads at that hour and says "
+        "where, when and how high, or that there was none. Without start and end: the last 24 hours.",
+        {
+            "quantity": _QUANTITY,
+            "place": _PLACE,
+            "start": {"type": "string", "description": _WHEN},
+            "end": {"type": "string", "description": _WHEN},
+        },
+        ["quantity"],
+    ),
+    _spec(
+        "is_it_running",
+        "Whether machines run at this moment: 'is the boiler on', 'are the fans running', 'is the "
+        "air conditioning active'. Worked out from what is measured on each: its on/off status, the "
+        "water going in and out, the power it draws, or the flow. A service plan says nothing of it.",
+        {
+            "what": {
+                "type": "string",
+                "description": "The machine or kind of machine, with its floor if one is meant: "
+                "'boilers', 'air handling units on floor 3', 'heat pump'",
+            }
+        },
+        ["what"],
     ),
     _spec(
         "about_this_building",
@@ -688,6 +729,7 @@ def _one_of(tool: str, given: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 #: The tools that read one quantity, and what is said once when several are read together.
+_ENERGY_ASKED_RE = re.compile(r"\b(?:energy|electric\w*|consum\w+|kwh)\b", re.IGNORECASE)
 _READS_ONE_QUANTITY = frozenset(
     {"read_now", "read_period", "read_over_time", "compare", "compare_with_usual", "rank_places"}
 )
@@ -776,10 +818,23 @@ _SAYS_HOW_READ = by_meaning.stems(
     "weekly monthly usage used use consumption consumed demand load draw amount quantity rate "
     "percentage percent relative absolute ambient indoor inside outdoor outside external internal "
     "room rooms zone zones floor floors office lab space air supply return zone mean intensity "
-    "concentration ppm degrees celsius lux db decibels kwh kw litres index quality comfort"
+    "state states status radiation concentration ppm degrees celsius lux db decibels kwh kw litres index quality comfort"
 )
 
 
+#: What a quantity is called to people, where the quantity map has a name of its own for it.
+_MAP_NAMES = {
+    "energy_submeter": "the electricity used",
+    "energy_consumption": "the energy used",
+    "water_flow": "the water used",
+    "unexpected_open_window": "whether it is open",
+}
+#: Words that make another quantity of the one they stand beside, whatever that is called here:
+#: "reactive power" was read from the electricity meters, whose map calls them "energy submeter".
+_MAKES_ANOTHER = by_meaning.stems(
+    "reactive apparent factor frequency pitch price tariff cost bill efficiency saving saved wasted "
+    "lost loss leak colour color spectrum harmonic harmonics quality forecast predicted target limit"
+)
 #: Words of a quantity that name no quantity and no part of one.
 _FILLER = frozenset("the a an of in on at for is are and to its our this that what how".split())
 
@@ -792,7 +847,9 @@ def _said_beyond(quantity: str, specs: Sequence[Any]) -> set:
         str(x).replace("_", " ") for s in specs for x in (s.name, getattr(s, "label", ""))
     )
     said, measured = by_meaning.stems(quantity), by_meaning.stems(named)
-    return said - measured - _SAYS_HOW_READ if said & measured else set()
+    if not said & measured:  # the quantity by another name: "stuffiness" is CO2
+        return (said & _MAKES_ANOTHER) - measured if len(said) > 1 else set()
+    return said - measured - _SAYS_HOW_READ
 
 
 def _closest(said: str, specs: Sequence[Any]) -> List[Any]:
@@ -1186,6 +1243,54 @@ _OF_ITS_PLACE = {
 }  # fmt: skip
 
 
+#: The days of a period that are listed one by one; a longer one is told by its averages.
+_DAYS_LISTED = 14
+
+
+def _per_day(counted: Sequence[Tuple[str, int]], now: str, since: str = "") -> Dict[str, Any]:
+    """How many came on each day of a period, and on the average day, from (local time, how many).
+
+    "How many people enter the building each day?" was answered with 641 for the second of two
+    days: the log gave one total for both, and another for the first. Today is not over, so it is
+    told apart and left out of the averages. A log that begins inside the period (from ``since``)
+    is told with its first day: "between 30 November and today" was said of eleven days.
+    """
+    days: Dict[str, int] = {}
+    for at, how_many in counted:
+        days[at[:10]] = days.get(at[:10], 0) + how_many
+    if len(days) < 2:
+        return {}
+    today, out = now[:10], {}
+    over = {d: n for d, n in sorted(days.items()) if d < today}
+    if today in days:
+        out["today_so_far"] = days[today]
+    week = {d: date.fromisoformat(d).weekday() for d in over}
+    for name, kept in (
+        ("average_on_a_weekday", [n for d, n in over.items() if week[d] < 5]),
+        ("average_at_the_weekend", [n for d, n in over.items() if week[d] >= 5]),
+    ):
+        if kept:
+            out[name] = round(sum(kept) / len(kept))
+            out[f"{name}_is_of_days"] = len(kept)
+    shown = dict(list(over.items())[-_DAYS_LISTED:])
+    out["on_each_day"] = {f"{date.fromisoformat(d):%a %d %b %Y}": n for d, n in shown.items()}
+    if len(over) > len(shown):
+        out["on_each_day_is_of"] = f"the last {len(shown)} of {len(over)} days"
+    if over:
+        most = max(over, key=lambda d: over[d])
+        out["most_on_one_day"] = {
+            "day": f"{date.fromisoformat(most):%a %d %b %Y}",
+            "how_many": over[most],
+        }
+    first = min(days)
+    if since and first > since[:10]:
+        out["the_log_begins"] = (
+            f"{date.fromisoformat(first):%a %d %b %Y}: nothing is logged for the days of this "
+            "period before it, so give the figures from that day"
+        )
+    return out
+
+
 def _how_long(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """How long the finished ones took, from the start and the end each of them has.
 
@@ -1473,6 +1578,7 @@ class _Words:
         if _may_be_an_air_temperature(classes, text):
             have |= {w for h in have for w in _AIR_TEMPERATURES.get(h, "").split()}
 
+        have |= _of_the_mains(have)
         if have & (_NOT_READ - set(self.wanted)):
             return False  # "water temperature" is what it is, and not what it is set to
         if "temperature" in self.wanted and have & _COLOUR and not _COLOUR & set(self.wanted):
@@ -1554,11 +1660,42 @@ _AIR_TEMPERATURES = {
     "rat": "return air temperature", "mat": "mixed air temperature",
     "oat": "outside outdoor air temperature", "zat": "zone air temperature",
 }  # fmt: skip
+#: What only an electricity supply has. "The mains frequency" and "the electric current" were not
+#: found beside a Frequency_Sensor and a Current_Sensor, whose names leave out what is understood.
+_ELECTRICAL = frozenset({"voltage", "current", "frequency"})
+_OF_THE_MAINS = frozenset("mains grid supply electric electrical electricity line".split())
+#: A drive's frequency is its motor's speed, and "alternating current" is no reading of either.
+_TURNS = frozenset("fan pump motor drive vfd speed compressor".split())
+
+
+def _of_the_mains(have: set) -> frozenset:
+    """The words that go without saying for a voltage, a current or a frequency."""
+    return _OF_THE_MAINS if have & _ELECTRICAL and not have & _TURNS else frozenset()
+
+
 #: Words of a class that make it no reading of the quantity it names.
-_NOT_READ = frozenset({"setpoint", "alarm"})
+_NOT_READ = frozenset({"setpoint", "alarm", "factor"})  # a power factor is no power
 _COLOUR = frozenset({"color", "colour", "cct"})
 #: Classes that do not say what is measured, so that the point's name has to.
 _SAYS_NO_QUANTITY = frozenset("point points sensor setpoint status command alarm class".split())
+
+
+def _class_words(name: str) -> set:
+    """The quantity a sensor class is named for: {"power", "factor"} of Power_Factor_Sensor."""
+    if not name.endswith("Sensor"):
+        return set()
+    return set(name.lower().split("_")) - {"sensor", "level"}
+
+
+def _of_a_class_of_its_own(point: cat.Point, spec: Any) -> str:
+    """What a sensor measures by a class narrower than the quantity it was found for, or ""."""
+    wide = set(getattr(spec, "classes", ()) or ()) | cat.MANY_KINDS
+    said = [_class_words(c) for c in point.classes if c not in wide]
+    said = sorted((w for w in said if w), key=lambda w: (len(w), sorted(w)))
+    if not said:
+        return ""
+    name = next(c for c in point.classes if _class_words(c) == said[0])
+    return " ".join(w for w in name.lower().split("_") if w not in ("sensor", "level"))
 
 
 def _may_be_an_air_temperature(classes: Sequence[str], text: str) -> bool:
@@ -1583,6 +1720,21 @@ _A_SUPPLY_METER_RE = re.compile(
 _OF_THE_SUPPLY_RE = re.compile(
     r"\b(?:temperatures?|pressures?|flows?|levels?|quality|set\s?points?)\b"
 )
+#: Water as such, with no word of the loop it goes round in.
+_WATER_ITSELF_RE = re.compile(
+    r"^(?:mains\s+|total\s+)?water(?:\s+(?:us(?:e|ed|age)|consumption|consumed|volume|supply|meters?|"
+    r"flow(?:\s+rate)?))?$"
+)
+
+
+def _without_a_loop(chosen: List[Any], kind: str, quantity: str) -> List[Any]:
+    """The points for "water" of a place, without those of water that comes back; a unit's stay."""
+    said = " ".join(quantity.lower().replace("_", " ").split())
+    if kind == "equipment" or not _WATER_ITSELF_RE.match(said):
+        return chosen
+    return [c for c in chosen if not cat.goes_round(c.point)]
+
+
 #: The same in a question's own words. The lookup is often asked for "gas" alone.
 _IN_THE_AIR = (
     r"(?!\s+(?:sensor|detector|level|leak|concentration|reading|(?:is|are)\s+(?:there|in)\b))"
@@ -1924,9 +2076,7 @@ class Toolbox:
 
         if fresh_process:
             await adapter_registry.initialize()
-        from orchestrator.services.capability_graph_resolver import (
-            get_capability_graph_resolver,
-        )
+        from orchestrator.services.capability_graph_resolver import get_capability_graph_resolver
         from orchestrator.services.concept_resolver import concept_resolver
         from orchestrator.services.deliberation.live import sparql_exec
         from orchestrator.services.event_query_service import EVENTS_STORE_KEY
@@ -1934,6 +2084,7 @@ class Toolbox:
         from shared.config import settings
 
         embedding: Optional[Callable[[List[str]], Awaitable[List[List[float]]]]] = None
+        is_a_word: Optional[Callable[[str], Optional[bool]]] = None
         doc_fn: Optional[Callable[[str], Awaitable[List[Dict[str, Any]]]]] = None
         try:
             from orchestrator.agents import capability_agent
@@ -1955,6 +2106,7 @@ class Toolbox:
                     redis_manager=None, cache_ttl_seconds=settings.EMBEDDING_CACHE_TTL_SECONDS
                 )
             embedding = getattr(embed, "embed_batch", None)
+            is_a_word = getattr(embed, "is_a_word", None)
             if qdrant is not None and embed is not None:
 
                 async def _doc_search(q: str) -> List[Dict[str, Any]]:
@@ -1984,6 +2136,7 @@ class Toolbox:
             question=question,
         )
         box.embed_many = embedding
+        box.is_a_word = is_a_word
         return box
 
     async def call(self, name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -2019,8 +2172,12 @@ class Toolbox:
         if wrong:
             return wrong
         try:
-            several = await self._several(name, given)
+            one = None
+            if name in _READS_ONE_QUANTITY or name == "what_is_usual":
+                one = await one_use.read(self, name, given)
+            several = one or await self._several(name, given)
             result = several or await getattr(self, name)(**given)
+            result = await one_use.beside_a_machine(self, name, given, result) or result
             if name in _READS_ONE_QUANTITY and result.get("status") == OK:
                 result.update(await self._more_than_is_measured(str(given.get("quantity") or "")))
                 result.update(what_if.beside(self.in_full or self.question, result))
@@ -2135,12 +2292,32 @@ class Toolbox:
             return {}
         if not await self._left_out(quantity, specs):
             return {}
+        name = str(specs[0].name)
+        name = _MAP_NAMES.get(name) or name.replace("_", " ")
         return {
-            "read_was": str(specs[0].name).replace("_", " "),
-            "not_measured": f"the sensors read {str(specs[0].name).replace('_', ' ')} and not "
-            f"'{quantity}': never give this figure as '{quantity}'. For that look in the "
+            "read_was": name,
+            "not_measured": f"the sensors read {name} and not '{quantity}': never give this figure as '{quantity}'. For that look in the "
             "registers (search_everything, query_records), or say that it is not measured",
+            **await self._measured_under_a_word_of(quantity, specs),
         }
+
+    async def _measured_under_a_word_of(self, quantity: str, read: Sequence[Any]) -> Dict[str, str]:
+        """What else sensors here measure whose name has a word of this quantity.
+
+        Reactive power is not metered in a building that meters its power factor, which says how
+        much of the power is reactive. Four calls went to a door's motor, and none to that.
+        """
+        book, asked = await self._map(), by_meaning.stems(quantity)
+        others = [
+            s.name.replace("_", " ")
+            for s in book.quantities
+            if s not in read
+            and by_meaning.stems(s.name.replace("_", " ")) & asked
+            and book.sensors([s])
+        ]
+        if not others:
+            return {}
+        return {"measured_and_near_it": f"{', '.join(others[:3])}: read it when it tells of this"}
 
     # ------------------------------------------------------------------ shared parts
     async def _map(self) -> cat.Catalogue:
@@ -2285,15 +2462,45 @@ class Toolbox:
             for r in found
         ]
         shown.sort(key=lambda r: "recommended_range" not in r)
+        levels = await self._levels_of_its_own(quantity)
+        in_short = judgement.all_in_all(shown)
         return {
             "status": OK,
             "place": found[0].get("place"),
             "quantity": quantity,
+            **({"in_short": in_short, "begin_with": "the verdict in in_short"} if in_short else {}),
             "made_of": shown,
             "note": f"{quantity} is not one reading: judge each of these by its own range. Name "
             "first any that is outside its range; those without a range are not judged",
+            **({"also_measured_as_one_level": levels} if levels else {}),
             "_series": sorted({s for r in found for s in r.get("_series") or []}),
         }
+
+    async def _levels_of_its_own(self, quantity: str) -> List[str]:
+        """The sensors that give a family of readings as one level, which has no unit to judge by.
+
+        "What does the air quality index show?" was told that there is none, from a building where
+        68 sensors give one, in words or in points of a scale that nobody wrote down.
+        """
+        book, specs = await self._map(), await self._specs(quantity)
+        if len(specs) != 1:
+            return []
+        named: Dict[str, Set[str]] = {}
+        many: Counter = Counter()
+        for p, at in book.sensors(specs):
+            if book.quantities_of(p) == {specs[0].name} and not _of_a_class_of_its_own(p, specs[0]):
+                name = re.sub(
+                    r"[\s_-]*(?:[A-Za-z]*\d[\w.]*)?$", "", p.label or p.iri.split("#")[-1]
+                )
+                many[name] += 1
+                if at is not None and at.floor is not None:
+                    named.setdefault(name, set()).add(str(at.floor))
+        return [
+            f"{n} sensors called '{name}'"
+            + (f" on floor {', '.join(sorted(named[name]))}" if named.get(name) else "")
+            + ": each gives one level, and what its scale means is not recorded"
+            for name, n in many.most_common(3)
+        ]
 
     async def _members(self, quantity: str) -> List[str]:
         """The quantities a word stands for in this building, when it stands for several."""
@@ -2316,23 +2523,30 @@ class Toolbox:
         """The quantities one quantity is made of in this building, or none."""
         if len(specs) != 1 or not getattr(specs[0], "catalogued", False):
             return []
-        rest = {
-            book.quantities_of(p) - {specs[0].name}: self._unit(p, specs)
-            for p, _ in book.sensors(specs)
-        }
+        rest: Dict[frozenset, str] = {}
+        others: Dict[str, None] = {}  # of a class of their own that the quantity map does not list
+        for p, _ in book.sensors(specs):
+            held = frozenset(book.quantities_of(p) - {specs[0].name})
+            own = "" if held else _of_a_class_of_its_own(p, specs[0])
+            if own:
+                # One ozone sensor on the roof answered for the air of every room.
+                others[own] = None
+            else:
+                rest[held] = self._unit(p, specs)
         # A sensor of this and nothing else answers for it, unless it is a number without a unit.
         if rest.get(frozenset(), "index") != "index":
             return []
         single = {next(iter(names)) for names in rest if len(names) == 1}
-        if len(single) < 2:
+        if len(single) + len(others) < 2:
             return []
-        return [s.name.replace("_", " ") for s in book.quantities if s.name in single]
+        return [s.name.replace("_", " ") for s in book.quantities if s.name in single] + [*others]
 
     async def _specs(self, quantity: str) -> List[Any]:
         """What a quantity word means as point classes: the pipeline binder's own reading."""
         from orchestrator.services.sensor_binder import detect_quantities
 
         key = " ".join(str(quantity or "").lower().replace("_", " ").split())
+        key = everyday_names.of_a_quantity(key)
         if key in self._specs_of:
             return self._specs_of[key]
         found = await self._a_setting(key) or detect_quantities(key, None, self.building_id or None)
@@ -2363,8 +2577,22 @@ class Toolbox:
             found = closest
         found = await self._by_its_own_name(key, found) or found
         found = await self._narrower(found) or found
+        found = await self._used_up(key, found) or found
         self._specs_of[key] = found
         return found
+
+    async def _used_up(self, key: str, found: Sequence[Any]) -> List[Any]:
+        """A meter of water, for "water", where the only flow measured is in a closed loop.
+
+        "How much water is used today?" was the flow round the chiller, 6,012 litres a day of
+        water that is never used up, in a building that does not meter its water.
+        """
+        if not _WATER_ITSELF_RE.match(key):
+            return []
+        points = [p for p, _ in (await self._map()).sensors(found, meters=True)]
+        if not points or not all(cat.goes_round(p) for p in points):
+            return []
+        return [_Words("water meter", ("water", "meter"))]
 
     async def _narrower(self, found: Sequence[Any]) -> List[Any]:
         """CO2, or the one other reading that every air-quality sensor here is, for "the air".
@@ -2400,10 +2628,16 @@ class Toolbox:
         "Chilled water supply temperature" is a temperature to the quantity map, and was answered
         with the air of the rooms by a building that stores that very point (BUG-2173).
         """
+        words = tuple(w for w in re.findall(r"[a-z0-9.]{2,}", key) if w not in _FILLER)
+        points = (await self._map()).points.values()
+        if len(words) > 1 and not any(isinstance(s, _Words) for s in found):
+            # "Power factor" is power to the quantity map, and Brick has a class of that name.
+            named = [p for p in points if any(_class_words(c) == set(words) for c in p.classes)]
+            if named and not any(s.matches(p.classes, p.text) for p in named for s in found):
+                return [_Words(key, words)]
         if not await self._left_out(key, found):
             return []
-        spec = _Words(key, tuple(w for w in re.findall(r"[a-z0-9.]{2,}", key) if w not in _FILLER))
-        points = (await self._map()).points.values()
+        spec = _Words(key, words)
         return [spec] if any(spec.matches(p.classes, p.text) for p in points) else []
 
     async def _a_setting(self, key: str) -> List[Any]:
@@ -2457,12 +2691,19 @@ class Toolbox:
         for s in specs:
             if s.name in _UNIT_OF and s.matches(point.classes, point.text):
                 return _UNIT_OF[s.name]
-        from orchestrator.services.modality_units import unit_for_sensor
+        from orchestrator.services.modality_units import _ontology_unit, unit_for_sensor
 
         # The class that was asked for before the others: an NO2 sensor is an Air_Quality_Sensor
         # too, and that one's "index" stood for its ppb.
         asked = [c for s in specs for c in getattr(s, "classes", ()) if c in point.classes]
-        declared = (unit_for_sensor(c, point.label) for c in (*asked, *point.classes))
+        # And the more particular one before the general: a Water_Flow_Sensor is a Flow_Sensor
+        # too, and was read in the L/s of an air duct.
+        by_words = sorted(point.classes, key=lambda c: -len(c.split("_")))
+        declared = [unit_for_sensor(c, point.label) for c in (*asked, *by_words)]
+        if any(c.endswith("Flow_Sensor") for c in point.classes):
+            # A flow is so much in a time, and never the litres a meter has counted.
+            declared = [u for u in declared if metered.kind_of(u) not in metered.AMOUNTS]
+            declared = [_ontology_unit(c) for c in by_words] + declared
         return next((u for u in declared if u), "")
 
     def _to_utc(self, local: str, end_of_day: bool = False) -> datetime:
@@ -2709,6 +2950,11 @@ class Toolbox:
             "note": f"{match.said} is in the building model and has no sensor for {quantity}",
             "measured_there": book.measured_in(match, self._known_specs()),
         }
+        if _WATER_ITSELF_RE.match(" ".join(quantity.lower().replace("_", " ").split())):
+            result["note"] = (
+                f"how much water {match.said} uses is not measured here: no water meter gives "
+                "readings. A flow of chilled or heating water goes round and is not water used"
+            )
         main = match.main
         a_machine = main is not None and main.kind == "equipment"
         if main is not None and main.iri and (a_machine or not result["measured_there"]):
@@ -2779,9 +3025,13 @@ class Toolbox:
 
         people = next(iter(detect_quantities("occupancy", None, self.building_id or None)), None)
         meant = detect_quantities(str(quantity).lower(), None, self.building_id or None)
-        if people is None or any(s.name != people.name for s in meant):
+        if people is None:
             return ""
+        # Asked for by its own name, "parking free in the parking lot" is the same count.
+        named = {s.name for s in meant} - {people.name}
         for spec in detect_quantities(str(place or "").lower(), None, self.building_id or None):
+            if named and named != {spec.name}:
+                continue
             if spec.name != people.name and set(spec.classes) & set(people.classes):
                 if (await self._map()).sensors([spec]):
                     return str(spec.label or spec.name).replace("_", " ")
@@ -2822,11 +3072,25 @@ class Toolbox:
             # "Power" is an energy meter to the modality map; a lift has an Active_Power_Sensor.
             said = [_Words(name, tuple(re.findall(r"[a-z0-9.]{2,}", name.lower())))]
             chosen = book.choose(match, said) or book.choose_attached(match, said)
+            chosen = _without_a_loop(chosen, kind, name)
+            if not chosen and kind == "equipment" and _ENERGY_ASKED_RE.search(name):
+                # What a lift uses in a week is its power over the week: it has no energy meter.
+                said = [_Words("power", ("power",))]
+                chosen = book.choose(match, said) or book.choose_attached(match, said)
             if not chosen and kind == "building":
                 # Meters that give a power and no energy: the floors' are the building's.
                 read = await self._measure_floors(book, match, name, said, *limits)
                 if read is not None:
                     return read
+        if not chosen and kind == "building":
+            # The voltage of the building is that of its one meter: read there, and not named to
+            # be asked for again.
+            only = book.measuring(specs)
+            if len(only) == 1 and only[0].kind == "equipment":
+                there = cat.Match(
+                    cat.FOUND, match.asked, only, note=f"measured at the {only[0].said} only"
+                )
+                return await self._measure_at(book, there, quantity, *limits)
         if not chosen:
             return _Read(
                 NOTHING_MATCHED, match.said, name, detail=await self._absent(book, match, quantity)
@@ -2982,6 +3246,8 @@ class Toolbox:
     ) -> Optional[metered.Used]:
         """What a meter counted over a window, or None for a quantity that does not add up."""
         kind = metered.kind_of(unit)
+        if cat.goes_round(point):
+            return None  # the same water comes by again: 424 litres of it were told as used
         counter: Optional[bool] = False
         if kind in metered.AMOUNTS:
             counter = await self._is_a_counter(point, window[1])
@@ -3140,6 +3406,16 @@ class Toolbox:
                 "unless": r"\bonly\b|no\s+(?:meter|sensor)|not\s+(?:the\s+)?whole|"
                 + "|".join(re.escape(f.said.lower()) for f in floors),
                 "text": f"Only {only} has a sensor for {name}, so this is not the whole building's.",
+            }
+        its = sorted({p.label for p, _at in book.sensors(specs) if p.uuid})
+        if not adds and all(its) and len(its) <= 2 and len(bare) >= len(floors):
+            # The vibration of one lift was the vibration of the building, "1 floors, averaged".
+            sensors = " and ".join(f"'{x}'" for x in its)
+            detail["the_only_sensors_of_it"] = its
+            detail["_goes_with"] = {
+                "figure": value,
+                "unless": r"\bonly\b|" + "|".join(re.escape(x.split(" ")[0].lower()) for x in its),
+                "text": f"It is what {sensors} reads: nothing else here has readings of {name}.",
             }
         if window:
             detail["from"] = self._to_local(window[0])
@@ -3548,6 +3824,8 @@ class Toolbox:
             return await self._read_at_each(read, quantity)
         if read.get("status") == OK and metered.kind_of(read.get("unit")) in metered.AMOUNTS:
             await self._add_the_power(read, place)
+        elif read.get("status") == OK and str(read.get("unit")) in _KILOWATTS:
+            await self._add_the_meter(read, place)
         if read.get("status") == OK and read.get("unit") == full.PEOPLE:
             await self._add_how_full(read, place, quantity)
         return read
@@ -3663,8 +3941,12 @@ class Toolbox:
             row.update({k: v for k, v in both.get(row["room"], {}).items() if k != "people"})
         by_space = sorted(both, key=lambda r: (-both[r]["places_left"], r))[:5]
         by_share = sorted(both, key=lambda r: (-both[r]["percent_full"], r))
-        result["most_places_left_first"] = [{"room": r, **both[r]} for r in by_space]
-        result["fullest_for_their_size_first"] = [{"room": r, **both[r]} for r in by_share[:5]]
+        if full.OVER_FULL_RE.search(self.question or ""):
+            # Beside the five fullest, three that were exactly full were named as overcrowded.
+            result["read_this"] = full.OVER_FULL
+        else:
+            result["most_places_left_first"] = [{"room": r, **both[r]} for r in by_space]
+            result["fullest_for_their_size_first"] = [{"room": r, **both[r]} for r in by_share[:5]]
         result["rooms_with_a_recorded_number"] = len(both)
         result["rooms_with_more_people_than_they_hold"] = [
             {"room": r, **both[r]} for r in by_share if "more_than_it_holds_by" in both[r]
@@ -3696,6 +3978,32 @@ class Toolbox:
             result["most_places_left_first"] = sorted(left, key=lambda f: (-left[f], f))
             result["places_left_means"] = full.NOTE
 
+    async def _kilowatts_by_the_meter(self, place: str, quantity: str) -> Optional[float]:
+        """What the meter of a place counted in the last hour, which is its average power."""
+        hour = (self._now() - timedelta(hours=1), self._now())
+        counted = (await self._measure(place, quantity, hour, "average")).result()
+        if counted.get("status") != OK or str(counted.get("total_unit")).lower() != "kwh":
+            return None
+        return counted.get("total")
+
+    async def _add_the_meter(self, read: Dict[str, Any], place: str) -> None:
+        """Beside the power read in a building or on a floor, what its meter says, when it differs.
+
+        "How much power are you using?" was told 12.07 kW, with 59 kWh counted in that hour
+        (28 December 2026): the power sensors covered a part of what the meters do.
+        """
+        book, match, stop = await self._place(place)
+        if stop or not match.main or match.main.kind not in ("building", "floor"):
+            return
+        figure = read.get("newest", read.get("value"))
+        by_the_meter = await self._kilowatts_by_the_meter(place, "energy")
+        if _disagree(figure, read.get("unit"), by_the_meter):
+            read["by_the_meter"] = {"value": by_the_meter, "unit": "kW", "is": _BY_THE_LAST_HOUR}
+            read["which_figure"] = (
+                f"what the whole place uses is by_the_meter, about {by_the_meter} kW; the power "
+                "sensors read here cover only a part of it"
+            )
+
     async def _add_the_power(self, read: Dict[str, Any], place: str) -> None:
         """Beside a meter's newest amount, the power drawn now, when the place has a reading of it.
 
@@ -3707,11 +4015,20 @@ class Toolbox:
         power = (await self._measure(place, "electric power", None, "latest")).result()
         if power.get("status") != OK or power.get("unit") == read.get("unit"):
             return
-        read["power_now"] = {k: power[k] for k in ("newest", "unit", "time") if k in power}
+        figure = power.get("newest", power.get("value"))
+        read["power_now"] = {"newest": figure, "unit": power.get("unit"), "time": power.get("time")}
         read["which_figure"] = (
             f"'using right now' is power_now, in {power.get('unit')}; the {read['unit']} figure "
             "is what the meter counted in its last interval"
         )
+        by_the_meter = await self._kilowatts_by_the_meter(place, str(read.get("quantity") or ""))
+        if _disagree(figure, power.get("unit"), by_the_meter):
+            read["power_now"] = {"newest": by_the_meter, "unit": "kW", "is": _BY_THE_LAST_HOUR}
+            read["which_figure"] = (
+                f"'using right now' is power_now, about {by_the_meter} kW by the meter. The power "
+                f"sensors there read {figure} {power.get('unit')} and cover only a part of it: "
+                "do not give that as what is used"
+            )
         read["_series"] = sorted({*read.get("_series", []), *power.get("_series", [])})
 
     async def read_period(
@@ -4343,6 +4660,12 @@ class Toolbox:
                 else f"no room in {within} has a sensor for {quantity}"
             )
             return {"status": status, "quantity": quantity, "within": within, "note": note}
+        kept_for_machines = 0
+        if got.unit == full.PEOPLE and lowest and not kind:
+            # "Which areas are the least crowded?" began with a plant room and a server room.
+            to_be_in = [r for r in rows if not suitable.not_for_people(r[0])]
+            if to_be_in:
+                kept_for_machines, rows = len(rows) - len(to_be_in), to_be_in
         rows.sort(key=lambda r: (r[1] if lowest else -r[1], r[0].said))
         try:
             keep = max(1, min(int(top), 25))
@@ -4368,6 +4691,11 @@ class Toolbox:
             "rooms_with_a_sensor_and_no_reading": len(missing),
             "_series": stores,
         }  # fmt: skip
+        if kept_for_machines:
+            result["left_out"] = (
+                f"{kept_for_machines} rooms nobody works or sits in: plant, stores, toilets and "
+                "ways through"
+            )
         if self.making:
             result["_every_row"] = [
                 {"room": r.said, "floor": r.floor, "value": _figure(v), "unit": unit}
@@ -4669,6 +4997,7 @@ class Toolbox:
                 break
             if named is said:
                 chosen = book.choose(match, said) or book.choose_attached(match, said)
+                chosen = _without_a_loop(chosen, kind, str(quantity))
                 points = [c.point for c in chosen][:3]
             if not points and kind == "building":
                 for f in book.floors():
@@ -4676,6 +5005,13 @@ class Toolbox:
                     picks = book.choose(at, named) or book.choose_attached(at, named)
                     points += [picks[0].point] if picks else []
                 parts = "floors" if points else parts
+        only = book.measuring(specs) if not points and kind == "building" else []
+        if len(only) == 1 and only[0].kind == "equipment":
+            # As for one figure: the voltage of the building is that of its one meter.
+            got = await self.read_over_time(only[0].said, quantity, start, end, every)
+            if got.get("status") == OK:
+                got["note"] = f"measured at the {only[0].said} only"
+            return got
         if not points:
             return await self._absent(book, match, quantity)
         age = max(0.0, (self._now() - window[0]).total_seconds() / 60.0)
@@ -4821,6 +5157,13 @@ class Toolbox:
             ][:10]
         if wrong:
             noted["readings_left_out"] = _left_out(wrong, points[0], unit)
+        now = self._now()
+        if window[0] < now < window[1]:
+            # "The peak occupancy time today is 10:00" was said at 10:21.
+            noted["so_far"] = (
+                f"the period is not over: it is read up to {self._local_stamp(now, '%H:%M')}, and "
+                "its highest, its lowest and its peak are those so far"
+            )
         if kind in metered.AMOUNTS and not counted:
             noted["note"] = (
                 "this meter's readings are a running total, so the figures are where the counter "
@@ -4963,7 +5306,7 @@ class Toolbox:
         elif match.status == cat.FOUND:
             hits = [match.main] if match.main and match.main.iri else []
         else:
-            hits = list(match.candidates)
+            hits = list(match.candidates) or book.called_with_no_readings(text)
         if not hits:
             singular = {re.sub(r"s$", "", w) for w in cat.tokens(text)}
             hits = [
@@ -4979,6 +5322,13 @@ class Toolbox:
             ]
         if number is not None:
             hits = [p for p in hits if p.floor == number]
+        if not hits and number is not None and text and not re.search(r"\d", text):
+            # Rooms of the kind that go by another name there: floor 3 has six conference rooms, all
+            # of them called meeting rooms, and was said to have none.
+            for said in (text, *everyday_names.others(text)):
+                hits = suitable.of_kind(book.rooms_on(number), said) or []
+                if hits:
+                    break
         if not hits or _A_SENSOR_RE.search(text or ""):
             measured = await self._that_measure(book, text, number)
             if measured:
@@ -5009,6 +5359,7 @@ class Toolbox:
                 **({"registers_that_say_it": saying} if saying else {}),
             }
         specs = self._known_specs()
+        drawn = self._drawn_areas(book)
         shown = []
         for place in sorted(hits, key=lambda p: (p.floor is None, p.floor or 0, p.said))[:12]:
             row: Dict[str, Any] = {
@@ -5026,6 +5377,8 @@ class Toolbox:
                     row["area"] = book.area_said[place.iri]
                 elif place.iri in book.area_m2:
                     row["area_m2"] = book.area_m2[place.iri]
+                elif place.iri in drawn:
+                    row["area_m2_measured_on_the_floor_plan"] = drawn[place.iri]
                 here = cat.Match(cat.FOUND, place.said, [place])
                 row["measures"] = book.measured_in(here, specs)
                 row["units"] = self._units_at(book, here, specs)
@@ -5042,12 +5395,57 @@ class Toolbox:
             kinds.update(self._and_others_of_the_kind(book, text, number, hits))
         return {
             **kinds,
+            **self._in_order_of_size(book, hits),
             "status": OK,
             "matched": len(hits),
             "shown": len(shown),
             "places": shown,
             **({"all_names": sorted(p.said for p in hits)[:80]} if len(hits) > 12 else {}),
         }
+
+    def _drawn_areas(self, book: cat.Catalogue) -> Dict[str, float]:
+        """The areas measured on the floor plans, for the rooms whose model states none."""
+        if book.area_drawn is None:
+            from orchestrator.services.agent import tables
+
+            areas = tables._areas(self.building_id)
+            for whole, parts in book.children.items():
+                # "Server Room - Floor 2" stands in the model as the one part of Room 2.44.
+                rooms = [i for i in parts if i in book.places and book.places[i].kind == "room"]
+                if whole in areas and len(rooms) == 1:
+                    areas.setdefault(rooms[0], areas[whole])
+            book.area_drawn = {i: a for i, a in areas.items() if i not in book.area_m2}
+        return book.area_drawn
+
+    def _in_order_of_size(self, book: cat.Catalogue, places: Sequence[cat.Place]) -> Dict[str, Any]:
+        """Places of one kind by their area, when the question asks for the biggest of them.
+
+        "What is the largest server room?" was told that no size is recorded: the floor plans
+        have the area of each of them.
+        """
+        asked = _OF_A_SIZE_RE.search(self.in_full or self.question or "")
+        drawn = self._drawn_areas(book) if asked else {}
+        area = {p.iri: book.area_m2.get(p.iri) or drawn.get(p.iri) for p in places}
+        sized = [p for p in places if area[p.iri]]
+        if not asked or not sized or len(places) < 2:
+            return {}
+        least = asked.group(0).lower().startswith(("small", "tin", "least"))
+        sized.sort(key=lambda p: area[p.iri] or 0.0, reverse=not least)
+        out: Dict[str, Any] = {
+            f"by_size_{'smallest' if least else 'largest'}_first": [
+                {
+                    "name": p.label or p.said,
+                    "floor": p.floor,
+                    "area": _area_of(book, p) or f"{area[p.iri]:g} m²",
+                }
+                for p in sized[:10]
+            ]
+        }
+        if any(p.iri in drawn for p in sized):
+            out["areas_are"] = "measured on the floor plans"
+        if len(sized) < len(places):
+            out["without_a_recorded_area"] = len(places) - len(sized)
+        return out
 
     def _rooms_by_size(
         self, book: cat.Catalogue, text: str, number: Optional[int]
@@ -5058,11 +5456,14 @@ class Toolbox:
         space, in a building whose suites have their areas recorded (BUG-2350).
         """
         asked = _OF_A_SIZE_RE.search(self.in_full or self.question or "")
-        rooms = [r for r in book.rooms_on(number) if book.area_m2.get(r.iri)]
-        if not asked or len(rooms) < 2 or re.search(r"\d", text or ""):
+        if not asked or re.search(r"\d", text or ""):
+            return {}
+        area = {**self._drawn_areas(book), **book.area_m2}
+        rooms = [r for r in book.rooms_on(number) if area.get(r.iri)]
+        if len(rooms) < 2:
             return {}
         least = asked.group(0).lower().startswith(("small", "tin", "least"))
-        rooms.sort(key=lambda r: book.area_m2[r.iri], reverse=not least)
+        rooms.sort(key=lambda r: area[r.iri], reverse=not least)
         return {
             "status": OK,
             "no_room_is_recorded_as": text,
@@ -5070,7 +5471,7 @@ class Toolbox:
                 {
                     "room": r.label or r.said,
                     "floor": r.floor,
-                    "area": _area_of(book, r),
+                    "area": _area_of(book, r) or f"{area[r.iri]:g} m²",
                     "types": [t for t in r.types if t not in ("Class", "NamedIndividual")][:3],
                 }
                 for r in rooms[:10]
@@ -5432,7 +5833,7 @@ class Toolbox:
             label = str(row.get("label") or "")
             for iri in placed.get(label, ()):
                 out.setdefault(iri, label)
-        return out
+        return out or suitable.placed_by_name(phrase, placed)
 
     def _gone_by(self, start: str, end: str) -> Optional[Tuple[datetime, datetime]]:
         """The period rooms are looked for in, when it is over.
@@ -5714,6 +6115,7 @@ class Toolbox:
     # ------------------------------------------------------------------ registers
     async def find_record(self, name: str) -> Dict[str, Any]:
         """One record by name or id, in whichever register holds it."""
+        name = reg.without_that(name)
         book, _classes = await self._book()
         register = book.register_called(name)
         if register:
@@ -5747,7 +6149,7 @@ class Toolbox:
         result: Dict[str, Any] = {
             "status": OK,
             "match": "exact" if hits[0][1] >= 1.0 else "closest names, check it is the one asked",
-            "records": [r.shown() for r in best[:3]],
+            "records": [book.shown(r) for r in best[:3]],
         }
         others = [f"{r.label or r.id} ({r.register})" for r, _ in hits if r not in best[:3]]
         if others:
@@ -6084,11 +6486,20 @@ class Toolbox:
             )
         result["rows"] = [r.shown() for r in rows[:MAX_ROWS]]
         result["rows_shown"] = min(len(rows), MAX_ROWS)
+        document = reg.date_of_the_document(every)
+        if document:
+            result["register_is_dated"] = document
+            result["rows"] = [
+                {k: v for k, v in r.items() if k != "effectiveFrom"} for r in result["rows"]
+            ]
         if self.making:
-            result["_every_row"] = [r.shown() for r in rows]
+            result["_every_row"] = [r.shown(as_stored=True) for r in rows]
         if len(rows) <= _HOLD_ROWS and _ASKS_HOW_OLD_RE.search(f"{self.question} {self.in_full}"):
             for shown, row in zip(result["rows"], rows):
                 ages = reg.ages_of(row, self._to_local(self._now()))
+                if document:
+                    # "The boiler was installed 27 days ago" was the age of the register.
+                    ages.pop("effectiveFrom", None)
                 if ages:
                     shown["so_long_ago"] = ages
         if not rows:
@@ -6618,6 +7029,8 @@ class Toolbox:
                     result["status"] = OK  # nothing booked in a period still to come is an answer
         if event == "access":
             result["arrivals"] = people
+            came = [(row["start"], int(row.get("count") or 1)) for row in rows if row["start"]]
+            result.update(_per_day(came, self._to_local(self._now()), result["from"]))
             result["note"] = "arrivals are counted at the entrance; no person is identified"
         else:
             result["by_status"] = by_status
@@ -6773,6 +7186,20 @@ class Toolbox:
         return await usual.look(
             self, quantity, days, from_time, to_time, place, of, kind, bool(lowest), top
         )
+
+    async def find_spikes(
+        self, quantity: str, place: str = "the building", start: str = "", end: str = ""
+    ) -> Dict[str, Any]:
+        """The sudden rises of a quantity, each place held against itself (``spikes.look``)."""
+        from orchestrator.services.agent import spikes
+
+        return await spikes.look(self, quantity, place, start, end)
+
+    async def is_it_running(self, what: str) -> Dict[str, Any]:
+        """Whether the machines that ``what`` names run now (``running.look``)."""
+        from orchestrator.services.agent import running
+
+        return await running.look(self, what)
 
     async def query_tables(self, sql: str) -> Dict[str, Any]:
         """The rows one SELECT gives over the registers, the logs and the rooms."""

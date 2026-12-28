@@ -73,6 +73,21 @@
   then: {what_is_usual: {quantity: electricity, days: weekdays, of: floors}}
 - ask: Is it cold in the mornings on the top floor?
   use: {what_is_usual: {quantity: temperature, days: weekdays, from_time: "07:00", to_time: "10:00", place: <the floor>}}
+- ask: How much power do you draw when everybody has gone home?
+  use: {what_is_usual: {quantity: electricity, days: every day, place: the building}}
+  note: the figure of the lowest hour is the base load
+
+# --- sudden rises --------------------------------------------------------------------------------
+- ask: Did anything get suddenly loud last night?
+  use: {find_spikes: {quantity: noise, start: <yesterday 20:00>, end: <today 06:00>}}
+- ask: Has the CO2 on the second floor shot up today?
+  use: {find_spikes: {quantity: CO2, place: <the floor>, start: <today 00:00>, end: <now>}}
+
+# --- machines ------------------------------------------------------------------------------------
+- ask: Is the boiler on at the moment?
+  use: {is_it_running: {what: boilers}}
+- ask: Which of the pumps are running?
+  use: {is_it_running: {what: pumps}}
 
 # --- two things together ------------------------------------------------------------------------
 - ask: Does the CO2 go up when more people come in?

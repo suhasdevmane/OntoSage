@@ -460,6 +460,7 @@ def score_file(keys: Dict[str, Dict], answers: List[Dict]) -> List[Dict[str, Any
                     "held": turn_key["kind"] in HELD_KINDS,
                     "lane": turn.get("lane"),
                     "seconds": turn.get("seconds"),
+                    "machine_ms": turn.get("machine_ms"),
                     **verdict,
                 }
             )
@@ -512,6 +513,7 @@ def summarise(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     absent = [r for r in rows if not r["held"] and r["label"] != "NA"]
     count = lambda rs, *labels: sum(1 for r in rs if r["label"] in labels)  # noqa: E731
     seconds = sorted(float(r["seconds"]) for r in rows if r.get("seconds") not in (None, ""))
+    loops = [r["machine_ms"] for r in rows if r.get("machine_ms")]
     contested = [r for r in rows if r.get("contested_key") and r["label"] != "NA"]
     return {
         "turns": len(rows),
@@ -542,6 +544,7 @@ def summarise(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             "median": round(statistics.median(seconds), 1) if seconds else None,
             "p90": round(seconds[int(len(seconds) * 0.9) - 1], 1) if len(seconds) >= 10 else None,
             "max": seconds[-1] if seconds else None,
+            "machine_ms": round(statistics.median(loops)) if loops else None,
         },
     }
 
@@ -569,6 +572,7 @@ def print_table(summary: Dict[str, Any], title: str) -> None:
         )
     print(
         f"seconds per answer: median {s['median']}, 90th percentile {s['p90']}, longest {s['max']}"
+        + (f"; the fixed loop took {s['machine_ms']} ms" if s.get("machine_ms") else "")
     )
     c = summary.get("contested_keys") or {}
     if c.get("n"):

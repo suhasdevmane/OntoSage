@@ -5,6 +5,7 @@ which building is active.
 """
 
 import asyncio
+import types
 from datetime import datetime, timezone
 
 import pytest
@@ -513,3 +514,70 @@ def test_a_row_called_due_whose_day_has_passed_is_said_to_be_late_whatever_is_as
     tools._now = lambda: datetime(2026, 12, 25, 21, tzinfo=timezone.utc)
     late = asyncio.run(tools.query_records("Risk"))["past_their_due_date"]
     assert [r["name"] for r in late["rows"]] == ["Lone working"]
+
+
+def test_an_amount_is_shown_with_the_unit_and_the_currency_its_row_names():
+    """ "moneySavedPerYear: 7687.0" beside "measureUnit: kWh" was told as 7,687 kWh."""
+    row = reg.Record(
+        "http://example.org/r#1",
+        "Saving measure",
+        "Fan drives",
+        {
+            "recordId": "SM-1",
+            "measureUnit": "kWh",
+            "measureCurrency": "EUR",
+            "measureCost": "16800.0",
+            "moneySavedPerYear": "7687.0",
+            "expectedSavingPerYear": "27000.0",
+            "paybackYears": "2.2",
+            "recordVersion": "2026.1",
+        },
+    )
+    shown = row.shown()
+    assert shown["moneySavedPerYear"] == "7687 EUR" and shown["measureCost"] == "16800 EUR"
+    assert shown["expectedSavingPerYear"] == "27000 kWh"
+    assert shown["paybackYears"] == "2.2" and "measureUnit" not in shown
+    assert row.shown(as_stored=True)["measureCost"] == "16800.0"
+
+
+def test_the_unit_of_a_target_is_not_given_to_what_it_is_measured_from():
+    row = reg.Record("http://example.org/r#2", "Target", "Gas", {
+        "recordId": "T-1", "targetUnit": "% reduction", "targetValue": "40.0",
+        "baselineValue": "742000.0"})  # fmt: skip
+    assert row.shown()["targetValue"] == "40 % reduction"
+    assert row.shown()["baselineValue"] == "742000.0"
+
+
+def test_a_date_that_every_row_carries_is_that_of_the_document():
+    """ "It started on 1 September", of a measure that was only approved."""
+
+    def row(n, since):
+        return types.SimpleNamespace(fields={"effectiveFrom": since})
+
+    same = [row(n, "2026-09-01") for n in range(5)]
+    assert reg.date_of_the_document(same) == "2026-09-01"
+    assert reg.date_of_the_document(same[:4]) == ""  # so few may well have begun together
+    assert reg.date_of_the_document([*same, row(5, "2026-10-01")]) == ""
+    assert reg.date_of_the_document([row(n, "") for n in range(6)]) == ""
+
+
+@pytest.mark.parametrize(
+    "held, name",
+    [
+        ("no", "Birds counted (NOT in this building)"),
+        ("partly", "Birds counted (only in part of this building)"),
+        ("yes", "Birds counted"),
+        ("", "Birds counted"),
+    ],
+)
+def test_the_name_of_a_function_says_that_the_building_does_not_have_it(held, name):
+    """ "Birds, insects and other animals watched" was told as a fact of a building without it."""
+    fields = {"recordId": "BF-1", **({"functionInPlace": held} if held else {})}
+    row = reg.Record("http://x/1", "BuildingFunction", "Birds counted", fields)
+    assert row.shown()["name"] == name
+    assert row.shown(as_stored=True)["name"] == "Birds counted"
+    # Copied back into a lookup it finds the same row.
+    assert reg.without_that(name) == "Birds counted"
+    book = reg.Registers()
+    assert book.rows_where([row], "name", name).rows == [row]
+    assert book.rows_where([row], "name", [name]).rows == [row]

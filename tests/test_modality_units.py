@@ -28,11 +28,7 @@ import types
 
 import pytest
 
-from orchestrator.services.modality_units import (
-    display_unit,
-    qudt_unit_display,
-    unit_for_sensor,
-)
+from orchestrator.services.modality_units import display_unit, qudt_unit_display, unit_for_sensor
 
 pytestmark = pytest.mark.unit
 
@@ -146,7 +142,15 @@ def test_every_unit_bearing_template_binds_both_conventions():
 # ── the small pieces ─────────────────────────────────────────────────────────
 @pytest.mark.parametrize(
     "token,expected",
-    [("degC", "°C"), ("percent", "%"), ("ug/m3", "µg/m³"), ("pa", "Pa"), ("binary", "")],
+    [
+        ("degC", "°C"),
+        ("percent", "%"),
+        ("ug/m3", "µg/m³"),
+        ("pa", "Pa"),
+        ("binary", ""),
+        ("1", ""),  # a ratio as SI writes it, such as a power factor
+        ("UNITLESS", ""),
+    ],
 )
 def test_display_tokens(token, expected):
     assert display_unit(token) == expected
@@ -164,3 +168,12 @@ def test_an_unmapped_qudt_iri_is_printed_as_qudt_spells_it():
 
 def test_no_class_means_no_unit():
     assert unit_for_sensor(None, "a label") == ""
+
+
+@pytest.mark.parametrize(
+    "local, printed",
+    [("MilliM-PER-SEC", "mm/s"), ("KiloW-HR-PER-M2", "kWh/m²"), ("MicroGM-PER-M3", "µg/m³"),
+     ("L-PER-MIN", "L/min"), ("ODD-PER-SEC", "ODD-PER-SEC"), ("KiloGM-PER-DAY", "kg/day")],
+)  # fmt: skip
+def test_a_compound_unit_is_put_together_from_its_parts(local, printed):
+    assert qudt_unit_display("http://qudt.org/vocab/unit/" + local) == printed

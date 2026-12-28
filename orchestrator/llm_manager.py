@@ -1607,6 +1607,7 @@ class LLMManager:
         temperature: float = 0.0,
         max_tokens: Optional[int] = None,
         must_call: bool = False,
+        think_less: bool = False,
     ) -> Dict[str, Any]:
         """One model turn that MAY call tools. Returns content, tool calls and finish reason.
 
@@ -1614,7 +1615,9 @@ class LLMManager:
         returned ``tool_calls`` (``id``, ``function.name``, ``function.arguments`` as a JSON
         string). ``force_answer`` forbids a further call, so the model must answer from what
         it already holds. ``must_call`` asks for a call and no text; a provider that does not
-        know the setting is asked again without it.
+        know the setting is asked again without it. ``think_less``: an earlier call of this turn
+        thought past its limit (``cut_short`` in what is returned), so this one begins where that
+        one ended: three calls of one turn each thought 25 s for nothing.
 
         WHY THIS DOES NOT GO THROUGH THE LANGCHAIN CLIENTS ABOVE. `_generate_once` reads the
         text content only, and a model trained to call tools answers a prompt that lists
@@ -1655,7 +1658,7 @@ class LLMManager:
         deadline = _hosted_timeout_s() if self._is_hosted() else _transport_timeout_s()
         started = time.monotonic()
         last_error: Optional[BaseException] = None
-        cut_short = False
+        cut_short = think_less
         try:
             for attempt in (1, 2):
                 may_write = limit if 0 < limit < budget and attempt == 1 else budget
@@ -1722,7 +1725,12 @@ class LLMManager:
                         budget *= 2
                         continue
                     self._breaker.record_success()
-                    return {"content": content, "tool_calls": calls, "finish_reason": finish}
+                    return {
+                        "content": content,
+                        "tool_calls": calls,
+                        "finish_reason": finish,
+                        **({"cut_short": True} if cut_short else {}),
+                    }
                 except MalformedToolCallError as exc:
                     # The provider is up and refused what the MODEL wrote. The same messages at
                     # temperature 0 write it again, so the caller changes them (BUG-1773).

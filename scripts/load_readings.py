@@ -61,7 +61,13 @@ def _env_of(folder: Path, building_id: str, given: Optional[str]) -> Dict[str, s
 
 
 def _reachable(host: str) -> str:
-    """The host, or this machine where the name is one that only a container knows."""
+    """The host, or this machine where the name is one that only a container knows.
+
+    Docker Desktop writes host.docker.internal into the computer's own list of names with the
+    address the computer had that day. It means "this computer", so that is what it is read as.
+    """
+    if host == "host.docker.internal" and not Path("/.dockerenv").exists():
+        return "127.0.0.1"
     try:
         socket.getaddrinfo(host, None)
         return host

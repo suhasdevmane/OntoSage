@@ -120,3 +120,21 @@ def test_a_weekend_afternoon_is_quieter_than_a_weekday_one():
     assert sensor_signal.centre("temp_c", 18, 26, sat, 0.0) == sensor_signal.centre(
         "temp_c", 18, 26, TUE_1PM, 0.0
     )
+
+
+def test_a_sensor_that_nobody_gave_a_range_is_not_generated(monkeypatch, capsys):
+    """A power factor of 45.5 and a mains voltage of 31.6 V came of a default of 0 to 100."""
+    known = {"uuid": "a", "table": "t", "value_col": "generic", "lo": 0.9, "hi": 0.99, "dec": 3}
+    unknown = {"uuid": "b", "table": "t", "value_col": "generic", "label": "Supply voltage"}
+    by_column = {"uuid": "c", "table": "t", "value_col": "co2_ppm"}
+    monkeypatch.setattr(pub, "NARROW_SENSORS", [known, unknown, by_column])
+    monkeypatch.setattr(pub, "_NO_BAND_TOLD", set())
+    sensor_signal.reset_state()
+    got = {}
+    for minute in range(0, 40, 20):
+        sink = {}
+        pub.publish_narrow(None, at=datetime(2026, 12, 1, 9, minute), sink=sink)
+        got.update({uuid: value for uuid, _at, value in sink.get("t", [])})
+    sensor_signal.reset_state()
+    assert set(got) == {"a", "c"} and 0.9 <= got["a"] <= 0.99
+    assert capsys.readouterr().out.count("not generated: 'Supply voltage'") == 1

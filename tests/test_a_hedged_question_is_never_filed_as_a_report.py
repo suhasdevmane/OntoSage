@@ -15,7 +15,7 @@ import inspect
 import pytest
 
 from orchestrator.services import report_statement as rs
-from orchestrator.services.building_profile import detect_facet, render, BuildingProfile
+from orchestrator.services.building_profile import BuildingProfile, detect_facet, render
 from orchestrator.services.routing_contract import apply_contract
 from orchestrator.services.scope_policy import KIND_TRANSACTION, out_of_scope_kind
 
@@ -216,3 +216,24 @@ def test_a_question_after_a_way_into_it_is_not_filed(said, asks):
     assert leads_up_to_a_question(said) is asks
     if asks:
         assert first_attempt._asks_and_reports_nothing("maintenance", said)
+
+
+@pytest.mark.parametrize(
+    "said, looks",
+    [
+        ("Can you check the security logs for that window?", True),
+        ("Please look through the maintenance records for Lift 1", True),
+        ("show me the booking history of room 2.01", True),
+        ("check the readings on floor 3", True),
+        # A thing to be mended, or something said to be wrong.
+        ("Can you check the window on floor 3?", False),
+        ("Can you check the data port in room 2.01?", False),
+        ("Check the logs, the tap in 2.01 is leaking", False),
+        ("The security log book is missing", False),
+    ],
+)
+def test_a_look_at_the_records_is_not_a_job_for_the_estates_team(said, looks):
+    """A request to check the logs for a window was filed as a maintenance request."""
+    from orchestrator.services.report_statement import asks_to_look_it_up
+
+    assert asks_to_look_it_up(said) is looks

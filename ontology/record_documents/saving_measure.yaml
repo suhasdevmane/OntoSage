@@ -1,0 +1,97 @@
+# Saving measure register -> ontosage:SavingMeasure
+#
+# Ships with the ONTOLOGY, not with any building.
+#
+# WHY THIS EXISTS
+# ---------------
+# "How much have we saved?", "what would we save if ...?", "what should we do next to use less?":
+# savings are asked about in one question of fifty in the pre-development survey, more often than
+# CO2. A meter says what was used. It cannot say what a change saved, because that is measured
+# against what would have been used without it, by somebody, with a method. ISO 50001 calls it the
+# register of opportunities for improving energy performance.
+#
+# EXPECTED IS NOT MEASURED. The two are separate columns, and `measured_how` says how the second
+# was found. A measure without a measured saving has none recorded; the expected one is never
+# given as what was saved.
+#
+# ONE ROW, ONE KIND OF ENERGY. A measure that saves both electricity and gas has a row for each, so
+# that adding a column up never adds electricity to gas or to water.
+record_type: saving_measure
+class: ontosage:SavingMeasure
+iri_template: "saving/{code}"
+label_column: measure
+
+columns:
+  code:
+    predicate: ontosage:recordId
+    datatype: xsd:string
+    required: true
+  measure:
+    predicate: rdfs:label
+    datatype: xsd:string
+    required: true
+  system:
+    predicate: ontosage:measureSystem
+    datatype: xsd:string
+    required: true
+  area:
+    predicate: ontosage:measureArea
+    datatype: xsd:string
+  saves:
+    predicate: ontosage:measureSaves
+    datatype: xsd:string
+    required: true
+    values:
+      electricity: ["Electricity", "Power"]
+      gas: ["Gas", "Natural gas"]
+      heat: ["Heat", "District heat"]
+      water: ["Water", "Mains water"]
+  status:
+    predicate: ontosage:recordStatus
+    datatype: xsd:string
+    required: true
+    values:
+      done: ["Done", "Complete", "Completed", "In use"]
+      under way: ["Under way", "In progress", "Started"]
+      approved: ["Approved", "Funded"]
+      proposed: ["Proposed", "Idea", "To be decided"]
+      rejected: ["Rejected", "Declined", "Not taken up"]
+  done_on:
+    predicate: ontosage:measureDoneOn
+    datatype: xsd:date
+  planned_for:
+    predicate: ontosage:measurePlannedFor
+    datatype: xsd:date
+  unit:
+    predicate: ontosage:measureUnit
+    datatype: xsd:string
+    required: true
+  expected_saving_per_year:
+    predicate: ontosage:expectedSavingPerYear
+    datatype: xsd:decimal
+  measured_saving_per_year:
+    predicate: ontosage:measuredSavingPerYear
+    datatype: xsd:decimal
+  measured_how:
+    predicate: ontosage:savingMeasuredHow
+    datatype: xsd:string
+  cost:
+    predicate: ontosage:measureCost
+    datatype: xsd:decimal
+  money_saved_per_year:
+    # From the measured saving where there is one and the expected one where there is not.
+    predicate: ontosage:moneySavedPerYear
+    datatype: xsd:decimal
+  currency:
+    predicate: ontosage:measureCurrency
+    datatype: xsd:string
+  payback_years:
+    predicate: ontosage:paybackYears
+    datatype: xsd:decimal
+  owner:
+    predicate: ontosage:recordOwner
+    datatype: xsd:string
+    required: true
+  note:
+    predicate: rdfs:comment
+    datatype: xsd:string

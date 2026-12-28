@@ -77,12 +77,48 @@ async def _since(tools: Any, points: Sequence[Any]) -> str:
     return tools._to_local(min(first))[:10] if first else ""
 
 
+async def _firsts(
+    tools: Any, of_each: Sequence[Sequence[Any]], asked: bool
+) -> Tuple[List[str], bool]:
+    """(the first day of each quantity, whether some were not looked up in the time there is).
+
+    For a whole building this is a search through every table, 90 s after a restart, and it was
+    made for "how much of the building is recorded?" as well, which asks for no date. Unasked, only
+    a few quantities are looked up, and of many those already known.
+    """
+    if not asked and len(of_each) > _FEW:
+        kept = [[_FIRST.get(f"{p.store}|{p.uuid}") for p in points] for points in of_each]
+        return [
+            tools._to_local(min(k[1] for k in row if k))[:10] if any(row) else "" for row in kept
+        ], False
+    jobs = [asyncio.ensure_future(_since(tools, points)) for points in of_each]
+    if not jobs:
+        return [], False
+    _done, late = await asyncio.wait(jobs, timeout=_LOOK_FOR_S)
+    for job in late:
+        job.cancel()
+    return [job.result() if job not in late and not job.exception() else "" for job in jobs], bool(
+        late
+    )
+
+
+#: So many quantities are looked up for their first day without being asked.
+_FEW = 6
 #: Asked how often and not since when, the first readings are not looked for.
 _SINCE_WHEN_RE = re.compile(
     r"\bhow\s+(?:far|long)\b|\bsince\b|\b(?:first|start(?:s|ed)?|began|begins?|oldest|earliest|history)\b|"
     r"\bwhat\s+(?:[\w-]+\s+){0,3}(?:data|readings|measurements)\b",
     re.IGNORECASE,
 )
+#: What a model writes when it means every quantity: "all" was matched to the sensors with "all" in
+#: their names (rainfall), and a building of thousands of sensors was said to have 89.
+_EVERYTHING_RE = re.compile(
+    r"^\s*(?:all|any|every|everything|anything|whole|\*)?\s*(?:of\s+)?(?:the\s+)?(?:building(?:'s)?\s+)?"
+    r"(?:sensors?|quantit(?:y|ies)|data|readings?|measurements?|things?|building|it|them)?\s*$",
+    re.IGNORECASE,
+)
+#: Seconds given to the search for first readings. What is not found by then is left out, and said.
+_LOOK_FOR_S = 15.0
 _HOW_OFTEN_RE = re.compile(
     r"\bhow\s+(?:often|frequent\w*|regularly)\b|\b(?:frequency|interval|resolution|sampl\w+|"
     r"granularity|every\s+(?:minute|hour|few))\b",
@@ -222,6 +258,37 @@ def _of_no_quantity(points: Sequence[Any]) -> Dict[str, int]:
     return dict(kinds.most_common(_KINDS_SHOWN))
 
 
+def _by_the_words_of_its_sensors(
+    tools: Any, book: Any, specs: Sequence[Any], about: str
+) -> Dict[str, Any]:
+    """What is measured under a word that is no quantity known here, by the sensors named with it.
+
+    "Is anything vibrating too much?" was answered "there is no vibration sensor in the building":
+    a lift has one, whose reading another lookup had just given.
+    """
+    found = [(p, at) for p, at in book.sensors(specs) if p.uuid] if specs else []
+    if not found:
+        return {}
+    words = [w for w in re.findall(r"[a-z]{4,}", about.lower())]
+    silent = sorted(
+        p.label or p.said
+        for p in book.silent.values()
+        if words and all(w in f"{p.label} {p.local}".lower() for w in words)
+    )
+    sensors = [
+        {
+            "sensor": p.label,
+            **({"on": at.said} if at else {}),
+            **({"unit": tools._unit(p, specs)} if tools._unit(p, specs) else {}),
+        }
+        for p, at in found[:_KINDS_SHOWN]
+    ]
+    return {
+        "quantities": [{"quantity": about, "sensors": len(found), "these_are": sensors}],
+        **({"in_the_model_with_no_readings_stored": silent[:_KINDS_SHOWN]} if silent else {}),
+    }
+
+
 async def look(tools: Any, about: str = "", place: str = "") -> Dict[str, Any]:
     """Each quantity with stored readings: its sensors, rooms, floors and first day."""
     from orchestrator.services.agent import toolbox as tb
@@ -229,6 +296,8 @@ async def look(tools: Any, about: str = "", place: str = "") -> Dict[str, Any]:
     asked_in_words = " ".join(
         str(getattr(tools, name, "") or "") for name in ("question", "in_full")
     )
+    if _EVERYTHING_RE.match(str(about or "")):
+        about = ""
     book = await tools._map()
     names = {q.name for q in book.quantities}
     family: Set[str] = set()
@@ -243,16 +312,22 @@ async def look(tools: Any, about: str = "", place: str = "") -> Dict[str, Any]:
             if not stop and match.main is not None:
                 return await look(tools, "", str(about))
         if not names:
+            named = _by_the_words_of_its_sensors(tools, book, await tools._specs(str(about)), about)
+            if named:
+                return {"status": tb.OK, **named}
             # What this building has readings of, not every quantity there are words for: lift
             # states and parking bays were given as measured in a building with neither.
-            here = {n for p, _at in book.sensors() if p.uuid for n in book.quantities_of(p)}
+            kept = book.sensors(meters=True)
+            here = {n for p, _at in kept if p.uuid for n in book.quantities_of(p)}
             return {
                 "status": tb.NOTHING_MATCHED,
                 "note": f"no quantity here is called '{about}'",
                 "measured_here": sorted(n.replace("_", " ") for n in here)[:_SHOW],
             }
     held: Dict[str, List[Any]] = {}
-    known = [(p, place, book.quantities_of(p) & names) for p, place in book.sensors() if p.uuid]
+    known = [
+        (p, on, book.quantities_of(p) & names) for p, on in book.sensors(meters=True) if p.uuid
+    ]
     if str(place or "").strip():
         known, stop = await _kept_to(tools, str(place), known)
         if stop:
@@ -282,9 +357,10 @@ async def look(tools: Any, about: str = "", place: str = "") -> Dict[str, Any]:
     lines = []
     ordered = sorted(held.items(), key=lambda kv: (-len(kv[1]), kv[0]))
     firsts: Sequence[str] = [""] * len(ordered[:_SHOW])
-    if _SINCE_WHEN_RE.search(asked_in_words) or not _HOW_OFTEN_RE.search(asked_in_words):
-        firsts = await asyncio.gather(
-            *(_since(tools, [p for p, _ in its[:_ASKED]]) for _name, its in ordered[:_SHOW])
+    since_when, not_all = bool(_SINCE_WHEN_RE.search(asked_in_words)), False
+    if since_when or not _HOW_OFTEN_RE.search(asked_in_words):
+        firsts, not_all = await _firsts(
+            tools, [[p for p, _ in its[:_ASKED]] for _name, its in ordered[:_SHOW]], since_when
         )
     apart = [""] * len(firsts)
     of_the_sensors = instruments.ASKED_RE.search(asked_in_words)
@@ -324,7 +400,9 @@ async def look(tools: Any, about: str = "", place: str = "") -> Dict[str, Any]:
             # Beside its own members the family's name reads as the sum of them: 68 sensors were
             # given as all there is on air quality, with 767 more under CO2, PM2.5 and others.
             "quantity": name.replace("_", " ") + (" (kind not said)" if name in family else ""),
-            "sensors": len({p.iri for p, _at in its}),  # one may serve several of the rooms
+            # One may serve several of the rooms.
+            "sensors": len({p.iri for p, _at in its if cat.is_a_sensor(p)}),
+            "meters": len({p.iri for p, _at in its if not cat.is_a_sensor(p)}),
             "rooms": sum(1 for zones in of_room.values() if zones & places.keys()),
         }
         line["unit"] = _units_said(Counter(tools._unit(p, specs) for p, _at in its))
@@ -349,10 +427,19 @@ async def look(tools: Any, about: str = "", place: str = "") -> Dict[str, Any]:
     return {
         "status": tb.OK,
         "at": tools._to_local(tools._now())[:16],
-        **({"first_readings_of_any": min(dated)} if dated else {}),
+        **({"first_readings_of_any": min(dated)} if dated and not not_all else {}),
+        **(
+            {
+                "first_day_not_looked_up_for_all": "ask for one quantity to learn since when it is kept"
+            }
+            if not_all
+            else {}
+        ),
         # Those of no quantity known here are sensors too: 1,214 were given of 1,220.
         "sensors_in_all": (
-            sum(line["sensors"] for line in lines) if about else len({p.iri for p, _a, _i in known})
+            sum(line.get("sensors", 0) for line in lines)
+            if about
+            else len({p.iri for p, _a, _i in known if cat.is_a_sensor(p)})
         ),
         **(instruments.in_all(asked_about, checks, today) if len(lines) > 1 else {}),
         "quantities": lines,

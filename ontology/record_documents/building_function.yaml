@@ -1,0 +1,83 @@
+# Building function register -> ontosage:BuildingFunction
+#
+# Ships with the ONTOLOGY, not with any building.
+#
+# WHY THIS EXISTS
+# ---------------
+# A quarter of the questions people wrote before the system existed (1,519 of 6,117) ask what a
+# building can DO: does it flush the air by itself, can the windows be locked from a desk, will
+# anybody be warned, does it carry on in a power cut. The model named the equipment, the
+# readings and the policies, and nothing said what the building does with them. So the answer was
+# "I found no record", also where the building does it every day.
+#
+# THE ROWS COME FROM A PUBLISHED LIST. The backbone is the service catalogue of the EU's Smart
+# Readiness Indicator (Heating, Hot water, Cooling, Ventilation, Lighting, Envelope, Electricity,
+# EV charging, Monitoring and control); fire, security, access, water, network and assistance
+# functions are added in the same shape. `reference` says which. A manager answers the list once.
+#
+# "NO" IS A ROW. A building that says it has no automatic windows can answer the question. One that
+# leaves the row out has not recorded it, and the answer must say that instead.
+record_type: building_function
+class: ontosage:BuildingFunction
+iri_template: "function/{code}"
+label_column: function
+# A new building gets this register as a form with every function listed. A line nobody has
+# answered yet is no record; it does not stop the answered ones from being read.
+answered_in: in_place
+
+columns:
+  code:
+    predicate: ontosage:recordId
+    datatype: xsd:string
+    required: true
+  function:
+    predicate: rdfs:label
+    datatype: xsd:string
+    required: true
+  system:
+    predicate: ontosage:functionSystem
+    datatype: xsd:string
+    required: true
+  in_place:
+    predicate: ontosage:functionInPlace
+    datatype: xsd:string
+    required: true
+    values:
+      "yes": ["Yes", "In place", "Fitted"]
+      partly: ["Partly", "Some areas", "In part"]
+      "no": ["No", "Not fitted", "None", "Not in place"]
+  how_it_works:
+    predicate: ontosage:howItWorks
+    datatype: xsd:string
+    required: true
+  acts:
+    # "Is it automatic?" is asked of nearly every function, so it is a column and not prose.
+    predicate: ontosage:functionActs
+    datatype: xsd:string
+    values:
+      by itself: ["By itself", "Automatic", "Automatically"]
+      on a schedule: ["On a schedule", "Scheduled", "Timed"]
+      by a person: ["By a person", "Manual", "By hand", "On request"]
+  acts_when:
+    predicate: ontosage:functionActsWhen
+    datatype: xsd:string
+  controlled_by:
+    predicate: ontosage:functionControlledBy
+    datatype: xsd:string
+  limit:
+    predicate: ontosage:functionLimit
+    datatype: xsd:string
+  asked_as:
+    # The words people use for it. The search reads them beside the row's own.
+    predicate: ontosage:functionAskedAs
+    datatype: xsd:string
+  reference:
+    predicate: ontosage:functionReference
+    datatype: xsd:string
+  owner:
+    predicate: ontosage:recordOwner
+    datatype: xsd:string
+    required: true
+  note:
+    predicate: rdfs:comment
+    datatype: xsd:string

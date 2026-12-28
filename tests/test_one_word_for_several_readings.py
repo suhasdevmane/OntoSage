@@ -264,3 +264,29 @@ def test_a_reply_is_waited_for_when_a_place_was_asked(said, waits):
 
     messages = [SimpleNamespace(**t) for t in turns] + [SimpleNamespace(role="user", content="y")]
     assert fa.waits_for_a_reply({}, messages) is waits
+
+
+def test_a_sensor_of_the_word_itself_is_named_beside_the_readings():
+    """ "What does the air quality index show?" was told that there is none here."""
+    from rdflib import Graph
+
+    more = (
+        f'\nb:aq_1 a {_AIR} ; rdfs:label "Air level node 1.1" ; brick:hasLocation b:R1.1 ; '
+        'ref:hasExternalReference b:r9 .\nb:r9 ref:hasTimeseriesId "00000009" ; ref:storedAt b:s .'
+    )
+    g = Graph()
+    g.parse(data=TTL + more, format="turtle")
+
+    async def none():
+        return []
+
+    given = dict(record_classes=none, namespace=NS, building_id="bx", tz="Europe/London")
+    box = tb.Toolbox(
+        sparql=runner(g), reader=newest(co2=924.0, pm25=20.0), now=lambda: NOW, **given
+    )
+    got = asyncio.run(box.call("read_now", {"place": "Room 1.1", "quantity": "air quality"}))
+    assert len(got["made_of"]) == 2
+    [level] = got["also_measured_as_one_level"]
+    assert (
+        level.startswith("1 sensors called 'Air level node' on floor 1") and "not recorded" in level
+    )

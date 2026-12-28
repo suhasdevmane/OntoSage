@@ -350,6 +350,26 @@ def test_what_the_building_used_in_a_period_is_read_from_its_meter(question, qua
         assert fa.lookups_known(question, []) == got
 
 
+@pytest.mark.parametrize(
+    "question, quantity",
+    [
+        ("How much water is being used by the entire building?", "water"),
+        ("How much electricity are we using right now?", "electricity"),
+        ("How much power is the building currently using?", "electricity"),
+        ("How much water is being used on floor 3?", ""),
+        ("How much gas is being used by the boiler?", ""),
+    ],
+)
+def test_what_is_being_used_is_today_so_far_beside_yesterday(question, quantity):
+    """The litres of one quarter of an hour were told as those of half an hour."""
+    got = fa._used_by_the_building(question)
+    assert [a["quantity"] for _t, a in got] == [quantity] * (2 if quantity else 0)
+    if quantity:
+        (_a, today), (_b, before) = got
+        assert today["start"].endswith("T00:00") and today["start"][:10] == today["end"][:10]
+        assert before["start"] == before["end"] < today["start"]
+
+
 def test_how_long_a_machine_ran_is_given_in_hours(box):
     """ "Half of the time", to somebody who asked for the hours; and 84 was refused."""
     tools = box("How many hours did the boiler's fan run last week?", Reader({"S8": 0.5}))

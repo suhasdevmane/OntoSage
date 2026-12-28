@@ -15,9 +15,9 @@ from orchestrator.services.agent import (
     question_notes,
     second_attempt,
     suitable,
-    watch,
 )
 from orchestrator.services.agent import toolbox as tb
+from orchestrator.services.agent import watch
 from orchestrator.services.agent.first_attempt import lookups_known
 
 pytestmark = pytest.mark.unit

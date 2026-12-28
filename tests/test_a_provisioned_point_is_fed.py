@@ -32,7 +32,9 @@ def test_the_boot_sequence_refreshes_the_map_after_an_upload():
 def test_the_refresh_is_guarded_so_a_boot_never_fails_on_it():
     """The dev publisher is a convenience; a building must still boot without it."""
     source = Path("orchestrator/main.py").read_text(encoding="utf-8")
-    block = source[source.index("refresh_publish_map") - 600 : source.index("refresh_publish_map") + 600]
+    block = source[
+        source.index("refresh_publish_map") - 600 : source.index("refresh_publish_map") + 600
+    ]
     assert "try:" in block and "except Exception" in block
 
 
@@ -111,4 +113,4 @@ def test_the_publisher_prefers_the_point_band_over_the_column_default():
 
     source = Path("mysql-dummy-publish-dev/mysql_dummy_publisher.py").read_text(encoding="utf-8")
     assert 's.get("lo") is not None' in source
-    assert "_NARROW_RANGES.get" in source  # the default survives for unbanded points
+    assert "_NARROW_RANGES[s[" in source  # the column default survives for unbanded points

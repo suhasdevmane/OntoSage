@@ -101,9 +101,7 @@ async def readable_classes(timeout_s: float = 10.0) -> Optional[Set[str]]:
             f"http://{settings.GRAPHDB_HOST}:{settings.GRAPHDB_PORT}"
             f"/repositories/{settings.GRAPHDB_REPOSITORY}"
         )
-        auth = (
-            (settings.GRAPHDB_USER, settings.GRAPHDB_PASSWORD) if settings.GRAPHDB_USER else None
-        )
+        auth = (settings.GRAPHDB_USER, settings.GRAPHDB_PASSWORD) if settings.GRAPHDB_USER else None
         async with httpx.AsyncClient(timeout=timeout_s) as client:
             resp = await client.post(
                 endpoint,
@@ -125,6 +123,7 @@ async def readable_classes(timeout_s: float = 10.0) -> Optional[Set[str]]:
     _READABLE, _READABLE_AT = found, now
     logger.info(f"[semantic_concept] {len(found)} classes carry readings in this building")
     return found
+
 
 #: Big enough to hold a real building's whole vocabulary. This was 40, taken alphabetically, and
 #: the bug that caused is worth keeping in mind: with 99 concepts the menu stopped at "busy", so
@@ -277,7 +276,7 @@ def build_candidates(
 
 
 def _measures(classes: Sequence[str]) -> str:
-    """"Temperature, Humidity" from the sensor classes, so the menu says what each concept READS."""
+    """ "Temperature, Humidity" from the sensor classes, so the menu says what each concept READS."""
     seen, out = set(), []
     for c in classes:
         local = str(c).rsplit("#", 1)[-1].rsplit(":", 1)[-1]
@@ -342,8 +341,9 @@ def parse_choice(raw: str, valid_ids: Sequence[str]) -> SemanticMatch:
         # An off-menu id is the one thing that could name a sensor class the building lacks.
         logger.info("[semantic_concept] discarded off-menu reply(s) %r", rejected[:3])
     if not chosen:
-        return SemanticMatch(skipped=f"error: off-menu id {rejected[0]!r}" if rejected
-                             else "error: unparsed reply")
+        return SemanticMatch(
+            skipped=f"error: off-menu id {rejected[0]!r}" if rejected else "error: unparsed reply"
+        )
     return SemanticMatch(concept_id=chosen[0], concept_ids=chosen, reason=reason, matched=True)
 
 
@@ -375,6 +375,10 @@ def enabled() -> bool:
 #: How often this actually CHANGED an outcome, by reason. A fail-open component that nobody counts
 #: cannot be told apart from one that never runs (lessons.md #126).
 ACTED: Dict[str, int] = {"matched": 0, "none": 0, "error": 0, "cache_hit": 0, "rejected": 0}
+
+
+#: A question names a few conditions ("warm, stuffy and loud"); past this it names none.
+MOST_CONCEPTS = 6
 
 
 async def confirm(question: str, candidate: Dict[str, Any], timeout_s: float) -> bool:
@@ -442,8 +446,12 @@ async def match(
                         if k not in classes:
                             classes.append(k)
                 return SemanticMatch(
-                    concept_id=cids[0], concept_ids=cids, reason="cached", matched=True,
-                    candidates_offered=len(candidates), brick_classes=classes,
+                    concept_id=cids[0],
+                    concept_ids=cids,
+                    reason="cached",
+                    matched=True,
+                    candidates_offered=len(candidates),
+                    brick_classes=classes,
                 )
 
     prompt = (
@@ -453,7 +461,9 @@ async def match(
     limit = float(timeout_s or _setting("SEMANTIC_CONCEPT_TIMEOUT_S", 8.0) or 8.0)
     try:
         raw = await asyncio.wait_for(
-            _client().generate(prompt, system_message=SYSTEM, temperature=0, task_type=_task_type()),
+            _client().generate(
+                prompt, system_message=SYSTEM, temperature=0, task_type=_task_type()
+            ),
             timeout=limit,
         )
     except asyncio.TimeoutError:
@@ -465,16 +475,38 @@ async def match(
 
     out = parse_choice(raw, ids)
     out.candidates_offered = len(candidates)
+    if out.matched and len(out.concept_ids) > MOST_CONCEPTS:
+        # A word that means every concept means none in particular. "all" was matched to about
+        # eighty, each confirmed by a call of its own, one after the other: 90 s for one lookup,
+        # and the sensors of the confirmed ones were given as all the building has.
+        ACTED["rejected"] += 1
+        logger.info(
+            "[semantic_concept] %r fits %d concepts, so none in particular",
+            q[:60],
+            len(out.concept_ids),
+        )
+        out = SemanticMatch(
+            reason=f"it fits {len(out.concept_ids)} concepts, so none in particular",
+            candidates_offered=len(candidates),
+        )
+        if cache_set is not None:
+            try:
+                await cache_set(key, NONE)
+            except Exception:
+                pass
+        return out
     if out.matched:
         by_id = {c["id"]: c for c in candidates}
         # EVERY chosen concept is confirmed on its own. A question naming two conditions can have
         # one of them right and the other a near miss, and keeping the pair together would either
         # lose the good half or admit the bad one.
-        kept = [cid for cid in out.concept_ids if await confirm(q, by_id[cid], limit)]
+        said = await asyncio.gather(*(confirm(q, by_id[cid], limit) for cid in out.concept_ids))
+        kept = [cid for cid, right in zip(out.concept_ids, said) if right]
         if not kept:
             ACTED["rejected"] += 1
-            logger.info("[semantic_concept] %r -> %s REJECTED at confirm",
-                        q[:60], ",".join(out.concept_ids))
+            logger.info(
+                "[semantic_concept] %r -> %s REJECTED at confirm", q[:60], ",".join(out.concept_ids)
+            )
             out = SemanticMatch(
                 reason=f"{out.concept_id} is a different quantity from the one asked about",
                 candidates_offered=len(candidates),
@@ -486,8 +518,12 @@ async def match(
                     pass
             return out
         if len(kept) < len(out.concept_ids):
-            logger.info("[semantic_concept] %r kept %s, dropped %s at confirm",
-                        q[:50], kept, [c for c in out.concept_ids if c not in kept])
+            logger.info(
+                "[semantic_concept] %r kept %s, dropped %s at confirm",
+                q[:50],
+                kept,
+                [c for c in out.concept_ids if c not in kept],
+            )
         out.concept_ids = kept
         out.concept_id = kept[0]
         classes: List[str] = []
@@ -497,8 +533,9 @@ async def match(
                     classes.append(k)
         out.brick_classes = classes
         ACTED["matched"] += 1
-        logger.info("[semantic_concept] %r -> %s (%s)",
-                    q[:60], ",".join(out.concept_ids), out.reason[:60])
+        logger.info(
+            "[semantic_concept] %r -> %s (%s)", q[:60], ",".join(out.concept_ids), out.reason[:60]
+        )
     elif not out.skipped:
         ACTED["none"] += 1
     else:

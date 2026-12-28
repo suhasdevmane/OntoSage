@@ -1,0 +1,36 @@
+Date,Code,Building,Set,Kind,Questions_seen_before,Turns,Good,Partial,Bad,Good_pct,Right_pipeline,Median_s,Graded_by,Note
+2026-12-26,before ea0fdb6,bldg1,everyday A,single questions,no,40,24,,,60,,,the developer,written by the developer
+2026-12-26,before ea0fdb6,bldg1,everyday B,single questions,no,40,20,,,50,,,the developer,written by the developer
+2026-12-26,before ea0fdb6,bldg1,everyday C,single questions,no,40,14,,,35,,,the developer,about; written by the developer
+2026-12-26,before ea0fdb6,bldg1,everyday D,single questions,no,40,24,,,60,,,the developer,written by the developer
+2026-12-26,before ea0fdb6,bldg1,survey 40,single questions,no,40,16,11,13,40,,,the developer,drawn from the survey; search by meaning on
+2026-12-26,before ea0fdb6,bldg1,survey 50,single questions,no,50,29,13,8,58,,18.7,"the developer, blind to the setting",drawn from the survey
+2026-12-26,before ea0fdb6,bldg1,conversations 1,conversation turns,no,32,15,5,12,47,,,the developer,
+2026-12-26,before ea0fdb6,bldg1,conversations 2,conversation turns,no,40,18,8,14,45,,,the developer,
+2026-12-26,before ea0fdb6,bldg1,conversations 3,conversation turns,no,40,14,8,18,35,,,the developer,
+2026-12-26,before ea0fdb6,bldg1,conversations 4,conversation turns,no,40,18,11,11,45,,,"the developer, blind to the setting",
+2026-12-26,before ea0fdb6,bldg1,conversations 5,conversation turns,no,40,18,12,10,45,,,the developer,
+2026-12-26,before ea0fdb6,bldg1,conversations 6,conversation turns,no,40,14,11,15,35,,31,"the developer, blind to the setting",
+2026-12-27,before 16e8402,bldg2,single 30,single questions,no,30,19,,,63,,,the developer,
+2026-12-27,before 16e8402,bldg3,single 30,single questions,no,30,26,,,87,,,the developer,about
+2026-12-27,before 16e8402,bldg1,conversations 11,conversation turns,no,46,17,,,37,,,the developer,ten unlike roles
+2026-12-27,before 16e8402,bldg2,conversations 12,conversation turns,no,38,21,,,55,,,the developer,about
+2026-12-27,before 16e8402,bldg3,conversations 12,conversation turns,no,38,23,,,61,,,the developer,
+2026-12-27,before 16e8402,bldg3,conversations 13,conversation turns,no,37,24,,,65,,,the developer,
+2026-12-27,before 16e8402,bldg2,conversations 14,conversation turns,no,37,18,,,49,,,the developer,about
+2026-12-27,before 16e8402,bldg1,conversations 15,conversation turns,no,35,25,,,71,,,the developer,about
+2026-12-27,before 16e8402,bldg1,benchmark s32,"benchmark A+B, data held",yes,131,130,,,99,,,scorer,"development half, tuned on"
+2026-12-27,before 16e8402,bldg2,benchmark t3,"benchmark A+B, data held",yes,92,91,,,99,,,scorer,"development half, tuned on"
+2026-12-27,before 16e8402,bldg3,benchmark u3,"benchmark A+B, data held",yes,92,92,,,100,,,scorer,"development half, tuned on"
+2026-12-28,25f21e1 (start of round 3),bldg1,fresh d1,40 single questions and 10 conversations of 4 turns,no,80,53,17,10,66,70 of 80,18.8,the developer,"first answers, first read; singles 21 of 40, conversation turns 32 of 40"
+2026-12-28,working copy deployed 02:46 (after d1 was read),bldg1,fresh d2,40 single questions and 10 conversations of 4 turns,no,80,45,25,10,56,67 of 80,20.1,the developer,"first answers, first read; singles 22 of 40, conversation turns 23 of 40; no gain on d1 (53 of 80): other questions, and the difference is within chance (Fisher p 0.26)"
+2026-12-28,working copy deployed 04:58 (after d2 was read),bldg1,fresh d3,40 single questions and 10 conversations of 4 turns,no,80,45,22,13,56,66 of 80,27.5,the developer,"first answers, first read; singles 22 of 40, conversation turns 23 of 40; the same as d2: mending what a set showed has not raised the rate on new questions"
+2026-12-28,deployed 06:50 (after d3 and ab1),bldg1,benchmark s33,"benchmark A+B, data held",yes,131,130,,,99,,16,scorer,"development half, tuned on; the one counted wrong is right as read by hand (12 recorded, 2 defective; key 2), in s32 too; 15 of 15 questions with nothing held refused"
+2026-12-28,deployed 06:50 (after d3 and ab1),bldg1,regression gate,51 stored questions,yes,51,51,,,100,,,"script, then read","48 as recorded; the three others (#37, #68, #70) are right answers the script misreads"
+2026-12-28,deployed 08:44 (after ab2 and the old open questions),bldg1,fresh d4,40 single questions and 10 conversations of 4 turns,no,80,46,24,10,58,68 of 80,6.4,the developer,"first answers, first read; singles 19 of 40, conversation turns 27 of 40; the same as d2 and d3. The laptop ran at full speed, so the seconds are not to be compared with d1 to d3"
+2026-12-28,deployed 09:43 (after d4),bldg2,fresh e2,24 single questions and 4 conversations of 4 turns,no,40,25,14,1,62,37 of 40,4.7,the developer,"first answers, first read, against sources written down before; singles 16 of 24, conversation turns 9 of 16; the first unseen set on this building"
+2026-12-28,deployed 10:09 (after e2),bldg3,fresh e3,24 single questions and 4 conversations of 4 turns,no,40,26,8,6,65,36 of 40,32.9,the developer,"first answers, first read, against sources written down before; singles 14 of 24, conversation turns 12 of 16; the first unseen set on this building. The shared model server was slow (about 15 tokens a second), so the seconds are not to be compared and one turn ran out of time"
+2026-12-28,25f21e1 (start of round 3),bldg1,"held1, answered at the start",50 single questions and 15 conversations of 4 turns,no,110,68,30,12,62,,16.8,"the developer, blind","110 unseen turns, both versions put side by side in a random order and graded blind to the side by one grader, the developer; some answers showed their side by the time they gave. Paired: 23 turns good only at the end, 7 only at the start, exact p 0.005; with a conversation as one unit 20 and 5, p 0.004. System and synthetic data changed together. Two of the 110 questions had been seen by accident and nothing was changed for them"
+2026-12-28,deployed 10:55 (after e3),bldg1,"held1, answered at the end",50 single questions and 15 conversations of 4 turns,no,110,84,15,11,76,,22.0,"the developer, blind","the same set and the same grading as the row before; singles 41 of 50 against 31, conversation turns 43 of 60 against 37; the shared model server was slow this time"
+2026-12-28,deployed 12:30 (after held1),bldg1,benchmark s34,"benchmark A+B, data held",yes,131,129,,,98,,18.3,scorer,"development half, tuned on; the two not counted are right as read by hand (12 recorded, 2 defective, key 2; a yes after the question was repeated); of 15 questions with nothing held 14 were rightly refused by the scorer and the 15th by hand, none invented; median 15.7 s in part A and 22.5 s in part B, on a slow model server"
+2026-12-28,deployed 12:30 (after held1),bldg1,regression gate,51 stored questions,yes,51,51,,,100,,,"script, then read","48 as recorded; the three others (#37, #68, #70) are right answers the script misreads"

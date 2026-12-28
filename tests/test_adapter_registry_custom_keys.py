@@ -59,3 +59,55 @@ def test_curated_key_wins_but_still_not_treated_as_custom(tmp_path):
 
     assert data["databases"]["database1"]["table"] == "curated"  # curated wins
     assert reg._custom_keys == {"database1"}
+
+
+def _opened(monkeypatch, tmp_path, listed, model):
+    """The stores that are opened for a building with this list and this model."""
+    import asyncio
+
+    from orchestrator.services import ttl_uploader
+    from orchestrator.services.adapters import registry as reg_mod
+
+    path = tmp_path / "sensors.ttl"
+    path.write_text(model, encoding="utf-8")
+    monkeypatch.setattr(ttl_uploader, "discover_ttls", lambda _building: [path])
+    reg, opened = AdapterRegistry(), []
+
+    async def _open(key, _cfg):
+        opened.append(key)
+
+    monkeypatch.setattr(reg, "_open", _open)
+    monkeypatch.setattr(reg, "_get_active_keys_for_current_building", lambda: listed)
+    config = {
+        "databases": {k: {"type": "mysql_narrow"} for k in ("main", "supply", "air", "other")}
+    }
+    asyncio.run(reg._initialize_from_yaml(config))
+    assert reg_mod.stores_named_by_the_sensors() >= {"supply", "air"}
+    return opened
+
+
+MODEL = """
+bldg:Meter ref:hasExternalReference [ ref:hasTimeseriesId "a" ; ref:storedAt bldg:supply ] .
+bldg:Mast ref:hasExternalReference [ ref:storedAt <http://example.org/hall#air> ] .
+bldg:Old ref:hasExternalReference [ ref:storedAt bldg:nowhere ] .
+"""
+
+
+def test_a_store_that_a_sensor_names_is_opened_though_it_is_not_listed(monkeypatch, tmp_path):
+    """Described in the registry and named by the sensors, and left out of building.yaml."""
+    assert _opened(monkeypatch, tmp_path, {"main"}, MODEL) == ["main", "supply", "air"]
+
+
+def test_without_a_list_every_store_is_opened_as_before(monkeypatch, tmp_path):
+    assert _opened(monkeypatch, tmp_path, None, MODEL) == ["main", "supply", "air", "other"]
+
+
+def test_a_model_that_cannot_be_read_leaves_the_list_as_it_is(monkeypatch):
+    from orchestrator.services import ttl_uploader
+    from orchestrator.services.adapters.registry import stores_named_by_the_sensors
+
+    def _fails(_building):
+        raise OSError("the folder is away")
+
+    monkeypatch.setattr(ttl_uploader, "discover_ttls", _fails)
+    assert stores_named_by_the_sensors() == set()

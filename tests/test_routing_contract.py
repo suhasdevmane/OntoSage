@@ -945,6 +945,20 @@ def test_present_tense_readings_stay_sensor_data(query):
     assert "forecast_to_trend" not in applied
 
 
+@pytest.mark.parametrize(
+    "query, forecast",
+    [
+        ("How does air pressure help forecast a storm?", False),
+        ("Is humidity used to predict mould?", False),
+        ("Can you predict the humidity for tomorrow?", True),
+    ],
+)
+def test_how_something_helps_to_predict_asks_for_no_forecast(query, forecast):
+    """Read rightly as general, and then given a forecast of the filters' pressure."""
+    n, applied = _apply(query, intent="general")
+    assert ("forecast_to_trend" in applied) is forecast, (n["intent"], applied)
+
+
 # ── BUG-225: the capability lane was absorbing the whole corpus ──────────────
 
 

@@ -9,11 +9,13 @@ when a question needs a part that is missing. No program code has to change.
 | `database_registry.yaml` | Where the readings are kept | for any question about readings |
 | `building.yaml` | The timezone, and the units of sensors that state none | yes |
 | `{ID} floor 1.dwg` and `.pdf`, one for each floor | Areas, neighbours, routes, and floor plans in answers | no |
+| `documents/building_function_register.md`, a form that is there already | What the building does by itself, in a power cut, in a fire. Fill in the lines you know | no, but a quarter of all questions are of this kind |
 | `documents/` with `.md`, `.txt` or `.pdf` files | Manuals, policies, contacts and house rules | no |
 | `concepts.ttl` | Your own words for things ("the Hub" for the canteen) | no |
 
-Records such as inspections, contracts, faults and bookings can go in the model too:
-see `docs/RECORD_DOCUMENTS.md`.
+Records such as inspections, contracts, faults and bookings can go in the model too, or be written
+as tables in `documents/`: see `docs/RECORD_DOCUMENTS.md`. So can what was changed to save energy, what
+it cost and what it saved, which no meter can tell.
 
 ## Check it before you start anything
 

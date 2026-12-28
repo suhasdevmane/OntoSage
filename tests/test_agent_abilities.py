@@ -35,6 +35,10 @@ def test_how_to_get_a_file_is_about_the_assistant():
         "How can I change the temperature?",
         "Are you able to learn what I like?",
         "Could you close the blinds automatically when it gets hot?",
+        "Do you have any control over the vehicles in the garage?",
+        "Do you control the lifts?",
+        "What capabilities do you have?",
+        "Are you able to play music to one room?",
     ],
 )
 def test_a_question_about_what_it_can_do_is_known(text):
@@ -47,6 +51,9 @@ def test_a_question_about_what_it_can_do_is_known(text):
         "Can you tell me the temperature in Room 7.31?",
         "Can you show me the energy use of floor 7 last week?",
         "Do you have any CO2 readings for March?",
+        "Do you have an elevator?",
+        "What controls does the lift have?",
+        "Do you have access control on the doors?",
         "Is it warm in Room 7.31?",
         "Which rooms are below 21 degrees?",
         "What changed in the building last week?",

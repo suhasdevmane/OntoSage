@@ -14,10 +14,7 @@ import pytest
 from orchestrator.services.agent import first_attempt as fa
 from orchestrator.services.agent import second_attempt as sa
 from orchestrator.services.agent import toolbox as tb
-from orchestrator.workflow._orchestrator import (
-    WorkflowOrchestrator,
-    _clear_stale_lane_results,
-)
+from orchestrator.workflow._orchestrator import WorkflowOrchestrator, _clear_stale_lane_results
 from tests.test_second_attempt import READINGS, Model, Tools, call
 
 pytestmark = pytest.mark.unit
@@ -305,6 +302,13 @@ def test_how_it_is_done_here_keeps_the_answer_the_lookups_gave():
     assert kept["accepted"]
     general = fa._only_from_the_building("Tips for good air?", found, "general_guidance")
     assert not general["accepted"]
+    # "Not recorded here" answers no question about how things are anywhere.
+    text = "The building's documents do not contain any information about ontologies."
+    looked = [{"result": {"documents": [text]}}]
+    held = {**found, "steps": looked, "text": text}
+    assert fa._drawn("How do ontologies help?", held) >= fa._DRAWN_FROM_THE_RECORDS
+    refused = fa._only_from_the_building("How do ontologies help?", held, "general_knowledge")
+    assert not refused["accepted"]
     assert not fa.wanted("compliance", "sparql", ASKED, {})[0]
 
 
@@ -837,9 +841,7 @@ def test_a_turn_that_goes_elsewhere_stops_it(early):
         "hello there",
         "plot the CO2 in Room 7.31 today",
         "What are my saved preferences?",
-        # Their own lanes answer: a lookup beside the reading made both slower.
-        "Turn off the lights in Room 7.31",
-        "Please raise the temperature in Room 7.31 to 23 degrees",
+        # Its own lane answers: a lookup beside the reading made both slower.
         "There is a leak in the second floor toilet",
     ],
 )
@@ -1540,8 +1542,12 @@ def test_a_general_question_is_looked_up_here_first(with_topics, lane, text, fir
 
 
 def test_a_question_about_abilities_begins_with_what_can_be_done():
-    known = fa.lookups_known("Will I be told if the CO2 is too high?", [])
-    assert known == [("what_can_be_done", {})]
+    asked = "Will I be told if the CO2 is too high?"
+    # What the building does by itself is asked as well, and stands in its records.
+    assert fa.lookups_known(asked, []) == [
+        ("what_can_be_done", {}),
+        ("search_everything", {"text": asked}),
+    ]
     # What a rule already looks up stays first.
     assert fa.lookups_known("What needs doing this week?", [])[0][0] == "what_is_due"
 

@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from typing import List, Optional
+from typing import FrozenSet, List, Optional
 
 from shared.config import settings
 from shared.utils import get_logger
@@ -74,6 +74,7 @@ class EmbeddingService:
         self._dimension = settings.embedding_dimension
         # Lazy-loaded local model — only instantiated if EMBEDDING_PROVIDER=local
         self._local_model = None
+        self._vocabulary: Optional[FrozenSet[str]] = None
 
     @property
     def dimension(self) -> int:
@@ -285,6 +286,21 @@ class EmbeddingService:
             logger.info(f"[embedding] loading local model: {self._model_name}")
             self._local_model = SentenceTransformer(self._model_name)
         return self._local_model
+
+    def is_a_word(self, word: str) -> Optional[bool]:
+        """Whether the local model's vocabulary holds a word whole, or None when it cannot say.
+
+        The model is not loaded for it. A hosted model shows no vocabulary.
+        """
+        if self._local_model is None:
+            return None
+        if self._vocabulary is None:
+            try:
+                self._vocabulary = frozenset(self._local_model.tokenizer.get_vocab())
+            except Exception as e:
+                logger.info(f"[embedding] the model shows no vocabulary: {e}")
+                self._vocabulary = frozenset()
+        return word.lower() in self._vocabulary if self._vocabulary else None
 
     def warm(self) -> None:
         """Eagerly load the local embedding model so the first user request does

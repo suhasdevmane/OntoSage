@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple
 
+from . import one_sentence
+
 #: Kinds of quantity (``units.quantity_kind``) whose amounts add up.
 AMOUNTS = frozenset({"energy", "volume"})
 RATES = frozenset({"power", "volumetric_flow"})
@@ -147,7 +149,7 @@ _A_SHARE = (
     + "|".join(k for k in sorted(_SHARES, key=len, reverse=True) if " " not in k and k != "half")
     + r")\s*(?:%|per\s?cent)|(?P<part>a\s+(?:tenth|fifth|quarter|third)|half))"
 )
-_LESS_RE = re.compile(
+_LESS_RE = one_sentence.compiled(
     rf"\b{_A_SHARE}\s*(?:less|lower|fewer|reduction|cut|saving|drop|off)\b(?!\s+than\b)|"
     r"\b(?:cut|reduc\w+|lower\w*|sav(?:e|ed|ing)|drop\w*|used?|using)\b[^.?!]{0,50}?\b(?:by\s+)?"
     + _A_SHARE.replace("?P<n>", "?P<n2>").replace("?P<part>", "?P<part2>"),

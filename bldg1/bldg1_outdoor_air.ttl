@@ -1,0 +1,77 @@
+# The air outside, measured on the roof. Generated readings, stored in outdoor_air_data.
+
+@prefix rdf:      <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:     <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix brick:    <https://brickschema.org/schema/Brick#> .
+@prefix ref:      <https://brickschema.org/schema/Brick/ref#> .
+@prefix qudt:     <http://qudt.org/schema/qudt/> .
+@prefix unit:     <http://qudt.org/vocab/unit/> .
+@prefix xsd:      <http://www.w3.org/2001/XMLSchema#> .
+@prefix ontosage: <http://ontosage.org/capabilities#> .
+@prefix bldg:     <http://abacwsbuilding.cardiff.ac.uk/abacws#> .
+
+bldg:Roof_Air_Station
+    a brick:IAQ_Sensor_Equipment ;
+    rdfs:label "Outdoor air station" ;
+    rdfs:comment "Instrument on the roof that measures the air outside the building: ozone, nitrogen dioxide, particles and carbon dioxide." ;
+    brick:hasLocation bldg:Rooftop .
+
+bldg:Roof_Air_Ozone
+    a brick:Ozone_Level_Sensor ;
+    rdfs:label "Outdoor ozone, roof" ;
+    rdfs:comment "Ozone in the air outside, measured on the roof." ;
+    brick:isPointOf bldg:Roof_Air_Station ;
+    qudt:hasUnit unit:PPB ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "17f20775-6957-5dc2-aa65-ef3a8b6b6f9e" ;
+        ref:storedAt bldg:outdoor_air_data
+    ] .
+
+bldg:Roof_Air_NO2
+    a brick:NO2_Level_Sensor ;
+    rdfs:label "Outdoor nitrogen dioxide, roof" ;
+    rdfs:comment "Nitrogen dioxide in the air outside, measured on the roof; it comes mostly from traffic." ;
+    brick:isPointOf bldg:Roof_Air_Station ;
+    qudt:hasUnit unit:PPB ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "a297f1eb-d95d-5ae5-952a-9576363094cf" ;
+        ref:storedAt bldg:outdoor_air_data
+    ] .
+
+bldg:Roof_Air_PM25
+    a brick:PM2.5_Level_Sensor ;
+    rdfs:label "Outdoor PM2.5, roof" ;
+    rdfs:comment "Fine particles in the air outside, measured on the roof." ;
+    brick:isPointOf bldg:Roof_Air_Station ;
+    qudt:hasUnit unit:MicroGM-PER-M3 ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "afdaf13f-ec70-5fbc-8eef-bdd9e5dda063" ;
+        ref:storedAt bldg:outdoor_air_data
+    ] .
+
+bldg:Roof_Air_PM10
+    a brick:PM10_Level_Sensor ;
+    rdfs:label "Outdoor PM10, roof" ;
+    rdfs:comment "Particles up to 10 micrometres in the air outside, measured on the roof." ;
+    brick:isPointOf bldg:Roof_Air_Station ;
+    qudt:hasUnit unit:MicroGM-PER-M3 ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "e028a5d3-a6ca-59dc-86ea-cfbaa569673e" ;
+        ref:storedAt bldg:outdoor_air_data
+    ] .
+
+bldg:Roof_Air_CO2
+    a brick:Outside_Air_CO2_Sensor ;
+    rdfs:label "Outdoor carbon dioxide, roof" ;
+    rdfs:comment "Carbon dioxide in the air outside, measured on the roof: the level that indoor readings are compared with." ;
+    brick:isPointOf bldg:Roof_Air_Station ;
+    qudt:hasUnit unit:PPM ;
+    ref:hasExternalReference [
+        a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "b5fe583d-5d3b-58b0-b4b1-405ebfdda33c" ;
+        ref:storedAt bldg:outdoor_air_data
+    ] .

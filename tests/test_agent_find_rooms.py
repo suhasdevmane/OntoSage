@@ -11,8 +11,7 @@ import pytest
 
 from orchestrator.services import record_registry as rr
 from orchestrator.services.agent import catalogue as cat
-from orchestrator.services.agent import complete, loop
-from orchestrator.services.agent import second_attempt, suitable
+from orchestrator.services.agent import complete, loop, second_attempt, suitable
 from orchestrator.services.agent import toolbox as tb
 from orchestrator.services.agent.readings import Newest
 from tests.building_files import runner

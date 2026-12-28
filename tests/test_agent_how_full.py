@@ -320,6 +320,11 @@ def test_the_way_is_asked_with_there_as_well():
         ("How far back does the data go?", False),
         ("How long does it take to get to 21 degrees in the morning?", False),
         ("How long does it take to get a fault fixed?", False),
+        ("Is there a step-free way to the lecture hall?", True),
+        ("What is the quickest way to get to 1.1?", True),
+        ("Is there a way to dim the lights?", False),
+        ("Is there a way to see which rooms are hardly used?", False),
+        ("What is the best way to get a permit?", False),
     ],
 )
 def test_a_distance_is_asked_of_the_walking_times(text, asks):

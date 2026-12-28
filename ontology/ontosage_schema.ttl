@@ -4136,3 +4136,155 @@ ontosage:seriesAuthorityRank a owl:DatatypeProperty ;
 brick:timeseries rdfs:subPropertyOf ref:hasExternalReference .
 brick:hasTimeseriesId rdfs:subPropertyOf ref:hasTimeseriesId .
 brick:storedAt rdfs:subPropertyOf ref:storedAt .
+
+####################################################################################################
+#  Module V — What the building does                                           added 2026-12-28
+#  ------------------------------------------------------------------------------------------------
+#  Brick names the equipment and the points, and the registers above name what is owned, booked,
+#  tested and due. Nothing named what the building DOES with them: whether fresh air follows the
+#  CO2, whether a door opens on the fire alarm, whether anybody is told of a leak. People ask that
+#  more than anything else (a quarter of the 6,117 questions of the pre-development survey), and
+#  the answer was "I found no record" for functions that run every day.
+#
+#  A function is recorded with whether it is in place, how it works, what sets it off, who
+#  controls it and where it stops. "No" is a recorded answer; a missing row is not a "no".
+####################################################################################################
+
+ontosage:BuildingFunction rdfs:subClassOf ontosage:Record ; a owl:Class ;
+    rdfs:label "Building function"@en ;
+    rdfs:comment "One thing the building or its systems can or cannot do: whether the function is in place, how it works, what sets it off, whether it acts by itself, who controls it and its limits. Answers 'does the building ...', 'can the building ...', 'what happens when ...' and 'will anybody be told if ...'. A function recorded as not in place is an answer; a function without a row is not recorded."@en ;
+    skos:example "does the building bring in more fresh air when a room gets stuffy? -> BuildingFunction for demand-controlled ventilation; read functionInPlace, howItWorks and functionActsWhen." .
+
+ontosage:functionSystem a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "system"@en ;
+    rdfs:comment "The building system the function belongs to: heating, hot water, cooling, ventilation, lighting, envelope, electricity, EV charging, monitoring, fire, security, access, water, waste, network, assistance or privacy."@en .
+
+ontosage:functionInPlace a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "in place"@en ;
+    rdfs:comment "yes, partly or no. 'No' is stated so that the question has an answer."@en .
+
+ontosage:howItWorks a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "how it works"@en ;
+    rdfs:comment "What the building does, in one or two plain sentences."@en .
+
+ontosage:functionActs a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "acts"@en ;
+    rdfs:comment "Whether it acts by itself, on a schedule or by a person."@en .
+
+ontosage:functionActsWhen a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "acts when"@en ;
+    rdfs:comment "What sets the function off, with its limit where there is one."@en .
+
+ontosage:functionControlledBy a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "controlled by"@en ;
+    rdfs:comment "The role that can change it. A role or a team, never a person."@en .
+
+ontosage:functionLimit a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "limit"@en ;
+    rdfs:comment "What the function does not do or where it does not reach."@en .
+
+ontosage:functionAskedAs a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "asked as"@en ;
+    rdfs:comment "Words people use for the function, beside its own name."@en .
+
+ontosage:functionReference a owl:DatatypeProperty ;
+    rdfs:domain ontosage:BuildingFunction ; rdfs:range xsd:string ;
+    rdfs:label "reference"@en ;
+    rdfs:comment "The published list the function is taken from, such as a service of the Smart Readiness Indicator."@en .
+
+ontosage:BuildingFunction ontosage:layTerms "building function", "building functions",
+    "smart function", "smart functions", "smart readiness", "what the building can do",
+    "what can the building do", "does the building automatically", "automation functions" .
+
+####################################################################################################
+#  Module W — What was changed to use less, and what it saved                  added 2026-12-28
+#  ------------------------------------------------------------------------------------------------
+#  A meter says what was used. What a change SAVED is measured against what would have been used
+#  without it, by somebody, with a method, so it is a record and cannot be read from a series.
+#  SustainabilityTarget says what is to be reached; this says what is done to reach it.
+####################################################################################################
+
+ontosage:SavingMeasure rdfs:subClassOf ontosage:Record ; a owl:Class ;
+    rdfs:label "Saving measure"@en ;
+    rdfs:comment "One change made, planned or turned down in order to use less energy or water: what it is, its cost, what it was expected to save in a year, and what it was measured to save where that has been measured. Answers 'how much have we saved', 'what else could we do to use less', 'was it worth it' and 'what does it cost'. An expected saving is never a measured one."@en ;
+    skos:example "how much energy did the new lights save? -> SavingMeasure for the lamps; read measuredSavingPerYear, and expectedSavingPerYear only as the estimate." ,
+        "how can the building be made greener, more eco-friendly or more sustainable? -> SavingMeasure; those proposed or planned are what could still be done." ,
+        "how can we cut our bills, waste less energy or lower our carbon footprint? -> SavingMeasure by moneySavedPerYear or by what it saves." .
+
+ontosage:measureSystem a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:string ;
+    rdfs:label "system"@en ;
+    rdfs:comment "The building system that is changed: lighting, heating, ventilation, cooling, hot water, water, electricity, envelope or behaviour."@en .
+
+ontosage:measureArea a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:string ;
+    rdfs:label "area"@en ;
+    rdfs:comment "The part of the building the measure covers."@en .
+
+ontosage:measureSaves a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:string ;
+    rdfs:label "saves"@en ;
+    rdfs:comment "What is saved: electricity, gas, heat or water. One row for each, so that a sum never mixes them."@en .
+
+ontosage:measureDoneOn a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:date ;
+    rdfs:label "done on"@en ;
+    rdfs:comment "The day the measure was finished and in use."@en .
+
+ontosage:measurePlannedFor a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:date ;
+    rdfs:label "planned for"@en ;
+    rdfs:comment "The day the measure is planned to be finished."@en .
+
+ontosage:measureUnit a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:string ;
+    rdfs:label "unit"@en ;
+    rdfs:comment "The unit of the two savings, such as kWh or m3."@en .
+
+ontosage:expectedSavingPerYear a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:decimal ;
+    rdfs:label "expected saving per year"@en ;
+    rdfs:comment "The estimate made before the measure was carried out. Never given as what was saved."@en .
+
+ontosage:measuredSavingPerYear a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:decimal ;
+    rdfs:label "measured saving per year"@en ;
+    rdfs:comment "What was found to be saved in a year, by the method in 'measured how'. Absent where nobody has measured it."@en .
+
+ontosage:savingMeasuredHow a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:string ;
+    rdfs:label "measured how"@en ;
+    rdfs:comment "How the measured saving was found: which meter, against which period."@en .
+
+ontosage:measureCost a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:decimal ;
+    rdfs:label "cost"@en ;
+    rdfs:comment "What the measure cost, or is expected to cost."@en .
+
+ontosage:moneySavedPerYear a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:decimal ;
+    rdfs:label "money saved per year"@en ;
+    rdfs:comment "The saving in a year at the unit rate of the tariff in force: of the measured saving where there is one, else of the expected one."@en .
+
+ontosage:measureCurrency a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:string ;
+    rdfs:label "currency"@en ;
+    rdfs:comment "The currency of the cost and of the money saved."@en .
+
+ontosage:paybackYears a owl:DatatypeProperty ;
+    rdfs:domain ontosage:SavingMeasure ; rdfs:range xsd:decimal ;
+    rdfs:label "payback time in years"@en ;
+    rdfs:comment "The cost divided by the money saved in a year."@en .
+
+ontosage:SavingMeasure ontosage:layTerms "saving measure", "saving measures", "energy savings",
+    "energy saving measures", "how much have we saved", "energy saved", "money saved",
+    "water saved", "payback time", "efficiency measures", "energy efficiency measures",
+    "energy efficiency improvements" .

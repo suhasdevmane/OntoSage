@@ -142,7 +142,8 @@ _WORDS: Dict[str, str] = {
     for written in ways.split("|")
 }
 
-_UNITLESS = {"binary", "bool", "boolean", "state", "status", "none", ""}
+#: "1" is how SI writes the unit of a ratio, and "0.95 1" is not how anybody says one.
+_UNITLESS = {"binary", "bool", "boolean", "state", "status", "none", "unitless", "num", "1", ""}
 
 
 def display_unit(token: Optional[str]) -> str:
@@ -284,7 +285,39 @@ def qudt_unit_display(iri: Optional[str]) -> str:
     local = _unit_local(iri)
     if not local:
         return ""
-    return _QUDT_LOCAL.get(local.lower(), local)
+    return _QUDT_LOCAL.get(local.lower()) or _put_together(local) or local
+
+
+#: The parts QUDT puts a compound unit together from, for one no entry above has whole.
+_QUDT_PARTS: Dict[str, str] = {
+    "m": "m",
+    "millim": "mm",
+    "centim": "cm",
+    "microm": "µm",
+    "kilom": "km",
+    "m2": "m²",
+    "m3": "m³",
+    "gm": "g",
+    "milligm": "mg",
+    "microgm": "µg",
+    "sec": "s",
+    "sec2": "s²",
+    "hr": "h",
+    "day": "day",
+    "min": "min",
+    "in": "in",
+    "varh": "varh",
+}
+
+
+def _put_together(local: str) -> str:
+    """ "MilliM-PER-SEC" as "mm/s", when every part of it is known; else "".
+
+    A vibration was given as "0.51 MilliM-PER-SEC": each compound unit needed a line of its own.
+    """
+    over, _, under = local.lower().partition("-per-")
+    parts = [_QUDT_PARTS.get(p) or _QUDT_LOCAL.get(p) for p in (over, under)]
+    return "/".join(str(p) for p in parts) if under and all(parts) else ""
 
 
 def _class_local(class_iri: Optional[str]) -> str:

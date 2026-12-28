@@ -15,6 +15,7 @@ import re
 import unicodedata
 from typing import Any, Dict, Iterator, List, Sequence, Set, Tuple
 
+from . import one_sentence
 from .judgement import plain
 
 #: More than this many and an answer may rightly give a selection.
@@ -361,7 +362,7 @@ def rooms_found_and_left_out(answer: str, steps: Sequence[Dict[str, Any]]) -> st
     )
 
 
-_NO_ROOM_RE = re.compile(
+_NO_ROOM_RE = one_sentence.compiled(
     r"\b(?:no|not|n['\u2019]t|none|cannot)\b[^.!?\n]{0,60}\b(?:rooms?|spaces?|workspaces?|places?|available|"
     r"open)\b",
     re.IGNORECASE,
@@ -412,7 +413,7 @@ def a_record_of_another(asked: str, answer: str, steps: Sequence[Dict[str, Any]]
 
 
 #: "What's the lift's history?", "what work was done on the boiler?"
-_WORK_DONE_ON_IT_RE = re.compile(
+_WORK_DONE_ON_IT_RE = one_sentence.compiled(
     r"\bhistor(?:y|ies)\b|\b(?:last|recent|past|previous)\s+(?:job|work|service|repair|maintenance)|"
     r"\b(?:work|jobs?|repairs?|maintenance|servicing)\b[^.?!]{0,30}\b(?:done|carried\s+out|been|had|on|for)\b|"
     r"\b(?:serviced|repaired|worked\s+on|fixed)\b",
@@ -823,7 +824,7 @@ _IN_ORDER_RE = re.compile(
 )
 
 
-_BESIDE_NOUGHT_RE = re.compile(
+_BESIDE_NOUGHT_RE = one_sentence.compiled(
     r"[ \t]*[,;(\u2013\u2014-]?[ \t]*(?:which\s+is\s+)?(?:as\s+)?(?:compared\s+(?:with|to)|up\s+from|against|"
     r"versus|vs\.?)\s+\**(?:0(?!\.?\d)|(?:zero|none|no)\b)[^.\n]*",
     re.IGNORECASE,
@@ -941,12 +942,12 @@ def late_and_called_in_order(answer: str, steps: Sequence[Dict[str, Any]]) -> st
 _ASKS_WHO_RE = re.compile(
     r"^\W*(?:(?:and|so|but)\s+)?who(?:['\u2019]?s|\s+(?:is|are))\b", re.IGNORECASE
 )
-_NO_NAME_KEPT_RE = re.compile(
+_NO_NAME_KEPT_RE = one_sentence.compiled(
     r"\bno\b[^.\n]{0,40}\b(?:rota|names?|list|record\w*|register)\b|\bnot\s+(?:recorded|named|listed)\b|"
     r"\b(?:does|do)\s+not\s+(?:name|say|list|record)\b",
     re.IGNORECASE,
 )
-_SO_IT_IS_RE = re.compile(
+_SO_IT_IS_RE = one_sentence.compiled(
     r"\b(?:is|are)\s+therefore\s+(?!not\b|no\b|un)|^\W*(?:therefore|so|thus|hence),?\s+the\b[^.\n]{0,60}"
     r"\b(?:is|are)\s+(?!not\b|no\b|un)",
     re.IGNORECASE,
@@ -997,7 +998,7 @@ def night_use_left_out(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
     )
 
 
-_THE_LONGEST_OVERDUE_RE = re.compile(
+_THE_LONGEST_OVERDUE_RE = one_sentence.compiled(
     r"\b(?:most|longest|furthest|earliest|oldest)[\s-]+(?:over\s?-?due|late|lapsed|past)\b|"
     r"\b(?:longest|furthest|earliest|oldest)\b[^.\n]{0,40}\b(?:lapsed|overdue|past\s+(?:its|their))\b|"
     r"\boverdue\s+(?:the\s+)?longest\b",

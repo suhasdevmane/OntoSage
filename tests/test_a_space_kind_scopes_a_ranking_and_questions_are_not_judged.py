@@ -247,9 +247,19 @@ def test_an_answer_keeps_its_observed_panel():
 def test_the_response_node_marks_a_decline_only_when_it_states_no_figure():
     from orchestrator.workflow import _orchestrator as orch
 
-    src = inspect.getsource(orch)
-    assert "is_decline(final_response) or _first_sentence_declines(final_response)" in src
-    assert "and not has_quantitative_claim(final_response)" in src
+    src = " ".join(inspect.getsource(orch).split())
+    assert "or _first_sentence_declines(final_response) ) and not has_quantitative_claim(" in src
+    assert "(is_decline(final_response) and not _found_by_the_loop(results))" in src
+
+
+def test_an_answer_the_direct_lookups_found_is_a_decline_only_by_its_first_sentence():
+    from orchestrator.workflow._orchestrator import _found_by_the_loop
+
+    kind = {"kind": "answered", "established": True, "first_attempt": {"accepted": True}}
+    assert _found_by_the_loop({"answer_kind": kind})
+    assert not _found_by_the_loop({"answer_kind": {**kind, "kind": "not_in_model"}})
+    assert not _found_by_the_loop({"answer_kind": {**kind, "first_attempt": {"accepted": False}}})
+    assert not _found_by_the_loop({})
 
 
 @pytest.mark.parametrize(

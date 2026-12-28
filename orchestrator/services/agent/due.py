@@ -34,6 +34,17 @@ _NAME_THE_REST = 12
 _YEARS_LEFT_RE = re.compile(r"remaining.*life|life.*(?:left|remaining)", re.IGNORECASE)
 _WORN_OUT_DAYS = 180
 _ALL_OF_IT_RE = re.compile(r"(?:equipment|plant|asset|thing|item|building|replac|renew)")
+#: What people's safety hangs on. "Which of those should be dealt with first?" was answered with a
+#: fan, due longest, past a dry riser: the rows say how late a thing is and not what it is for.
+_FOR_SAFETY_RE = re.compile(
+    r"\b(?:fire|smoke|sprinkler\w*|(?:dry|wet)\s+riser\w*|extinguisher\w*|hydrant\w*|evacuation|"
+    r"emergency|escape|alarm\w*|defibrillator\w*|first\s+aid|refuge\w*|gas\s+(?:safety|leak|detect\w*)|"
+    r"legionell\w*|asbestos|loler|lifting|lifts?|pressure\s+vessel\w*|electrical\s+(?:safety|install\w*|"
+    r"test\w*|inspect\w*)|eicr|fall\s+arrest|fume\s+cupboard\w*|lev|exhaust\s+ventilation|"
+    r"life\s+safety|statutory)\b",
+    re.IGNORECASE,
+)
+_SHOW_FOR_SAFETY = 6
 
 
 def _worn_out(book: reg.Registers, until: str, wanted: Sequence[str] = ()) -> List[Dict[str, Any]]:
@@ -73,6 +84,13 @@ def _is_about(asked: List[str], text: str) -> bool:
     """Whether a text has every word asked for; "pumps" is in "Chiller Pump 1"."""
     said = reg.plain(text)
     return all(word in said for word in asked)
+
+
+def _for_safety(title: str, row: reg.Record) -> bool:
+    """Whether people's safety hangs on it, by the register's name or by what the row says it is."""
+    said = [title, row.label, *(reg._what_it_is_of(row) or {}).values()]
+    said += [row.fields.get(k) for k in ("coveredScope", "taskScope", "hazard")]
+    return bool(_FOR_SAFETY_RE.search(" ; ".join(str(x) for x in said if x)))
 
 
 def _line(row: reg.Record, day: str) -> Dict[str, str]:
@@ -131,6 +149,7 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
     most = _SHOW_OVERDUE_OF_ONE if wanted else _SHOW_OVERDUE
     lines: List[Dict[str, Any]] = []
     soon: List[Dict[str, str]] = []
+    safety: List[Dict[str, str]] = []
     held: List[str] = []
     of_other_things = 0
     for name in sorted(book.rows):
@@ -156,6 +175,7 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
         ahead = [(r, day) for r, day in dated if today <= day <= until and book.waiting(r, day)]
         if not late and not ahead:
             continue
+        safety += [{**_line(r, d), "register": title} for r, d in late if _for_safety(title, r)]
         line: Dict[str, Any] = {"register": title, "overdue": len(late), "due_soon": len(ahead)}
         if late:
             line["longest_overdue"] = [_line(r, day) for r, day in late[:most]]
@@ -194,6 +214,13 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
         if len(late_ones) > 1:
             # A door check of July was called the longest overdue, with a test of May beside it.
             result["the_longest_overdue_of_all"] = min(late_ones, key=lambda x: x["due"])
+        if safety and len(late_ones) > 1:
+            safety.sort(key=lambda x: x["due"])
+            result["overdue_and_peoples_safety_hangs_on_it"] = {
+                "in_all": len(safety),
+                "longest_overdue_first": safety[:_SHOW_FOR_SAFETY],
+                "if_asked_what_to_do_first": "name these before the rest, and say that this is why",
+            }
         lines.sort(key=lambda line: (-line["due_soon"], -line["overdue"], line["register"]))
         result["registers"] = lines[:_SHOW_REGISTERS]
         result["read_this"] = (

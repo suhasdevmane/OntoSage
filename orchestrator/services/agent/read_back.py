@@ -128,10 +128,7 @@ def _sensors(
     book: cat.Catalogue, stores: Optional[Collection[str]], unlinked: Sequence[str]
 ) -> List[Dict[str, Any]]:
     """What is wrong with the sensors: their readings, their place, their unit, their kind."""
-    from orchestrator.services.aggregate_support import (
-        resolve_unit,
-        unit_in_round_brackets,
-    )
+    from orchestrator.services.aggregate_support import resolve_unit, unit_in_round_brackets
     from orchestrator.services.units import quantity_kind
 
     out: List[Dict[str, Any]] = []
@@ -371,6 +368,8 @@ def in_words(report: Dict[str, Any]) -> str:
         lines.append(
             "Stores: " + ", ".join(f"{s or '(none)'} ({n})" for s, n in r["stores"].items())
         )
+    if r.get("record_documents"):
+        lines.append("Records: " + "; ".join(r["record_documents"]))
     title = {
         STOPS: "Nothing can be answered until this is put right",
         MISLEADS: "Answers may be wrong",

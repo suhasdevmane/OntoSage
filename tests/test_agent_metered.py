@@ -564,3 +564,69 @@ def test_a_course_is_read_from_the_same_sensor_as_a_figure():
     slices = Reader(buckets={"00000001": [Bucket(i, 4, 10.0 + i) for i in range(24)]})
     got = ask_it("read_over_time", slices, every="hour")
     assert got["status"] == tb.OK and got["highest"]["average"] == 33.0
+
+
+def test_a_meter_that_is_no_sensor_is_among_what_is_measured():
+    """A building with a water meter on every floor "cannot tell the water by floor"."""
+    from rdflib import Graph
+
+    from orchestrator.services.agent import other_lookups
+
+    g = Graph()
+    g.parse(
+        data=TTL
+        + """b:w1 a brick:Water_Meter ; rdfs:label "Water of floor 1" ; brick:hasLocation b:F1 ;
+  ref:hasExternalReference b:rw1 . b:rw1 ref:hasTimeseriesId "00000031" ; ref:storedAt b:meters .
+b:w2 a brick:Water_Meter ; rdfs:label "Water of floor 2" ; brick:hasLocation b:F2 ;
+  ref:hasExternalReference b:rw2 . b:rw2 ref:hasTimeseriesId "00000032" ; ref:storedAt b:meters .
+b:w3 a brick:Water_Meter ; rdfs:label "A meter that is read by hand" ; brick:hasLocation b:F2 .
+""",
+        format="turtle",
+    )
+    box = tb.Toolbox(
+        sparql=runner(g), reader=Reader(), namespace=NS, building_id="bx",
+        tz="Europe/London", now=lambda: NOW, question="Can I see the water by floor?",
+    )  # fmt: skip
+    got = asyncio.run(box.call("what_is_measured", {"about": "water"}))
+    line = next(q for q in got["quantities"] if q["quantity"].startswith("water"))
+    assert (line["meters"], line["floors"]) == (2, "1, 2") and "sensors" not in line
+    assert got["sensors_in_all"] == 0
+    book = asyncio.run(cat.Catalogue.load(runner(g), NS))
+    assert not {"w1", "w2", "w3"} & {p.iri.split("#")[-1] for p, _at in book.sensors()}
+    known = asyncio.run(box._map())
+    entry = next(e for e in other_lookups.of_readings(box, known, {}) if e.name.startswith("water"))
+    assert entry.shown["meters"] == 2 and entry.shown["measured_in"].count("loor") == 2
+
+
+def test_the_water_that_goes_round_a_chiller_is_not_the_water_used():
+    """6,012 litres a day of a closed loop were given as what the building uses."""
+    from rdflib import Graph
+
+    loop = """b:cw a brick:Chilled_Water_Flow_Sensor, brick:Flow_Sensor, brick:Sensor ;
+  rdfs:label "Chilled water flow" ; brick:isPointOf b:Mill ; brick:hasUnit unit:L-PER-MIN ;
+  ref:hasExternalReference b:rcw . b:rcw ref:hasTimeseriesId "00000041" ; ref:storedAt b:meters .
+"""
+    meter = """b:wm a brick:Water_Meter ; rdfs:label "Water of the mill" ; brick:isPointOf b:Mill ;
+  brick:hasUnit unit:L ;
+  ref:hasExternalReference b:rwm . b:rwm ref:hasTimeseriesId "00000042" ; ref:storedAt b:meters .
+"""
+    stats = {"00000041": quarter_hours(10.0), "00000042": quarter_hours(3.0)}
+
+    def read(more, quantity):
+        tb.forget_graph()
+        g = Graph()
+        g.parse(data=TTL + more, format="turtle")
+        box = tb.Toolbox(
+            sparql=runner(g), reader=Reader(stats=stats), namespace=NS, building_id="bx",
+            tz="Europe/London", now=lambda: NOW, question="How much water did we use yesterday?",
+        )  # fmt: skip
+        asked = {"place": "the building", "quantity": quantity, **DAY}
+        return asyncio.run(box.call("read_period", asked))
+
+    for words in ("water", "water usage", "water flow", "water_flow"):
+        got = read(loop, words)
+        assert got["status"] == tb.NOTHING_MATCHED and "not measured here" in got["note"], words
+    chilled = read(loop, "chilled water flow")
+    # The same water comes by again and again: its flow is told, and no litres "in all".
+    assert chilled["status"] == tb.OK and chilled["average"] == 10.0 and "total" not in chilled
+    assert read(loop + meter, "water")["total"] == 288.0

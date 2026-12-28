@@ -33,7 +33,7 @@ import re
 import time
 from calendar import day_name, monthrange
 from datetime import datetime, timedelta
-from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from orchestrator.services.privacy import whereabouts
 from shared.utils import get_logger
@@ -42,15 +42,32 @@ from . import (
     abilities,
     another_period,
     at_hours,
+    by_hour,
     by_meaning,
     days_ahead,
     drawn,
     in_full,
     instruments,
+    issues,
     judgement,
 )
 from . import loop as agent_loop
-from . import out_of_hours, question_notes, reasons, second_attempt, why_so
+from . import (
+    one_sentence,
+    one_use,
+    out_of_hours,
+    question_notes,
+    quiet_places,
+    reasons,
+    room_needs,
+    running,
+    savings,
+    second_attempt,
+    spikes,
+    wasted,
+    whose,
+    why_so,
+)
 from .toolbox import SEARCH, TOOL_NAMES
 
 logger = get_logger(__name__)
@@ -94,6 +111,8 @@ _COUNTS: Dict[str, int] = {
 #: Attempts begun before the lane was known: conversation -> the running attempt. Not on the bus,
 #: which is stored as JSON.
 _EARLY: Dict[str, "asyncio.Task[Dict[str, Any]]"] = {}
+#: What the records say about an order that is sure to be refused, looked up while it is classified.
+_BESIDE: Dict[str, "asyncio.Task[Dict[str, Any]]"] = {}
 #: When each of them began.
 _BEGUN: Dict[str, float] = {}
 #: How long an attempt runs with nothing beside it before the question is classified as well.
@@ -101,9 +120,15 @@ ALONE_S = 20.0
 
 #: Asked for something a lookup cannot make. The lane that makes it is asked instead.
 _MAKES_SOMETHING_RE = re.compile(
-    r"\b(?:chart|charts|graph|graphs|plot|plots|plotted|draw|visuali[sz]e|visuali[sz]ation|"
+    r"\b(?:chart|charts|graph|graphs|plot|plots|plotted|visuali[sz]e|visuali[sz]ation|"
     r"heat\s?map|histogram|export|download|spreadsheet|csv|excel|pdf|forecast|predict|"
-    r"prediction|floor\s?plan|map\s+of|dashboard)\b|"
+    r"prediction|floor\s?plan|map\s+of)\b|"
+    # Not "which plugs still have a standby power draw?", which went to a lane that found nothing.
+    r"\bdraw\s+(?:me|it|that|this|them|an?(?!\s+lot)|the(?!\s+(?:most|least|highest|lowest|power|"
+    r"current)))\b|"
+    # Not "who can see the dashboard?", which is a question.
+    r"\b(?:build|make|create|generate|give|show|open|prepare|produce|set\s+up)\b(?:\s+[\w'-]+){0,4}\s+"
+    r"dashboards?\b|"
     # "Can I have yesterday's readings for floor 2 as a file?" was told that no file can be given.
     r"\b(?:as|in|into|to)\s+(?:an?\s+)?(?:\w+\s+)?file\b|\bfile\s+(?:of|with|containing)\b|"
     # "How do I report a fault?" and "which incidents were reported?" ask for no document: 49 of
@@ -118,11 +143,27 @@ _MAKES_SOMETHING_RE = re.compile(
 )
 
 
+#: "What does the building report on?" asks what it reports, and orders no report.
+_REPORTS_AS_A_VERB_RE = re.compile(
+    r"\b(?:do(?:es)?\s+(?:[\w-]+\s+){1,4}?|(?:sensors?|systems?|buildings?|meters?|they|it)\s+)"
+    r"reports?\s+(?:on|about|for|of)\b",
+    re.IGNORECASE,
+)
+
+
+def _makes_something(question: str) -> bool:
+    """Whether it asks for a thing to be made: a chart, a file, a report, a plan, a forecast."""
+    if _WHO_TO_CONTACT_RE.search(question or ""):
+        # "Who should I talk to if I want to see the latest report?" asks for a person.
+        return False
+    return bool(_MAKES_SOMETHING_RE.search(_REPORTS_AS_A_VERB_RE.sub("says", question or "")))
+
+
 def _for_a_lane_that_makes_it(question: str) -> bool:
     """Whether something is asked for that neither a lookup nor ``drawn`` makes."""
     if abilities.whether_it_makes_them(question):
         return False
-    return bool(_MAKES_SOMETHING_RE.search(question or "")) and not drawn.asked(question)
+    return _makes_something(question) and not drawn.asked(question)
 
 
 #: Where a lookup lane's question is sent. A lane name alone does not say the turn is a lookup:
@@ -146,7 +187,7 @@ def _goes_on_from_the_weighing(question: str, bus: Dict[str, Any]) -> bool:
 
 
 #: Told how a place feels, in a word a sensor there can bear out: "It feels stuffy in here".
-_FELT_RE = re.compile(
+_FELT_RE = one_sentence.compiled(
     r"\b(?:it(?:['’]?s|\s+is|\s+feels|\s+seems)|i(?:['’]?m|\s+am|\s+feel)|"
     r"we(?:['’]?re|\s+are|\s+feel)|feels|(?:room|office|lab|space|place)(?:\s+\S+)?\s+(?:is|feels|"
     r"seems))\b[^.?!,;]{0,30}?\b(?:stuffy|hot|warm|boiling|cold|freezing|chilly|cool|noisy|loud|"
@@ -213,7 +254,7 @@ def _feels_so_again(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "Is that normal for this building?", "is it the same everywhere?"
-_FOR_THE_BUILDING_RE = re.compile(
+_FOR_THE_BUILDING_RE = one_sentence.compiled(
     r"\b(?:normal|usual|typical|common|the\s+same|like\s+(?:this|that)|just\s+(?:me|us|mine|ours))\b"
     r"[^.?!]{0,30}\b(?:building|everywhere|elsewhere|other\s+(?:rooms|offices|floors)|here)\b",
     re.IGNORECASE,
@@ -300,7 +341,7 @@ _HOW_LONG_CONTEXT = (
     "(about_hours_above). An average over the building does not answer this. Where no place "
     "was past the limit, say that none was, and which came nearest and how near."
 )
-_SINCE_WHEN_RE = re.compile(
+_SINCE_WHEN_RE = one_sentence.compiled(
     r"^\W*(?:(?:and|but|so)\W+)?(?:since\s+when\b[^.?!]{0,30}|when\s+did\s+(?:it|that|this)\s+(?:start|"
     r"begin|happen|get\s+(?:like\s+(?:that|this)|(?:so|this|that)\s+\w+)))\W*$",
     re.IGNORECASE,
@@ -318,13 +359,13 @@ _OVER_CAPACITY_RE = re.compile(
     r"|\bmore\s+people\s+than\b",
     re.IGNORECASE,
 )
-_SEVERAL_ROOMS_RE = re.compile(
+_SEVERAL_ROOMS_RE = one_sentence.compiled(
     r"\b(?:any|which|what|how\s+many|are|list|all)\b[^.?!]{0,30}\b(?:rooms|room|labs?|laboratories|"
     r"laboratory|offices?|spaces?|areas?)\b|\banywhere\b|\bsomewhere\b",
     re.IGNORECASE,
 )
 #: "What is costing us the most?" went on from a search that had shown three cost lines.
-_COSTS_MOST_RE = re.compile(
+_COSTS_MOST_RE = one_sentence.compiled(
     r"\b(?:what|which|where)\b[^.?!]{0,40}\b(?:cost(?:s|ing)?|spend(?:ing)?|spent)\b[^.?!]{0,20}\bmost\b"
     r"|\b(?:biggest|largest|highest|main|top)\s+(?:\w+\s+)?(?:costs?|expenses?|spend(?:ing)?|outlays?)\b"
     r"|\bwhere\s+(?:does|is|did|has)\s+(?:all\s+)?(?:the|our)\s+(?:money|budget)\s+(?:go|going|gone)\b",
@@ -414,7 +455,7 @@ def _asks_to_judge_it(question: str, earlier: Sequence[Dict[str, Any]]) -> bool:
 #: The lookups whose figure is a reading, judged by its range and by what is usual.
 _READING_TOOLS = frozenset(
     {"read_now", "read_period", "read_over_time", "rank_places", "compare", "compare_with_usual",
-     "what_is_usual", "what_else_changed", "do_they_move_together"}
+     "what_is_usual", "what_else_changed", "do_they_move_together", "find_spikes", "is_it_running"}
 )  # fmt: skip
 
 
@@ -479,7 +520,7 @@ def _says_it_again(question: str, earlier: Sequence[Dict[str, Any]]) -> bool:
 
 
 #: "How is the building doing?", "anything I should know about today?"
-_OVERVIEW_RE = re.compile(
+_OVERVIEW_RE = one_sentence.compiled(
     r"\bhow(?:['’]?s|\s+is|\s+are)\s+(?:the\s+|this\s+|our\s+)?(?:whole\s+)?(?:building|place|things|"
     r"everything)\s+(?:doing|performing|running|looking|going|today|now|right\s+now)\b|"
     r"\b(?:summary|overview|snapshot|round-?up|status)\s+(?:of|on|for)\s+(?:how\s+)?(?:the\s+|this\s+|"
@@ -557,7 +598,7 @@ def _how_it_went(question: str) -> List[Tuple[str, Dict[str, Any]]]:
     from orchestrator.services.requested_interval import building_local_now
 
     of_no_time = _PERFORMANCE_RE.search(question or "") and not _names_a_period(question)
-    if _MAKES_SOMETHING_RE.search(question or ""):
+    if _makes_something(question):
         return []
     if not of_no_time and not _HOW_IT_WENT_RE.search(question or ""):
         if not _PERFORMANCE_RE.search(question or ""):
@@ -590,7 +631,7 @@ def _how_it_went(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: Whether what is written is what happens: "does the building actually do that?"
-_DOES_IT_REALLY_RE = re.compile(
+_DOES_IT_REALLY_RE = one_sentence.compiled(
     r"\b(?:does|do|did|is|are|was|were|has|have)\b[^.?!]{1,60}?\b(?:actually|really|in\s+(?:practice|reality|"
     r"fact)|in\s+real\s+life)\b(?!\s+(?:cold|warm|hot|stuffy|bad|good|important|necessary|needed|safe))",
     re.IGNORECASE,
@@ -642,7 +683,7 @@ _ONE_DAY_RE = re.compile(
     r"(?:in|since|during)\s+[a-z]+|\d{4})\b",
     re.IGNORECASE,
 )
-_USE_OVER_TIME_RE = re.compile(
+_USE_OVER_TIME_RE = one_sentence.compiled(
     r"\b(?:rooms?|spaces?|areas?|labs?|laboratories|offices?|floors?)\b[^.?!]{0,30}\b(?P<few>(?:hardly|scarcely|barely)"
     r"(?:\s+ever)?|rarely|seldom|never|under-?\s?used|under-?\s?utili[sz]ed|(?:the\s+)?least|not\s+(?:often|much))\b"
     r"(?=[^.?!]{0,20}\b(?:use[ds]?|occupied|utili[sz]ed|visited|busy)\b|\W*$)"
@@ -722,7 +763,7 @@ _INSTRUMENTS = r"(?:sensors?|meters?|loggers?|detectors?|data\s+streams?)"
 _NAMES_A_STATE = (
     r"^(?!.*(?:\b(?:state|status|marked|recorded|listed|register)\b|[\"\u201c\u2018]|(?<!\w)'))"
 )
-_BAD_SENSORS_RE = re.compile(
+_BAD_SENSORS_RE = one_sentence.compiled(
     rf"{_NAMES_A_STATE}.*\b(?:which|what|any|how\s+many|list|show)\b.*(?:\b{_INSTRUMENTS}\b[^.?]{{0,60}}\b{_BAD}\b|"
     rf"\b{_BAD}\s+(?:[\w-]+\s+){{0,2}}{_INSTRUMENTS}\b)",
     re.IGNORECASE,
@@ -734,8 +775,8 @@ _TROUBLE_WITH_RE = re.compile(
     re.IGNORECASE,
 )
 #: "Are all the sensors working?" was told that no record holds the phrase "sensors working".
-_ARE_THEY_WORKING_RE = re.compile(
-    rf"^\W*(?:is|are|do|does)\s+(?:(?:all|any|every|each)\s+)?(?:of\s+)?(?:(?:the|your|our)\s+)?"
+_ARE_THEY_WORKING_RE = one_sentence.compiled(
+    rf"^\W*(?:is|are|do|does)\s+(?!there\b)(?:(?:all|any|every|each)\s+)?(?:of\s+)?(?:(?:the|your|our)\s+)?"
     rf"(?:(?P<of>[\w.]+(?:\s+[\w.]+)?)\s+)?{_INSTRUMENTS}\b(?:[^.?!]|\.(?=\d)){{0,40}}?\b(?:work(?:ing)?|"
     r"ok(?:ay)?|fine|healthy|report(?:ing)?|on-?line|up|send(?:ing)?|alive|functioning|active|down|"
     r"off-?line|dead|stuck|silent|broken|faulty)\b",
@@ -743,7 +784,8 @@ _ARE_THEY_WORKING_RE = re.compile(
 )
 #: Such a question about one room is answered from that room's sensors.
 _IN_A_ROOM_RE = re.compile(
-    r"\b(?:in|of|at)\s+(?:the\s+)?(?P<room>(?:rooms?\s+)?(?!pm\s?\d)[a-z]{0,6}[-. ]?\d[\w.]*)(?=\s|[?.!]|$)",
+    r"\b(?:in|of|at)\s+(?:the\s+)?(?P<room>(?:rooms?\s+)?(?!pm\s?\d|co\s?2\b|"
+    r"(?:last|past|next|about|under|over)\s+\d|\d{1,2}\s?[ap]m\b)[a-z]{0,6}[-. ]?\d[\w.]*)(?=\s|[?.!]|$)",
     re.IGNORECASE,
 )
 #: "Which equipment is out of service?": the status records, the outage log and the alarms each
@@ -759,7 +801,7 @@ _NOT_IN_USE = (
 #: The thing follows the question word, and no recorded state is named: "which coordination
 #: functions have the system state 'degraded'?" is a filter on one register, and the overview of
 #: faults answered it with a projector (BUG-1954).
-_OUT_OF_USE_RE = re.compile(
+_OUT_OF_USE_RE = one_sentence.compiled(
     rf"{_NAMES_A_STATE}.*\b(?:which|what|any|are|is|list|show)\s+(?:[\w-]+\s+){{0,2}}(?:{_THINGS}\b[^.?]{{0,60}}"
     rf"\b{_NOT_IN_USE}\b|{_NOT_IN_USE}\s+(?:[\w-]+\s+){{0,2}}{_THINGS}\b)",
     re.IGNORECASE | re.DOTALL,
@@ -848,7 +890,7 @@ def the_one_picked(question: str, answer: str) -> str:
     )
 
 
-_WHICH_WOULD_YOU_RE = re.compile(
+_WHICH_WOULD_YOU_RE = one_sentence.compiled(
     r"^\W*(?:(?:and|so|ok(?:ay)?)\W+)?which\b[^.?!]{0,30}\b(?:would|should|do)\s+(?:you|i|we)\b",
     re.IGNORECASE,
 )
@@ -868,7 +910,7 @@ def _picks_from_its_answer(question: str, earlier: Sequence[Dict[str, Any]]) -> 
 
 #: "When was the last fire alarm test?" The record is found by that name. Left to choose, the
 #: model read the log of activations and gave a false alarm as the last test (BUG-1911).
-_THE_LAST_CHECK_RE = re.compile(
+_THE_LAST_CHECK_RE = one_sentence.compiled(
     r"^\W*when\s+(?:was|is|were|are)\s+(?:the\s+|our\s+)?(?:last|next|latest|most\s+recent)\s+"
     r"(?P<what>[^?.,;]*?\b(?:tests?|inspections?|checks?|services?|servicing|audits?|drills?|"
     r"calibrations?|maintenance|surveys?|reviews?|assessments?|clean(?:ing)?))"
@@ -878,7 +920,7 @@ _THE_LAST_CHECK_RE = re.compile(
 )
 #: "Are the emergency lights being tested?" was answered yes from one approval, with the monthly
 #: test open since October (BUG-2026).
-_IS_IT_CHECKED_RE = re.compile(
+_IS_IT_CHECKED_RE = one_sentence.compiled(
     r"^\W*(?:is|are|has|have|does|do|did)\s+(?:the\s+|our\s+|any(?:one|body)\s+)?"
     r"(?P<what>[^?.,;]{3,60}?)\s+(?:(?:still|really|regularly|actually|properly|ever|get|gets|"
     r"been|being)\s+)*(?:tested|inspected|serviced|checked|maintained|calibrated|audited|surveyed)\b",
@@ -971,7 +1013,7 @@ def _the_comparison(question: str, earlier: Sequence[Dict[str, Any]]) -> List[Tu
 
 #: "What should I fix first?", "the three things to spend money on first": it rests on what is
 #: wrong and on what is due, and neither is a word of the question.
-_WHAT_FIRST_RE = re.compile(
+_WHAT_FIRST_RE = one_sentence.compiled(
     r"\b(?:what|which|where)\b[^.?!]{0,60}\b(?:(?:should|must|do|would)\s+(?:i|we|you)|"
     r"(?:i|we|you)\s+(?:should|must|(?:need|ought)\s+to))\s+(?:\w+\s+){0,2}"
     r"(?:fix|spend|repair|tackle|prioriti[sz]e|deal\s+with|do|replace|invest|start\s+with|focus\s+on|"
@@ -1110,7 +1152,7 @@ def _what_is_getting_worse() -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "How long has the oldest one been open?", said of jobs.
-_THE_OLDEST_OPEN_RE = re.compile(
+_THE_OLDEST_OPEN_RE = one_sentence.compiled(
     r"\bhow\s+(?:long|old)\b[^.?!]{0,40}\b(?:oldest|longest|earliest)\b|"
     r"\b(?:oldest|earliest|longest[\s-](?:open|running|standing|waiting|outstanding))\b[^.?!]{0,30}\b(?:open|"
     r"jobs?|orders?|repairs?|tickets?|outstanding|unfinished|waiting)\b|"
@@ -1170,7 +1212,7 @@ _ON_THE_REGISTER_RE = re.compile(
 _NOT_A_REGISTER_RE = re.compile(r"\b(?:cash|electoral|school|same|other|whole)\b", re.IGNORECASE)
 
 #: "Any rooms I should skip today?", asked by who works from room to room.
-_ROOMS_TO_LEAVE_RE = re.compile(
+_ROOMS_TO_LEAVE_RE = one_sentence.compiled(
     r"\b(?:any|which|what)\s+(?:rooms?|areas?|spaces?|places?|floors?)\b[^.?!]{0,30}\b(?:(?:skip|leave\s+"
     r"(?:out|alone|till\s+later|until\s+later)|miss\s+out)\b|(?:avoid|stay\s+out\s+of|keep\s+out\s+of|"
     r"(?:not|n['\u2019]?t)\s+(?:go\s+(?:into|in)|enter|clean|do))\b[^.?!]{0,20}\b(?:today|tonight|tomorrow|"
@@ -1197,7 +1239,7 @@ def _rooms_to_leave(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "I start working here on Monday, what do I need to do first?" was told which shutters are due.
-_NEW_HERE_RE = re.compile(
+_NEW_HERE_RE = one_sentence.compiled(
     r"\b(?:start(?:s|ed|ing)?|beg[iau]n(?:s|ning)?|join(?:s|ed|ing)?|new|first\s+(?:day|week))\b"
     r"[^.?!]{0,40}\b(?:here|building|job|work(?:ing)?|starter|staff|employee|student|team)\b",
     re.IGNORECASE,
@@ -1257,19 +1299,52 @@ _WHO_TO_CONTACT_RE = re.compile(
 )
 
 
+_AN_ALERT_RE = re.compile(
+    r"\b(?:alerts?|notifications?|notif(?:y|ied)|alerted|warned)\b(?!\s+(?:log|history|list)\b)",
+    re.IGNORECASE,
+)
+_AN_ALARM_RE = re.compile(r"\b(?:alarms?|fire|smoke|emergency|went\s+off|gone\s+off)\b", re.I)
+
+
+def _whom_for_an_alert(question: str, full: str = "") -> bool:
+    """Whether it asks whom to contact to have an alert set, which is done in this chat.
+
+    "If I want to set that up, who do I contact?", after a talk about being told when the break
+    area is quiet, was sent to the helpdesk with the number to ring.
+    """
+    from . import watch
+
+    said = f"{question or ''} {full or ''}"
+    return bool(
+        _WHO_TO_CONTACT_RE.search(question or "")
+        and _AN_ALERT_RE.search(said)
+        and not _AN_ALARM_RE.search(said)
+        and watch.enabled()
+    )
+
+
+_SET_IT_HERE_CONTEXT = (
+    "The person asks whom to contact to have an alert set up. Nobody has to be contacted: somebody "
+    "who is signed in sets it here, in this chat. Say that first. Then give the sentence to type, "
+    'written for the very case they talk of: "alert me when ..." with the place and a figure '
+    "(for how full a place is, a number of people and not a percentage). Then say how they are "
+    "told, as the look-up below gives it. Give no telephone number and no address."
+)
+
+
 _WHOM_TO_RING_CONTEXT = (
     "The person asks whom to contact. Say first whom to contact and how, for this kind of problem "
     "and at the time they name (the number for nights and weekends is often another one), as the "
     "building's documents or records give it. Where somebody is in danger, say to ring the "
-    "emergency services first. If they describe a fault, end with: say 'log a fault for it' and I "
-    "will record it."
+    "emergency services first. If they describe a fault, end with this sentence and no other of its "
+    'kind: To have me record it, say "log a fault for it".'
 )
 
 
 #: "Is the wifi down on floor 3?", "when will the lift be fixed?": the log of outages and the
 #: status records say it. Looked for as a record called "wifi", nothing was found, with an outage
 #: of it open on that floor (BUG-1965).
-_WORKS_OR_NOT_RE = re.compile(
+_WORKS_OR_NOT_RE = one_sentence.compiled(
     # "Is that lift working?", said in full, was "is the lift from the ground floor to the second
     # floor working?", and a late inspection was told as "not currently compliant" (BUG-2398).
     r"^\W*(?:is|are)\s+(?:the|any|our|all|that|this|those|these)\s+(?:[\w/-]+\s+){1,12}?(?:down|broken|"
@@ -1315,13 +1390,13 @@ _BEEN_DONE_RE = re.compile(
     r"(?:inspected|tested|checked|serviced|examined)\b",
     re.IGNORECASE,
 )
-_FULL_BINS_RE = re.compile(
+_FULL_BINS_RE = one_sentence.compiled(
     r"\b(?:which|what|any|are|is)\b[^.?!]{0,40}\bbins?\b[^.?!]{0,30}\b(?:full\w*|empti\w+|overflow\w*)\b"
     r"|\b(?:full\w*|empti\w+|overflowing)\s+bins?\b",
     re.IGNORECASE,
 )
 #: "What spare parts are running low?", "what do we need to reorder?": the amounts in the stock.
-_RUNNING_LOW_RE = re.compile(
+_RUNNING_LOW_RE = one_sentence.compiled(
     r"\b(?:parts?|spares?|supplies|consumables|stock|materials?|items?|we|cleaning\s+products?)\b"
     r"[^.?!]{0,30}\b(?:running\s+(?:low|out)|low\s+on|out\s+of\s+stock|(?:need(?:s|ed)?\s+)?(?:to\s+)?"
     r"(?:re-?order|re-?stock)(?:ed|ing)?)\b"
@@ -1412,7 +1487,7 @@ _WHAT_DATA_RE = re.compile(
 
 #: "What did we spend on maintenance this year?": the cost lines hold it. Looked for among the
 #: work orders, which have no cost, it was said not to be recorded (BUG-1973).
-_WHAT_WAS_SPENT_RE = re.compile(
+_WHAT_WAS_SPENT_RE = one_sentence.compiled(
     r"\b(?:spend|spent|spending|overspen\w+)\b(?:[^.?!]{0,30}?\bon\s+(?:the\s+)?"
     r"(?P<on>(?!time\b|average\b)[\w-]+(?:\s+(?!this\b|last\b|in\b|so\b|per\b|since\b|during\b|for\b|over\b|"
     r"and\b|compared\b)[\w-]+){0,2}))?",
@@ -1554,6 +1629,145 @@ _A_PERIOD_RE = re.compile(
 )
 
 
+#: "Is PM2.5 affecting health?", "are the VOC levels safe?", "is the noise harming anyone here?"
+_IS_IT_BAD_FOR_US_RE = re.compile(
+    r"^\W*(?:is|are|could|can|does|do)\s+(?:the\s+|our\s+|this\s+|these\s+|current\s+)*"
+    r"(?P<what>pm\s?2[.,]?5|pm\s?10|pm\s?1|particulates?|dust|t?vocs?|co2|co|no2|formaldehyde|carbon\s+"
+    r"(?:dioxide|monoxide)|nitrogen\s+dioxide|(?:indoor\s+)?air\s+quality|(?:indoor\s+)?air|humidity|noise|"
+    r"sound|temperatures?|light(?:ing)?)(?:\s+(?:levels?|readings?|values?|concentrations?|here|inside|"
+    r"in\s+(?:here|(?:the|this)\s+building)))*\s+(?:(?:at\s+|a\s+|an\s+|be\s+|currently\s+|really\s+|having\s+)*)"
+    r"(?:affect\w*|harm\w*|hurt\w*|impact\w*|unhealthy|healthy|dangerous|danger|hazardous|toxic|safe|"
+    r"unsafe|bad\s+for|good\s+for|risk|problem|concern|damag\w*|mak(?:e|ing)\s+\w+\s+(?:ill|sick|tired))\b",
+    re.IGNORECASE,
+)
+
+
+_OF_ONE_PLACE_RE = re.compile(
+    r"\d\.\d\d|\bfloor\b|\boutside\b|\bservers?\b|\b(?:this|my|that|one|the)\s+(?:\w+\s+)?(?:rooms?|office|"
+    r"work\w+|lab|area|space|desk|corner|zone)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_it_bad_for_us(question: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """The reading, which comes with its limit, for a question of whether it does harm.
+
+    "Is PM2.5 affecting health?" was answered yes, from a document that states the limit, and the
+    level in the building was not looked at (28 December 2026).
+    """
+    asked = _IS_IT_BAD_FOR_US_RE.match(question or "")
+    if not asked or _OF_ONE_PLACE_RE.search(question):
+        return []
+    what = " ".join(asked.group("what").lower().split())
+    what = {"air": "air quality", "indoor air": "air quality", "sound": "noise"}.get(what, what)
+    what = {"dust": "pm2.5", "particulates": "pm2.5", "particulate": "pm2.5"}.get(what, what)
+    read = {"place": "the building", "quantity": what}
+    return [("read_now", read), (SEARCH, {"text": question})]
+
+
+#: "Is the building environment comfortable for working right now?", with no quantity named.
+_IS_IT_COMFORTABLE_RE = one_sentence.compiled(
+    r"^\W*(?:(?:is|are|how|does)\b|(?:can|could)\s+you\s+(?:tell|say)\b)(?=[^?.!]*\b(?:building|"
+    r"environment|conditions?|floor|level|room)\b)[^?.!]*\b(?:un)?(?:comfortable|pleasant)\b",
+    re.IGNORECASE,
+)
+_NAMES_A_CONDITION_RE = re.compile(
+    r"\b(?:temperature|heat\w*|warm\w*|cool\w*|cold|hot|humid\w*|co2|air|noise|sound|quiet|loud|light\w*|"
+    r"bright\w*|seat\w*|chairs?|furniture|desks?)\b",
+    re.IGNORECASE,
+)
+
+
+#: "Is Room 7.31 comfortable?": no "in" before it.
+_A_ROOM_BY_NAME_RE = re.compile(
+    r"\b(?P<room>rooms?\s+[a-z]{0,6}[-. ]?\d\w*(?:\.\w+)*)", re.IGNORECASE
+)
+
+
+def _the_place_in(question: str) -> str:
+    """The room or the floor that a question names, or the building."""
+    asked = question or ""
+    where = _A_ROOM_BY_NAME_RE.search(asked) or _IN_A_ROOM_RE.search(asked)
+    where = where or _A_FLOOR_RE.search(asked)
+    return (where.groupdict().get("room") or where.group(0)) if where else "the building"
+
+
+def _on_the_clock_here() -> datetime:
+    from orchestrator.services.requested_interval import building_local_now
+
+    return building_local_now()
+
+
+def _is_it_comfortable(question: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """What comfort is made of, read together: one of them alone was given as the answer."""
+    asked = question or ""
+    if not _IS_IT_COMFORTABLE_RE.search(asked) or _NAMES_A_CONDITION_RE.search(asked):
+        return []
+    place = _the_place_in(asked)
+    if place == "the building" and _OF_ONE_PLACE_RE.search(asked):
+        return []  # "this room": which one is asked first
+    return [
+        ("read_now", {"place": place, "quantity": q})
+        for q in ("temperature", "humidity", "co2", "noise")
+    ]
+
+
+#: "Is the temperature stable?", "which room has the most consistent CO2?"
+_STEADY_RE = re.compile(
+    r"\b(?:(?:un)?stable|stability|(?:un)?steady|steadiest|(?:in)?consisten\w+|constant|fluctuat\w+|"
+    r"swings?|swinging)\b",
+    re.IGNORECASE,
+)
+_WHAT_IS_STEADY = (
+    ("temperature", r"temperatures?|comfort\w*|climate|heating|cooling|warm\w*"),
+    ("voltage", r"voltage|power\s+supply|electric\w*\s+supply|supply\s+of\s+(?:power|electricity)"),
+    ("humidity", r"humidity"),
+    ("co2", r"co2|carbon\s+dioxide|air\s+quality|ventilation"),
+    ("noise", r"noise|sound"),
+    ("light", r"light(?:ing)?(?:\s+levels?)?"),
+)
+_WHICH_PLACE_RE = one_sentence.compiled(
+    r"\b(?:which|what)\s+(?:\w+\s+){0,2}(?:rooms?|areas?|spaces?|offices?|labs?|zones?|workspaces?)\b|"
+    r"\b(?:find|locate|choose|pick|recommend|suggest)\b[^?.!]{0,30}\b(?:room|area|space|office|lab|"
+    r"work\s?space|desk|place|somewhere)",
+    re.IGNORECASE,
+)
+_HOW_IT_WORKS_RE = re.compile(
+    r"^\W*(?:how|why)\s+(?:do|does|can|could|would|will|to)\b|\b(?:can|could)\s+(?:you|we)\s+(?!find|locate)|"
+    r"\bfeatures?\b|^\W*if\b",
+    re.IGNORECASE,
+)
+
+
+def _does_it_hold_steady(question: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """A week of it, for a question of whether something stays the same.
+
+    "Is the cooling maintaining consistent comfort levels?" was answered with the temperature of
+    that minute (28 December 2026).
+    """
+    asked = question or ""
+    if not _STEADY_RE.search(asked) or _HOW_IT_WORKS_RE.search(asked):
+        return []
+    what = next(
+        (name for name, words in _WHAT_IS_STEADY if re.search(rf"\b(?:{words})\b", asked, re.I)), ""
+    )
+    if not what:
+        return []
+    from orchestrator.services import requested_interval as ri
+
+    today = ri.building_local_now()
+    of = {"quantity": what, "start": f"{today - timedelta(days=7):%Y-%m-%d}"}
+    of["end"] = f"{today - timedelta(days=1):%Y-%m-%d}"
+    if _WHICH_PLACE_RE.search(asked):
+        return [("rank_places", {**of, "statistic": "swing", "order": "lowest first"})]
+    if _OF_ONE_PLACE_RE.search(asked):
+        return []
+    return [
+        ("read_over_time", {**of, "place": "the building"}),
+        ("read_now", {"place": "the building", "quantity": what}),
+    ]
+
+
 def _names_a_period(question: str) -> bool:
     """Whether a question says which time it is about."""
     return bool(_A_PERIOD_RE.search(question or ""))
@@ -1585,7 +1799,7 @@ _WHAT_UNIT_RE = re.compile(
 )
 
 #: "Are there any gaps?", after a look at some readings, asks of the days nobody read.
-_ANY_GAPS_RE = re.compile(
+_ANY_GAPS_RE = one_sentence.compiled(
     r"\b(?:any|are\s+there|is\s+there|how\s+many|what|which|has\s+it|have\s+you)\b[^.?!]{0,30}"
     r"\b(?:gaps?|missing\s+(?:data|readings?|values?|days?))\b"
     r"|\b(?:is|are)\s+(?:it|they|the\s+(?:\w+\s+){0,2}(?:data|readings?))\s+(?:all\s+)?complete\b"
@@ -1610,12 +1824,21 @@ _BY_THE_METER = {"energy": "electricity", "electricity": "electricity", "power":
 
 
 #: "How many gallons of water did we use last week?"
-_HOW_MUCH_USED_RE = re.compile(
+_HOW_MUCH_USED_RE = one_sentence.compiled(
     r"^\W*(?:(?:and|so|also)\s+)?how\s+(?:much|many)\s+(?:(?P<unit>(?!(?:water|gas|electricity|energy|power)\b)[a-z]+(?:\s+(?:meters?|metres?|feet|"
     r"hours?))?)\s+(?:of\s+)?)?(?P<what>water|gas|electricity|energy|power)?\s*"
-    r"(?:did|do|does|have|has|was|were|is)\s+(?:(?:we|the\s+(?:whole\s+|entire\s+)?building)\s+)?"
-    r"(?:been\s+)?(?:used?|consumed?|gone?\s+through|got\s+through|get\s+through)\b"
+    r"(?:did|do|does|have|has|was|were|is|are)\s+(?:(?:we|the\s+(?:whole\s+|entire\s+)?building)\s+)?"
+    r"(?:(?P<now>(?:currently\s+|still\s+)?(?:being\s+(?:used|consumed)|using|consuming|going\s+through))|"
+    r"(?:been\s+)?(?:used?|consumed?|gone?\s+through|got\s+through|get\s+through))\b"
     r"(?P<rest>(?:\s+by\s+(?:us|the\s+building))?[^.?!]*)",
+    re.IGNORECASE,
+)
+_THE_WHOLE_OF_IT_RE = re.compile(
+    r"\b(?:by|in|across|throughout)\s+(?:us|(?:the|our|this)\s+(?:whole\s+|entire\s+)?building)\b",
+    re.IGNORECASE,
+)
+_JUST_NOW_RE = re.compile(
+    r"\b(?:right\s+now|now|at\s+the\s+moment|at\s+present|currently|presently|so\s+far|today)\b",
     re.IGNORECASE,
 )
 _UNIT_IS_OF = (
@@ -1644,10 +1867,18 @@ def _used_by_the_building(question: str) -> List[Tuple[str, Dict[str, Any]]]:
     said = str(asked.group("what") or "").lower()
     unit = str(asked.group("unit") or "")
     of = _BY_THE_METER.get(said) or next((q for u, q in _UNIT_IS_OF if u.match(unit)), "")
-    rest = re.sub(r"\bby\s+(?:us|the\s+building)\b", "", asked.group("rest"), flags=re.I)
+    rest = _THE_WHOLE_OF_IT_RE.sub("", asked.group("rest"))
     if not of or _ONLY_A_PART_RE.search(rest):
         return []
     now = ri.building_local_now()
+    if asked.group("now") and not re.sub(r"\W+", "", _JUST_NOW_RE.sub("", rest)):
+        # "How much water is being used?" was answered with the litres of one quarter of an hour,
+        # which told nobody whether it is much. Today up to now, beside a whole day.
+        ends = f"{now:%Y-%m-%d}T{now:%H:%M}"
+        days = [(f"{now:%Y-%m-%d}T00:00", ends)]
+        days.append((f"{now - timedelta(days=1):%Y-%m-%d}",) * 2)
+        what = {"place": "the building", "quantity": of}
+        return [("read_period", {**what, "start": a, "end": b}) for a, b in days]
     when = why_so.period_of(rest, now)
     months = [] if when else another_period.months_asked(rest, now)
     if len(months) == 1:
@@ -1660,7 +1891,7 @@ def _used_by_the_building(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "How many hours did the AHU-1 fan run last week?"
-_HOW_LONG_IT_RAN_RE = re.compile(
+_HOW_LONG_IT_RAN_RE = one_sentence.compiled(
     r"^\W*(?:(?:and|so|also)\s+)?(?:for\s+)?how\s+(?:many\s+hours|long|much\s+time|much\s+of\s+the\s+time)\s+"
     r"(?:did|has|have|had|was|were)\s+(?:the\s+|our\s+)?(?P<what>[\w][\w .\-/]{1,50}?)\s+(?:been\s+)?"
     r"(?:run(?:ning)?|(?:switched\s+|turned\s+)?on|operat\w+|active)\b(?P<rest>[^.?!]*)",
@@ -1684,7 +1915,7 @@ def _how_long_it_ran(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "Does the fan of AHU-2 run at night?", "when does the boiler come on?"
-_WHEN_IT_RUNS_RE = re.compile(
+_WHEN_IT_RUNS_RE = one_sentence.compiled(
     r"^\W*(?:(?:and|so|but)\s+)?(?:(?:does|do|is|are|will|when\s+(?:does|do|is|are)|what\s+time\s+(?:does|do|is|are))"
     r"\s+(?:the\s+|our\s+)?(?P<what>[\w][\w .\-/]{1,40}?)\s+(?:still\s+|usually\s+|normally\s+)?"
     r"(?P<does>run(?:ning)?|(?:come|go|switch|turn)(?:es)?\s+(?:on|off)|switched\s+(?:on|off)|"
@@ -1732,7 +1963,8 @@ def _spent_by_the_meter(question: str, on: str) -> List[Tuple[str, Dict[str, Any
     words = [w for w in re.findall(r"[a-z]+", on.lower()) if w in _BY_THE_METER]
     if not words:
         return []
-    quantity = _BY_THE_METER[words[0]]
+    # "What do the lifts cost us in electricity?" is not the bill of the building.
+    quantity = one_use.asked_in(on) or _BY_THE_METER[words[0]]
     now = ri.building_local_now()
     named = ri.named_period(question)
     unit, back = (named[0], named[1][0]) if named else ("month", 1)
@@ -1749,7 +1981,7 @@ def _spent_by_the_meter(question: str, on: str) -> List[Tuple[str, Dict[str, Any
 
 
 #: "Are we using more electricity this month than last month?"
-_THIS_AND_THE_LAST_RE = re.compile(
+_THIS_AND_THE_LAST_RE = one_sentence.compiled(
     r"\bthis\s+(?P<unit>week|month|quarter|year)\b[^.?!]*\b(?:last|previous|prior)\s+(?P=unit)\b|"
     r"\b(?:last|previous|prior)\s+(?P<unit2>week|month|quarter|year)\b[^.?!]*\bthis\s+(?P=unit2)\b",
     re.IGNORECASE,
@@ -1770,6 +2002,10 @@ def _used_while_closed(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
     if not out_of_hours.ASKED_RE.search(question or "") or _OF_A_PART_RE.search(question):
         return []
+    if one_use.asked_in(question):
+        return []  # what the lights take at night is not what the building does
+    if question_notes.asks_what_runs_at_night(question):
+        return []  # the floors of four whole weeks were given as what is used while it is empty
     words = [w for w in re.findall(r"[a-z]+", question.lower()) if w in _BY_THE_METER]
     now = building_local_now()
     when = why_so.period_of(question, now)
@@ -1784,7 +2020,7 @@ def _used_while_closed(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "If we closed at 5 instead of 7, how much electricity would that save?"
-_OTHER_HOURS_RE = re.compile(
+_OTHER_HOURS_RE = one_sentence.compiled(
     r"\b(?P<what>clos|shut|open|start|finish)\w*\b[^.?!]{0,40}?\b(?:at|from|until|till)\s+(?P<new>\d{1,2})(?::(?P<new_m>\d\d))?"
     r"\s*(?P<new_half>[ap]\.?m\.?)?\s*(?:instead\s+of|rather\s+than|and\s+not|not)\s+(?:at\s+)?(?P<old>\d{1,2})"
     r"(?::(?P<old_m>\d\d))?\s*(?P<old_half>[ap]\.?m\.?)?",
@@ -1836,7 +2072,7 @@ def _other_hours(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "Did anybody use the building on Christmas Day?"
-_ANYBODY_THERE_RE = re.compile(
+_ANYBODY_THERE_RE = one_sentence.compiled(
     r"\b(?:did|was|were|has|have)\s+(?:there\s+)?(?:anybody|anyone|any\s?one|any\s+people|somebody|someone|"
     r"people|nobody)\b[^?.!]{0,40}\b(?:use[ds]?|in|here|inside|there|come|came|around|visit\w*|work\w*)\b",
     re.IGNORECASE,
@@ -1916,6 +2152,12 @@ def lookups_known(
         or _which_floor_was_used(full or question)
         or _feels_so_again(question)
         or _is_it_so_here(question)
+        or _is_it_bad_for_us(question)
+        or _is_it_comfortable(question)
+        or wasted.lookups(full or question, _the_place_in(full or question))
+        or spikes.lookups(full or question, _the_place_in(full or question), _on_the_clock_here())
+        or by_hour.lookups(full or question, _the_place_in(full or question), _on_the_clock_here())
+        or ([] if _names_a_period(question) else _does_it_hold_steady(question))
     )
     if shows:
         return shows
@@ -2103,6 +2345,26 @@ def lookups_known(
                 },
             )
         ]
+    settled = (
+        running.lookups(full or question)
+        or quiet_places.lookups(full or question)
+        or savings.lookups(full or question)
+    )
+    if settled:
+        return settled
+    if _IS_THE_AIR_MOVING_RE.search(question or "") and not re.search(r"\d\.\d", question):
+        where = _A_FLOOR_RE.search(question)
+        place = where.group(0) if where else "the building"
+        return [
+            ("read_now", {"place": place, "quantity": "fan state"}),
+            (SEARCH, {"text": question}),
+        ]
+    if _COME_IN_A_DAY_RE.search(question or "") and not _names_a_period(question):
+        from orchestrator.services.requested_interval import building_local_now
+
+        now = building_local_now()
+        weeks = {"start": f"{now - timedelta(days=28):%Y-%m-%d}", "end": f"{now:%Y-%m-%d}"}
+        return [("query_events", {"kind": "arrivals", **weeks})]
     if _OVER_CAPACITY_RE.search(question or "") and _SEVERAL_ROOMS_RE.search(question):
         if not re.search(r"\b\d+\.\d+\b", question) and not _NOT_ABOUT_NOW_RE.search(question):
             where = _A_FLOOR_RE.search(question)
@@ -2167,6 +2429,8 @@ def lookups_known(
                 {"register": "Circulation time", **({"where": ends} if ends else {})},
             ),
         ]
+    if room_needs.lookup(question):
+        return [("find_rooms", room_needs.lookup(question))]
     if question_notes.asks_for_lit_and_empty(full or question):
         where = _A_FLOOR_RE.search(full or question)
         both = [
@@ -2188,6 +2452,9 @@ def lookups_known(
     if _OPEN_FAULTS_RE.search(faults or ""):
         where = _A_FLOOR_RE.search(full or question)
         return [("what_is_wrong_now", {"about": where.group(0)} if where else {})]
+    wrong_with = issues.lookups(full or question)
+    if wrong_with:
+        return wrong_with
     working = None if earlier else _ARE_THEY_WORKING_RE.search(question or "")
     if working and not _NOT_ABOUT_NOW_RE.search(question):
         where = _A_FLOOR_RE.search(question)
@@ -2200,6 +2467,8 @@ def lookups_known(
         return [("what_is_wrong_now", {"about": " ".join(about.split())})]
     if _WORKS_OR_NOT_RE.search(question or "") and not _NOT_ABOUT_NOW_RE.search(question):
         return [("what_is_wrong_now", {})]
+    if _whom_for_an_alert(question, full):
+        return [("what_can_be_done", {})]
     if _WHO_TO_CONTACT_RE.search(question or "") and not earlier:
         return [
             ("find_facility_or_topic", {"text": question}),
@@ -2297,7 +2566,9 @@ def lookups_known(
     if abilities.asks_how_to_report(question):
         return [("what_can_be_done", {}), (SEARCH, {"text": "who to contact about the building"})]
     if abilities.asked(question):
-        return [("what_can_be_done", {})]
+        # "How do you adjust the lights for a talk?" is asked of the building as much as of the
+        # assistant, and what the building does by itself is in its records.
+        return [("what_can_be_done", {}), (SEARCH, {"text": full or question})]
     return []
 
 
@@ -2309,6 +2580,89 @@ _MAY_I_RE = re.compile(
     r"\b(?P<what>window|door|blind|curtain)s?\b",
     re.IGNORECASE,
 )
+
+#: For the lookups after an order that was refused: the refusal itself is already written.
+_NOT_DONE_CONTEXT = (
+    "The person asks for something in the building to be switched or changed. It was refused, and "
+    "the reply opens by saying so: do not say it again. Give what helps them now, from the "
+    "lookups and in at most three sentences: what the building does about this by itself, what "
+    "they may do there with their own hands, and whom to tell. Never say that anything was "
+    "switched, set, passed on or arranged, or that it will be."
+)
+_SAYS_IT_IS_DONE_RE = re.compile(
+    r"\bI(?:\s+have|['\u2019]ve|\s+will|['\u2019]ll)\s+(?:now\s+|just\s+|also\s+)?(?:turn|switch|set|lower|"
+    r"rais|reduc|increas|dim|adjust|chang|open|clos|log|report|pass|notif|ask|arrang|request|sen[dt])\w*",
+    re.IGNORECASE,
+)
+
+
+def _beside(
+    question: str, bus: Dict[str, Any], messages: Sequence[Any], persona: str
+) -> Awaitable[Dict[str, Any]]:
+    """The lookups on a change that is refused. Their own copy of the bus."""
+    return _attempt(
+        question, dict(bus), messages, "beside a refused change", persona=persona, refused=True
+    )
+
+
+#: A change to a room's air, heat or light, ordered. It only decides what is looked up while the
+#: message is classified: "can you make my room cooler?" had 20 seconds of lookups thrown away.
+_ORDERS_A_CHANGE_RE = re.compile(
+    r"(?:^\W*(?:(?:ok(?:ay)?|sure|please|yes|now|and|then|also|so)\W+)*|"
+    r"\b(?:can|could|would|will)\s+(?:you|somebody|someone)\s+(?:please\s+|also\s+|just\s+|maybe\s+)*)"
+    r"(?:(?:raise|lower|increase|decrease|reduce|turn|switch|set|adjust|change|warm|cool|heat|dim|"
+    r"brighten)\b(?:\s+[\w'\u2019.-]+){0,4}?\s+(?:temperature|thermostat|heating|heat|heater|radiators?|"
+    r"cooling|air\s?con\w*|ac|ventilation|fans?|lights?|lighting|blinds?|room|office|lab)\b"
+    r"(?!\s+(?:costs?|bills?|loss\w*|use|usage|demand|energy|loads?|consumption|pollution))|"
+    r"make\s+(?:it|(?:my|the|this|our)(?:\s+[\w'\u2019.-]+){1,3}?)\s+(?:\w+\s+)?(?:cooler|warmer|colder|"
+    r"hotter|brighter|darker)\b)",
+    re.IGNORECASE,
+)
+
+
+def _sure_to_be_refused(question: str, bus: Dict[str, Any]) -> bool:
+    """Whether this orders a change that the person has no right to make."""
+    from orchestrator.middleware.rbac import ROLE_PERMISSIONS
+    from orchestrator.services.semantic_router import SemanticRouter
+
+    held = ROLE_PERMISSIONS.get(str(bus.get("user_role") or "readonly"), ())
+    return "control:write" not in held and bool(
+        SemanticRouter.is_control_command(question or "")
+        or _ORDERS_A_CHANGE_RE.search(question or "")
+    )
+
+
+async def beside_a_refusal(
+    question: str,
+    bus: Dict[str, Any],
+    messages: Sequence[Any],
+    persona: str = "",
+    conversation_id: str = "",
+) -> str:
+    """What the records say about a change that was just refused, to follow the refusal, or "".
+
+    "Can you turn off the lights in rooms that are not being used?" was told that an occupant has
+    no permission. The building switches them off by itself after fifteen minutes.
+    """
+    begun = _BESIDE.pop(str(conversation_id or "_"), None)
+    if not enabled():
+        return ""
+    try:
+        attempt = await (begun or _beside(question, bus, messages, persona))
+    except Exception as exc:  # the refusal stands by itself
+        logger.warning(f"[first_attempt] nothing beside the refusal: {type(exc).__name__}: {exc}")
+        return ""
+    text = str(attempt.get("text") or "").strip()
+    kind = str((attempt.get("kind") or {}).get("kind") or "")
+    if not attempt.get("accepted") or kind not in ("answered", "answered_in_part"):
+        return ""
+    if _SAYS_IT_IS_DONE_RE.search(text):
+        logger.info("[first_attempt] what followed the refusal said it was done: left out")
+        return ""
+    if attempt.get("focus"):
+        bus[FOCUS_KEY] = attempt["focus"]
+    return text
+
 
 _MAY_I_CONTEXT = (
     "The question asks whether the person may do this with their own hands; it is not an order to "
@@ -2328,6 +2682,8 @@ _POINTS_AT_RE = re.compile(
     r"assistant|tool|app|chat|conversation|question|answer|kind|sort|type|way|case|time|moment|"
     r"hour|morning|afternoon|evening|night|day|week|weekend|month|quarter|term|semester|season|"
     r"winter|spring|summer|autumn|year|period|shift|purpose|role|scope|data|size|"
+    # Of the building itself: "how does this efficiency compare?" was asked which efficiency.
+    r"efficiency|performance|technology|energy|consumption|usage|environment|"
     r"normal|ok|okay|right|correct|true|possible|enough|still|really|because|due|"
     r"and|or|to|in|on|at|for|of|as|by|after|before|"
     r"january|february|march|april|may|june|july|august|september|october|november|december|"
@@ -2659,6 +3015,36 @@ def time_limit_s() -> float:
         return TIME_LIMIT_S
 
 
+#: "Can you give me the floor plan for the lobby?": what the plan is wanted of.
+_A_PLAN_OF_RE = re.compile(
+    r"\b(?:plans?|maps?|layouts?|drawings?|blueprints?)\s+(?:of|for|around|near|showing|with)\s+"
+    r"(?P<what>[^?.!,;]{2,60}?)\s*(?:\bplease\b|[?.!,;]|$)",
+    re.IGNORECASE,
+)
+
+
+async def floor_of_what_is_named(question: str, book: Any = None) -> Optional[int]:
+    """The floor of a place that a plan is asked for by name and not by number, or None.
+
+    "The floor plan for the lobby" was asked back, which floor, and the asking was then taken for
+    an answer to something else: nothing was shown (28 December 2026).
+    """
+    wanted = _A_PLAN_OF_RE.search(question or "")
+    if not enabled() or not wanted or re.search(r"\d", question) or _A_FLOOR_RE.search(question):
+        return None
+    try:
+        if book is None:
+            from .toolbox import Toolbox
+
+            book = await (await Toolbox.live())._map()
+        match = book.resolve(wanted.group("what"))
+    except Exception as exc:  # the lane then asks which floor, as it did
+        logger.warning(f"[first_attempt] the floor of a named place was not read: {exc}")
+        return None
+    floors = {p.floor for p in (match.places or match.candidates) if p.kind != "building"}
+    return next(iter(floors)) if len(floors) == 1 else None
+
+
 def enabled() -> bool:
     """Whether the loop may answer first at all (``AGENT_FIRST_ENABLED``)."""
     try:
@@ -2667,6 +3053,13 @@ def enabled() -> bool:
         return bool(getattr(settings, "AGENT_FIRST_ENABLED", False))
     except Exception:  # pragma: no cover - a module loaded without the settings keeps it off
         return False
+
+
+def searches_first() -> bool:
+    """Whether a general question is looked for in the building's own texts before it is answered."""
+    from .toolbox import by_meaning_on
+
+    return enabled() and by_meaning_on() and "capability" in lanes()
 
 
 def lanes() -> FrozenSet[str]:
@@ -2700,15 +3093,25 @@ def _asks_and_reports_nothing(lane: str, question: str) -> bool:
     files nothing for such a question and passes it on; these are its own two tests (BUG-1945).
     """
     from orchestrator.services.report_intake_service import ReportIntakeService
-    from orchestrator.services.report_statement import leads_up_to_a_question
+    from orchestrator.services.report_statement import (
+        asks_to_look_it_up,
+        leads_up_to_a_question,
+        wants_to_find_out,
+    )
     from orchestrator.services.semantic_router import SemanticRouter
 
+    if lane == "suggestion":
+        # "Can we consider waterless urinals here?" was filed; the register holds what was decided.
+        return savings.weighs_an_idea(question)
     return (
         lane in ("safety_report", "maintenance", "complaint")
         # "There's water dripping from the ceiling, who do I ring?" wants the number first.
         and (
             SemanticRouter.is_information_question(question or "")
             or leads_up_to_a_question(question or "")
+            or asks_to_look_it_up(question)
+            # "I need to determine whether the kitchen is closed in the afternoons" was filed.
+            or wants_to_find_out(question)
             or bool(_WHO_TO_CONTACT_RE.search(question or ""))
             # "Is it OK if I bring pizza to our meeting?" was told that nothing has been filed.
             or _asks_what_to_do(question)
@@ -2763,7 +3166,7 @@ _WHAT_IS_IN_IT_RE = re.compile(
     re.IGNORECASE,
 )
 _SINCE_THEN = r"\b(?:today|yesterday|week|month|year|winter|summer|since|20\d\d)\b"
-_SAME_ON_RE = re.compile(
+_SAME_ON_RE = one_sentence.compiled(
     r"\b(?:same|different|true|similar|like\s+that)\b[^.?!]{0,30}\b(?:at|on|for|during|over)\s+(?:the\s+|"
     r"a\s+)?(?P<days>weekends?|week\s*days?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\b",
     re.IGNORECASE,
@@ -2793,7 +3196,7 @@ def _at_which_hour(question: str) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 #: "Which floor uses the most electricity at night?"
-_WHICH_AT_NIGHT_RE = re.compile(
+_WHICH_AT_NIGHT_RE = one_sentence.compiled(
     r"\bwhich\s+(?:of\s+(?:the|our)\s+)?(?P<of>floor|level|store?y|room)s?\b(?:[^.?!]|\.(?=\d))*\b(?:at\s+night|"
     r"overnight|(?:during|through)\s+the\s+night|every\s+night)\b",
     re.IGNORECASE,
@@ -2818,7 +3221,7 @@ def _which_at_night(question: str, own: str = "") -> List[Tuple[str, Dict[str, A
 
 #: "And somewhere to sit and eat?": the cafe downstairs and the snacks on the next floor were left
 #: out, with "there is no eating area on that floor" (BUG-2408).
-_SOMEWHERE_TO_EAT_RE = re.compile(
+_SOMEWHERE_TO_EAT_RE = one_sentence.compiled(
     r"\b(?:where|somewhere|anywhere|any\s?place|a\s+place|places?)\b[^.?!]{0,40}\b(?:eat|have\s+(?:my\s+|our\s+|"
     r"some\s+)?(?:lunch|food|breakfast|a\s+snack)|(?:get|buy|find|grab)\s+(?:me\s+)?(?:some\s+|a\s+|my\s+)?(?:lunch|"
     r"food|breakfast|snacks?|coffee|tea|sandwich|something\s+to\s+eat))\b",
@@ -2977,7 +3380,7 @@ def _weekends_beside_working_days(
 
 
 #: "How does this week compare with a normal week?"
-_WEEK_AGAINST_USUAL_RE = re.compile(
+_WEEK_AGAINST_USUAL_RE = one_sentence.compiled(
     r"\bthis\s+week\b[^.?!]*\b(?:normal|usual|typical|ordinary|average)\s+(?:week|one)\b|"
     r"\b(?:normal|usual|typical|ordinary|average)\s+week\b[^.?!]*\bthis\s+(?:week|one)\b|"
     r"\bthis\s+week\s+(?:been\s+)?(?:normal|usual|typical|unusual|out\s+of\s+the\s+ordinary)\b",
@@ -3018,7 +3421,7 @@ def _this_week_beside_the_usual(
 
 
 #: "Which floor drove that?", after two periods were set side by side.
-_WHAT_DROVE_IT_RE = re.compile(
+_WHAT_DROVE_IT_RE = one_sentence.compiled(
     r"\bwhich\s+(?:floors?|levels?|storeys?|part\s+of\s+the\s+building|parts?)\b[^.?!]{0,30}\b(?:dr(?:ove|ives?|iving)|"
     r"caus\w+|behind|accounts?\s+for|accounted\s+for|responsible|explains?|contributed|"
     r"made\s+the\s+difference|chang\w+|rose|r(?:i|o)se\w*|went\s+(?:up|down)|increas\w+|decreas\w+|"
@@ -3057,7 +3460,7 @@ def _which_floor_drove_it(
 
 #: "Which rooms were too hot last week?" No limit is named, so the model tried 24 °C first, was
 #: told that nobody gave it, and took two minutes (BUG-2456).
-_ROOMS_TOO_RE = re.compile(
+_ROOMS_TOO_RE = one_sentence.compiled(
     r"^\W*(?:(?:and|so)\s+)?(?:(?:which|what|how\s+many)(?:\s+of\s+(?:the|our))?|(?:were|was|did|have|"
     r"are)\s+(?:there\s+)?any(?:\s+of\s+(?:the|our))?)\s+(?:rooms?|places?|spaces?|areas?)\b"
     r"(?P<where>[^.?!]{0,40}?)\b(?:too|uncomfortably|excessively|unacceptably)\s+"
@@ -3144,7 +3547,7 @@ def _is_it_in_time(question: str, full: str) -> List[Tuple[str, Dict[str, Any]]]
     ]
 
 
-_COMPARE_FLOORS_RE = re.compile(
+_COMPARE_FLOORS_RE = one_sentence.compiled(
     r"^\W*(?:(?:please|can\s+you|could\s+you|would\s+you|now)\s+)*(?:compare|how\s+do(?:es)?|what(?:\s+is|"
     r"['\u2019]s|\s+are)\s+the\s+differences?\s+between)\s+(?P<what>[^.?!]*\b(?:floors?|levels?)\b[^.?!]*)"
     r"\W*$",
@@ -3198,7 +3601,7 @@ _GENERAL_LANES = frozenset({"general", "general_knowledge", "general_guidance"})
 #: Lanes that each say a part of what the assistant can do.
 _ABILITY_LANES = frozenset({"automation_capability", "alert", "control", "recommend", "floor_plan"})
 #: "What does a delta-T mean?", "write me a poem": no building holds the answer.
-_NOT_OF_A_BUILDING_RE = re.compile(
+_NOT_OF_A_BUILDING_RE = one_sentence.compiled(
     r"^\W*(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:write|compose|translate|draft|code|define|sing|"
     r"solve|calculate|tell\s+me\s+an?\s+(?:joke|story|riddle|poem))\b"
     r"|\bwhat\s+(?:does|do)\b[^?.!]{0,40}\b(?:mean|stand\s+for)\b"
@@ -3213,6 +3616,19 @@ _NOT_OF_A_BUILDING_RE = re.compile(
 _HOW_IT_IS_DONE_HERE_RE = re.compile(
     r"\bhow\s+(?:do|does|did|will|would|is|are|can|could)\s+(?:you|we|they|it|the|this|your|our|"
     r"these|those)\b",
+    re.IGNORECASE,
+)
+
+
+#: "Can the building shut down equipment nobody uses?", "do the lights dim by themselves?": asked
+#: of the building and its systems, and answered by what is recorded of them. It was told what the
+#: assistant cannot switch. "Can the lights be turned off?" may be an order, and stays an order.
+_A_SYSTEM_DOES_RE = re.compile(
+    r"\b(?:can|could|does|do|did|will|would|is|are)\s+(?:(?:the|this|our|your|these|its)\s+)?"
+    r"(?:[\w-]+\s+){0,2}?(?:building|site|systems?|lights?|lighting|lamps|heating|cooling|ventilation|hvac|"
+    r"air[\s-]+con\w*|blinds|shades|windows|doors|sensors?|lifts?|elevators?|thermostats?|alarms?|"
+    r"boilers?|pumps?|fans?|meters?|toilets?|taps|charg(?:ers?|ing\s+points?))\s+"
+    r"(?!(?:be|get)\s+(?:turned|switched|set|raised|lowered|opened|closed|dimmed|adjusted|changed)\b)",
     re.IGNORECASE,
 )
 
@@ -3257,6 +3673,25 @@ def _no_such_place_here(question: str, attempt: Dict[str, Any], kind: str) -> bo
     )
 
 
+#: "Is the air conditioning on?" was answered "yes, it is running" out of a description of it. The
+#: air handlers' fans say whether it is.
+_IS_THE_AIR_MOVING_RE = one_sentence.compiled(
+    r"\b(?:is|are|isn['\u2019]?t|aren['\u2019]?t)\s+(?:the\s+|our\s+|your\s+)?(?:[\w-]+\s+){0,2}?(?:air[\s-]?con\w*|"
+    r"a/?c|hvac|ventilation|ahus?|air[\s-]handl\w+(?:\s+units?)?|fans?)\b[^.?!]{0,25}?"
+    r"\b(?:on|off|running|working|operating|going)\b(?!\s+(?:order|hours|(?:an?\s+|the\s+)?(?:schedule|timer|sensor)|as\s+(?:it|they)\s+should))",
+    re.IGNORECASE,
+)
+
+
+#: "How many people enter the building each day?": of the weeks before, and not of two days.
+_COME_IN_A_DAY_RE = one_sentence.compiled(
+    r"\b(?:people|visitors?|students?|staff|persons|footfall|arrivals)\b[^.?!]{0,40}"
+    r"\b(?:(?:each|every|per|in\s+a|a|on\s+(?:an?|the)\s+(?:average|typical|normal|usual))\s+day|daily)\b"
+    r"|\b(?:daily|average|typical|usual)\s+(?:footfall|visitors?|arrivals|number\s+of\s+(?:people|visitors))\b",
+    re.IGNORECASE,
+)
+
+
 def _the_building_may_say(lane: str, question: str) -> bool:
     """Whether a question read as general, or as one about abilities, is looked up here first.
 
@@ -3270,7 +3705,11 @@ def _the_building_may_say(lane: str, question: str) -> bool:
         return abilities.asked(question) or not _NOT_OF_A_BUILDING_RE.search(question or "")
     # A request that names its room belongs to the lane that carries it out or shows it.
     named = re.search(r"(?<![\w.])\d", question or "")  # not the 2 of CO2
-    asked = abilities.asked(question) or _HOW_IT_IS_DONE_HERE_RE.search(question or "")
+    asked = (
+        abilities.asked(question)
+        or _HOW_IT_IS_DONE_HERE_RE.search(question or "")
+        or _A_SYSTEM_DOES_RE.search(question or "")
+    )
     return lane in _ABILITY_LANES and not named and bool(asked)
 
 
@@ -3333,10 +3772,115 @@ def _only_from_the_building(question: str, attempt: Dict[str, Any], lane: str) -
         return attempt
     drawn = _drawn(question, attempt)
     attempt = {**attempt, "drawn_from_the_records": round(drawn, 2)}
-    if kind == "answered" and drawn >= _DRAWN_FROM_THE_RECORDS:
+    nothing = agent_loop._says_not_recorded(str(attempt.get("text") or ""))
+    if kind == "answered" and drawn >= _DRAWN_FROM_THE_RECORDS and not nothing:
         return attempt
     why = f"a general question, and {drawn:.0%} of the answer's words are in what was looked up"
     return {**attempt, "accepted": False, "declined_with": "", "reason": why}
+
+
+#: "The wayfinding displays", "our server room": something of the building that is asked about.
+_ONE_OF_ITS_OWN_RE = re.compile(
+    r"\b(?:the|our|your|this|these|those)\s+(?!(?:difference|best|worst|purpose|meaning|role|benefits?|"
+    r"effects?|impact|importance|ideal|right|average|typical|normal|most|main|future|way|definition|"
+    r"point|advantages?|risks?|same|world|uk|law|internet)\b)[a-z]",
+    re.IGNORECASE,
+)
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z\u201c\"*])")
+
+
+def what_is_not_here(question: str, bus: Dict[str, Any]) -> str:
+    """What the lookups said of the building's own thing, to stand after general knowledge, or "".
+
+    "What do the wayfinding displays look like?" was answered with what such displays are like in
+    modern buildings. That this one records none, and what it has for the purpose, was found and
+    left out.
+    """
+    said = str(((bus or {}).get(RESULT_KEY) or {}).get("found_nothing") or "").strip()
+    if not said or not _ONE_OF_ITS_OWN_RE.search(question or ""):
+        return ""
+    first = _SENTENCE_END_RE.split(re.sub(r"\s+", " ", re.sub(r"[*#`]", "", said)))[:2]
+    if not re.search(r"\b(?:no|not|none|nothing)\b|n['\u2019]t\b", first[0], re.IGNORECASE):
+        return ""
+    return "**In this building:** " + " ".join(first)
+
+
+#: "How does fan speed affect air quality?", "why do lifts need inspecting?": how things are, with
+#: nothing in it that is somebody's own.
+_HOW_THINGS_ARE_RE = re.compile(
+    r"^\W*(?:how\s+(?:much\s+|often\s+|long\s+|quickly\s+|fast\s+)?(?:does|do|can|could|would|might|is|"
+    r"are)\b[^?!]{0,90}?\b(?:affect|influence|impact|decrease|change|fall|drop|rise|fade|"
+    r"improve|reduce|increase|help|relate|contribute|prevent|benefit|work|differ|save|measured|made|"
+    r"calculated|compare)|why\s+(?:do|does|is|are|should|would)\s|what\s+(?:is|are|causes?|makes?)\s)",
+    re.IGNORECASE,
+)
+_SOMEBODY_S_OWN_RE = re.compile(
+    r"\b(?:the|this|that|these|those|our|your|my|their|its|it|they|here|there|we|you|i|me|us|building|room|"
+    r"floor|now|today|yesterday|currently|recently|last|week|month|night)\b|\d",
+    re.IGNORECASE,
+)
+
+
+#: Words of a general question that would pass for somebody's own: "THE purpose of curing", "THE
+#: difference between two systems", "THE first six months of A BUILDING's life".
+_IN_GENERAL_RE = re.compile(
+    r"\bthe\s+(?:main\s+|usual\s+|typical\s+|real\s+)?(?:purpose|function|meaning|definition|role|point|"
+    r"benefit|advantage|disadvantage|importance|difference|relationship|link|cause|effect|impact|idea)"
+    r"s?\s+(?:of|between|in|to|behind|on|for)\b"
+    r"|\bthe\s+(?:first|next|early|later)\s+(?:few\s+|[\w-]+\s+)?(?:hours?|days?|weeks?|months?|years?)\b"
+    r"|\ban?\s+(?:new\s+|new-build\s+|typical\s+|modern\s+|large\s+|office\s+)?(?:building|room|floor)"
+    r"(?:['\u2019]s)?\b",
+    re.IGNORECASE,
+)
+
+
+def asks_how_things_are(question: str) -> bool:
+    """Whether a question asks how things are in general and names nothing of this building."""
+    q = _IN_GENERAL_RE.sub("anything", question or "")
+    if not _HOW_THINGS_ARE_RE.match(q) or _SOMEBODY_S_OWN_RE.search(q):
+        return False
+    from shared.config import settings
+
+    name = re.findall(r"[a-z]{4,}", str(getattr(settings, "BUILDING_NAME", "") or "").lower())
+    own = set(name) - {"building", "house", "tower", "centre", "center", "block", "school", "hall"}
+    return not own & set(re.findall(r"[a-z]{4,}", q.lower()))
+
+
+def _left_to_general_knowledge(question: str, attempt: Dict[str, Any], lane: str) -> Dict[str, Any]:
+    """A general question the building holds nothing on, marked for the lane of general knowledge.
+
+    "How does fan speed affect air quality?" was read as a question to be weighed, and got "The
+    building does not record fan-speed data", which is so and answers nothing.
+    """
+    if lane in _GENERAL_LANES or not asks_how_things_are(question):
+        return attempt
+    text = str(attempt.get("text") or "")
+    kind = str((attempt.get("kind") or {}).get("kind") or "")
+    nothing = kind == "not_in_model" or agent_loop._says_not_recorded(text)
+    if attempt.get("accepted") and not nothing:
+        return attempt
+    if not attempt.get("ran") or kind == "not_permitted":
+        return attempt
+    why = "a general question, and the building holds nothing on it"
+    return {**attempt, "accepted": False, "declined_with": "", "reason": why, IN_GENERAL: True}
+
+
+#: Set on an attempt whose question the lane of general knowledge is to answer.
+IN_GENERAL = "asked_in_general"
+
+#: "How much does off-gassing decrease in a building's first six months?" was answered "I don't have
+#: access to that building's data", which was then taken away as an answer about the exchange.
+ASKED_IN_GENERAL_CONTEXT = (
+    "This question asks how things are in general and not how they are in this building, whose "
+    "records have been searched and hold nothing on it. So answer it as general knowledge, with "
+    "the usual range where one is known, and say what it depends on. Do not begin with what you "
+    "have no access to. "
+)
+
+
+def found_to_be_general(bus: Dict[str, Any]) -> bool:
+    """Whether the loop looked, found nothing, and left a general question to general knowledge."""
+    return bool(((bus or {}).get(RESULT_KEY) or {}).get(IN_GENERAL))
 
 
 def lane_limit_s(node: str, bus: Optional[Dict[str, Any]] = None) -> Optional[float]:
@@ -3355,10 +3899,7 @@ def _asks_of_a_kind_of_space(question: str) -> bool:
     A model holds rooms, and its texts speak of more: "a green roof on the second-floor terrace"
     stood in one whose gate said that a terrace does not exist. The lookups search both.
     """
-    from orchestrator.services.referent_resolver import (
-        KIND_SPACE,
-        detect_typed_referent,
-    )
+    from orchestrator.services.referent_resolver import KIND_SPACE, detect_typed_referent
 
     named = detect_typed_referent(question or "")
     # The 2 of "CO2 on the terrace" numbers no place.
@@ -3406,7 +3947,49 @@ def _as_it_begins(question: str) -> str:
     return _JOINED_ON_RE.sub("", question or "", count=1) or str(question or "")
 
 
-def wanted(lane: str, target: str, question: str, bus: Dict[str, Any]) -> Tuple[bool, str]:
+#: Words over three letters of a question that has no subject.
+_SAYS_NO_THING = frozenset(
+    "case true happen happens happened situation matter mean means think thing things something "
+    "anything everything really possible sure like else right wrong about make makes work works "
+    "sort kind tell know help explain done doing were would could should might point idea".split()
+)
+_POINTS_BACK_RE = re.compile(r"\b(?:that|this|it|those|these|they|them|one)\b", re.IGNORECASE)
+
+
+def points_at_nothing(question: str) -> bool:
+    """Whether a question holds only a "that" and no thing of its own ("if that were the case?")."""
+    from . import supposed
+
+    if says_how_it_feels(question) or re.search(
+        r"\b(?:open|closed|shut|safe|busy|here|hot|cold|warm|stuffy|noisy|quiet)\b", question, re.I
+    ):
+        return False  # of the building, or of where the person is
+    named = [n for n in supposed.names_in(question) if len(n) == 1 and n[0] not in _SAYS_NO_THING]
+    return bool(_POINTS_BACK_RE.search(question or "")) and not named
+
+
+def _only_lookups_in_it(lane: str, bus: Dict[str, Any]) -> bool:
+    """Whether a question was split into parts, and a lookup answers each of them.
+
+    "If I did not move for 18 hours, would the building call for help?" was made into a plan of
+    three steps while the loop was looking it up. Its work was dropped, and the plan ended after
+    140 seconds with nothing (28 December 2026). The plan still runs when the loop finds nothing.
+    """
+    parts = (bus.get("multi_intent_plan") or {}).get("sub_intents") or []
+    return lane == "planner" and bool(parts) and all(p.get("intent") in lanes() for p in parts)
+
+
+#: Words without which no plan of a floor is asked for.
+_OF_A_PLAN_RE = re.compile(
+    r"\d|\b(?:floors?|levels?|storeys?|plans?|maps?|layouts?|rooms?|show|display|draw|pictures?|images?|"
+    r"diagrams?|drawings?|basement|ground|wing)\b",
+    re.IGNORECASE,
+)
+
+
+def wanted(
+    lane: str, target: str, question: str, bus: Dict[str, Any], first_turn: bool = False
+) -> Tuple[bool, str]:
     """(ask the loop first, why or why not), after every routing rule has decided the lane."""
     if not enabled():
         return False, "the loop does not answer first"
@@ -3441,7 +4024,10 @@ def wanted(lane: str, target: str, question: str, bus: Dict[str, Any]) -> Tuple[
         return False, "the turn was already decided"
     if unknown:
         lane = target = "capability"
-    if asked_back:
+    if asked_back and first_turn and points_at_nothing(question):
+        # "What would you do if that were the case?" to begin with: told of the Christmas closure.
+        return False, "nothing was said before for it to point at"
+    if asked_back or _only_lookups_in_it(lane, bus):
         lane = target = "analytics"
     if lane == target == "deliberate":
         if (bus.get("user_context") or {}).get("deliberate_pending"):
@@ -3469,6 +4055,10 @@ def wanted(lane: str, target: str, question: str, bus: Dict[str, Any]) -> Tuple[
         # Meant for one rule ("when was it last comfortable?"), and chosen by the model for
         # "it feels stuffy in the afternoons, am I imagining it?". It holds no figure.
         lane = target = "analytics"
+    if lane == target == "readiness_check" and room_needs.asks_which_rooms(question):
+        # Whether ONE room is ready is this lane's; "which rooms have equipment that is not
+        # ready?" was asked back which room it should check (28 December 2026).
+        lane = target = "analytics"
     if lane == "privacy_refusal" and _asks_for_a_published_role(question):
         lane = target = "capability"
     if lane == "control" and _MAY_I_RE.match(question or ""):
@@ -3487,6 +4077,9 @@ def wanted(lane: str, target: str, question: str, bus: Dict[str, Any]) -> Tuple[
         # Without a room or a floor in the question the lane can only ask which floor to show
         # ("I'm looking for a barber shop. Where is it?"), or drafts something else ("my phone is
         # nearly dead, where can I plug it in?"); the lookup says where, or that there is none.
+        lane = target = "capability"
+    if target == "floor_plan" and first_turn and not _OF_A_PLAN_RE.search(question or ""):
+        # "In there rooftop green space?" was asked which floor's plan to show (28 December 2026).
         lane = target = "capability"
     if _the_building_may_say(lane, question):
         lane = target = "capability"
@@ -3532,7 +4125,7 @@ def start_turn(bus: Dict[str, Any]) -> None:
 
 
 #: The turn before asked where or which place. "What would you like to know?" did not.
-_ASKED_WHICH_RE = re.compile(
+_ASKED_WHICH_RE = one_sentence.compiled(
     r"\b(?:which|where|what)\b[^?.]*\b(?:room|place|floor|office|lab|laboratory|zone|space|location|"
     r"one)s?\b[^?.]*\?|\bwhere\s+(?:is|are|was)\s+(?:it|you|this|that)\b[^?.]*\?",
     re.IGNORECASE,
@@ -3626,10 +4219,7 @@ PERSONAL_KEY = "answer_is_personal"
 
 async def _ranges_of(bus: Dict[str, Any]) -> List[Dict[str, Any]]:
     """What the person asking has saved about their comfort; nothing for a guest."""
-    from orchestrator.services.user_preference_store import (
-        get_user_preference_store,
-        identified,
-    )
+    from orchestrator.services.user_preference_store import get_user_preference_store, identified
 
     user_id = str(bus.get("user_id") or "")
     if not identified(user_id, str(bus.get("user_role") or "")):
@@ -3731,6 +4321,7 @@ async def _attempt(
     messages: Sequence[Any],
     why: str,
     persona: str = "",
+    refused: bool = False,
     **kwargs: Any,
 ) -> Dict[str, Any]:
     earlier = [f for f in bus.get(EARLIER_KEY) or [] if isinstance(f, dict)]
@@ -3754,6 +4345,10 @@ async def _attempt(
     before = history(messages)
     full = "" if unsaid or points_at else await in_full.read(question, before)
     known = known_or_none(question, earlier, full)
+    if not known:
+        # Only what no shape fits as it was typed: "evaluations" is no slip for "evacuation".
+        spelled = by_meaning.put_right(question)
+        known = known_or_none(spelled, earlier, full) if spelled != question else []
     if not known and not earlier and _asks_what_to_do(question):
         # The word "chiller" was taken for a reading of water, and the handbook was not searched.
         known = [(SEARCH, {"text": question})]
@@ -3796,12 +4391,21 @@ async def _attempt(
                 _than_what(question, bus),
                 _POINTS_CONTEXT.format(said=points_at) if points_at else "",
                 _MAY_I_CONTEXT if _MAY_I_RE.match(question or "") else "",
+                "" if earlier or refused else whose.context(question),
+                wasted.context(full or question),
+                spikes.context(full or question),
+                by_hour.context(full or question, _on_the_clock_here()),
+                _NOT_DONE_CONTEXT if refused else "",
                 (
                     abilities.CHANGE_A_RECORD
                     if abilities.orders_a_change_of_a_record(question)
                     else ""
                 ),
-                _WHOM_TO_RING_CONTEXT if _WHO_TO_CONTACT_RE.search(question or "") else "",
+                (
+                    _SET_IT_HERE_CONTEXT
+                    if _whom_for_an_alert(question, full)
+                    else _WHOM_TO_RING_CONTEXT if _WHO_TO_CONTACT_RE.search(question or "") else ""
+                ),
                 _HOW_SURE_CONTEXT if earlier and _HOW_SURE_RE.match(question or "") else "",
                 _HOW_LONG_CONTEXT if _asks_how_long(question, earlier) else "",
                 why_so.what_worse_means(question, before),
@@ -3932,12 +4536,14 @@ _ORDERS_RE = re.compile(
 
 def _for_somebody_to_do(question: str) -> bool:
     """Whether the words order something, or report a fault, a hazard or a complaint."""
-    from orchestrator.services.report_statement import asks_for_somebody
+    from orchestrator.services.report_statement import asks_for_somebody, wants_to_find_out
     from orchestrator.services.semantic_router import SemanticRouter
 
     if _WHO_TO_CONTACT_RE.search(question or "") and not _ORDERS_RE.match(question or ""):
         # "The lift is stuck, who should I call?" was filed or read as a list of sensors.
         return False
+    if wants_to_find_out(question):
+        return False  # "I want to find out if the heating is broken" says nothing is
     return bool(
         _ORDERS_RE.match(question or "")
         or asks_for_somebody(question)
@@ -3953,11 +4559,23 @@ def _for_somebody_to_do(question: str) -> bool:
 
 def start_early(state: Any) -> bool:
     """Begin the attempt beside the reading of the question, when the words allow it."""
+    from shared.config import settings
+
     bus = getattr(state, "intermediate_results", None) or {}
     question = question_of(state)
+    key = str(getattr(state, "conversation_id", "") or "_")
+    persona = str(getattr(state, "persona", "") or "")
+    if (
+        enabled()
+        and getattr(settings, "AGENT_FIRST_EARLY", False)
+        and _sure_to_be_refused(question, bus)
+    ):
+        # "Can you adjust the lighting?" waited nine seconds for its lane and twelve for this.
+        drop_early(key)
+        _BESIDE[key] = asyncio.ensure_future(_beside(question, bus, list(state.messages), persona))
+        return False
     if not _may_start_early(question, bus):
         return False
-    key = str(getattr(state, "conversation_id", "") or "_")
     drop_early(key)
     _BEGUN[key] = time.monotonic()
     # Its own copy of the bus: the dialogue step is writing to the turn's while this runs.
@@ -3967,7 +4585,7 @@ def start_early(state: Any) -> bool:
             dict(bus),
             list(state.messages),
             "asked beside the dialogue step",
-            persona=str(getattr(state, "persona", "") or ""),
+            persona=persona,
         )
     )
     _COUNTS["started_early"] += 1
@@ -4147,15 +4765,17 @@ def keep_what_was_tried(state: Any) -> None:
 
 def drop_early(conversation_id: Any) -> None:
     """Stop an attempt nobody will read. Safe to call when there is none."""
-    _BEGUN.pop(str(conversation_id or "_"), None)
-    task = _EARLY.pop(str(conversation_id or "_"), None)
-    if task is None:
-        return
-    if not task.done():
-        task.cancel()
-    elif not task.cancelled():
-        task.exception()  # read, so that a failed attempt is not reported as never retrieved
-    _COUNTS["dropped_unread"] += 1
+    key = str(conversation_id or "_")
+    _BEGUN.pop(key, None)
+    begun = _EARLY.pop(key, None)
+    _COUNTS["dropped_unread"] += begun is not None
+    for task in (begun, _BESIDE.pop(key, None)):
+        if task is None:
+            continue
+        if not task.done():
+            task.cancel()
+        elif not task.cancelled():
+            task.exception()  # read, so that a failed attempt is not reported as never retrieved
 
 
 #: A lane has the floor plans' areas and the system's own state, and no lookup does.
@@ -4214,6 +4834,7 @@ async def run(
     attempt = _found_by_the_search(question, attempt)
     attempt = _says_what_it_looked_for(question, attempt, lane)
     attempt = _only_from_the_building(question, attempt, lane)
+    attempt = _left_to_general_knowledge(question, attempt, lane)
     bus[RESULT_KEY] = attempt
     if attempt.get("accepted") and attempt.get("focus"):
         bus[FOCUS_KEY] = attempt["focus"]

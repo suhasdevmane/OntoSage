@@ -250,3 +250,40 @@ def test_a_difference_of_nothing_is_no_figure():
     apart = judgement.against(720.0, [688.64, 688.81])
     assert round(apart["difference_from_usual_average"], 1) == 31.3
     assert "above the usual" in judgement.in_words(720.0, "ppm", apart, "2 earlier weeks")
+
+
+def _part(name, to, **where):
+    held = {"to": to, "unit": "u", **{f"{k}_is": f"{v} it" for k, v in where.items()}}
+    return {
+        "quantity": name,
+        "highest_room": {"room": "a", "value": 23.0},
+        "lowest_room": {"room": "b", "value": 17.0},
+        "recommended_range": held,
+    }
+
+
+def test_the_verdict_on_the_air_says_which_reading_is_over_and_how_widely():
+    """PM2.5 was over its limit in every room, and was told as "a few rooms"."""
+    got = judgement.all_in_all(
+        [
+            _part("pm25", 15.0, average="above", highest_room="above", lowest_room="above"),
+            _part("tvoc", 20.0, average="above", highest_room="above", lowest_room="inside"),
+            _part("co2", 22.0, average="inside", highest_room="above", lowest_room="inside"),
+            _part("co", 90.0, average="inside", highest_room="inside", lowest_room="inside"),
+            {"quantity": "no2", "average_of_rooms": 24.0},
+        ]
+    )
+    assert "pm25 is above the recommended 15 u in every room (17 to 23)" in got["verdict"]
+    assert "tvoc is above the recommended 20 u on average" in got["verdict"]
+    assert "co2 is above the recommended 22 u only in some rooms" in got["verdict"]
+    assert got["as_recommended"] == ["co"] and got["no_limit_is_held_for"] == ["no2"]
+
+
+def test_the_verdict_on_one_room_and_on_good_air():
+    one = {"quantity": "pm25", "value": 22.0}
+    held = {"to": 15.0, "unit": "u", "value_is": "above it"}
+    got = judgement.all_in_all([{**one, "recommended_range": held}])
+    assert got["verdict"].endswith("pm25 is above the recommended 15 u (22.0)")
+    fine = judgement.all_in_all([{**one, "recommended_range": {**held, "value_is": "inside it"}}])
+    assert fine == {"verdict": "all that can be judged is as recommended"}
+    assert judgement.all_in_all([one]) == {}

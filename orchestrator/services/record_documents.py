@@ -103,6 +103,9 @@ class RecordMapping:
     iri_template: str
     columns: Dict[str, ColumnSpec]
     label_column: str = ""
+    #: The column that answers a row of a form. A row that leaves it empty was not filled in and
+    #: is no record; without it one unanswered line of a form would refuse the whole register.
+    answered_in: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,6 +139,8 @@ class LiftResult:
     instances: int = 0
     errors: List[str] = field(default_factory=list)
     graph_iri: str = ""
+    #: Rows of a form that nobody has filled in yet (``RecordMapping.answered_in``).
+    unanswered: int = 0
     #: Entity links written beside the text (ontosage:locatedInSpace, onFloorEntity, ...).
     links: int = 0
     #: Location values that named no space or floor exactly, each with its reason.
@@ -259,6 +264,7 @@ def load_mapping(record_type: str, mappings_dir: Path) -> Optional[RecordMapping
         iri_template=raw.get("iri_template", f"{record_type}/{{row}}"),
         columns=columns,
         label_column=raw.get("label_column", ""),
+        answered_in=str(raw.get("answered_in") or ""),
     )
 
 
@@ -436,6 +442,9 @@ def lift_document(
 
     for heading, rows in wanted:
         for index, row in enumerate(rows, start=1):
+            if mapping.answered_in and not (row.get(mapping.answered_in) or "").strip():
+                result.unanswered += 1
+                continue
             slots = {k: v for k, v in row.items()}
             slots["row"] = str(index)
             try:

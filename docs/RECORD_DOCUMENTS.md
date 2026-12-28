@@ -106,6 +106,19 @@ tables:
 `simulated: true` marks demonstration data. The prose above and below the table is indexed
 for the document lane as usual, so a register is also a readable document.
 
+### Which registers to fill in first
+
+The mappings that ship with the ontology cover some forty kinds of record. Two answer the most
+questions that no sensor and no asset list can:
+
+| register | what it answers | how to fill it in |
+|---|---|---|
+| `building_function` | "does the building ...", "what happens when ...", "will anybody be told if ..." | the form in `config/building_template/documents/` lists 85 functions, most of them from the EU's Smart Readiness Indicator. Answer the lines you know: a line without `in_place` is not read, and "No" is an answer |
+| `saving_measure` | "how much have we saved", "was it worth it", "what else could we do to use less" | one row for each change and each kind of energy. `measured_saving_per_year` stays empty until somebody has measured it, and `measured_how` says against what |
+
+`python scripts/read_back.py <building>` lists what was understood of every register before anything
+is started.
+
 ---
 
 ## Design rules that earned their place

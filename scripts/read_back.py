@@ -20,7 +20,7 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -121,6 +121,34 @@ def _files(read_back: Any, folder: Path, building_id: str) -> List[Any]:
     ]
 
 
+def _registers(read_back: Any, folder: Path, namespace: str) -> Tuple[List[str], List[Any]]:
+    """What was read of the record documents in ``documents/``, and the ones that were refused.
+
+    One wrong cell refuses a whole register, on purpose, and only the log of a running service
+    said so: the manager who had written it was told that nothing is recorded.
+    """
+    from orchestrator.services.record_documents import lift_document
+
+    read, wrong = [], []
+    for path in sorted((folder / "documents").glob("*.md")):
+        done = lift_document(path, namespace, REPO / "ontology" / "record_documents")
+        if done.errors:
+            more = f", and {len(done.errors) - 3} more" if len(done.errors) > 3 else ""
+            wrong.append(
+                read_back._finding(
+                    read_back.MISLEADS,
+                    f"no record of documents/{path.name} is read: "
+                    + "; ".join(done.errors[:3])
+                    + more,
+                    "correct these cells; docs/RECORD_DOCUMENTS.md says what each may hold",
+                )
+            )
+        elif done.instances or done.unanswered:
+            left = f", {done.unanswered} not filled in yet" if done.unanswered else ""
+            read.append(f"{path.name}: {done.instances} records{left}")
+    return read, wrong
+
+
 @dataclass
 class Files:
     """A building's folder, opened: its identity, its stores and its model."""
@@ -187,6 +215,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     report["to_put_right"] += _settings(read_back, identity, stores)
     if identity:
         report["to_put_right"] += _files(read_back, folder, building_id)
+    report["record_documents"], wrong = _registers(read_back, folder, namespace)
+    report["to_put_right"] += wrong
     for line in broken:
         report["to_put_right"].insert(
             0,

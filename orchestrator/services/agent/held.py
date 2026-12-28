@@ -15,8 +15,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import asdict, is_dataclass
-from typing import Any, Dict, List, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
+from . import by_meaning
 from . import registers as reg
 
 #: Below this a register shares one common word with the question.
@@ -85,12 +86,18 @@ def _index(book: reg.Registers) -> Tuple[_Rows, _Rows]:
     return held
 
 
-def rows_saying(question: str, book: reg.Registers) -> List[str]:
+def rows_saying(
+    question: str, book: reg.Registers, near: Optional[Callable[[str], bool]] = None
+) -> List[str]:
     """The registers with rows that hold the question's rarer words, and one row of each.
 
     "When was the last evacuation drill?" was answered "not recorded": the drill is a row of the
     register of fire-safety assets, whose name says nothing of drills. "Which pumps are due a
     service?" was answered from one of the three registers with pumps in them.
+
+    ``near`` says whether a row (its id) is near the question in meaning, once there is an index
+    of them. A shared word is little: of 33 questions with such rows in 70 (28 December 2026) most
+    rows were about something else, as the cold water tank for "during cold and flu season".
     """
     anywhere, in_names = _index(book)
     asked = {_stem(w): w for w in reg.words(question) if len(w) > 3 and w not in _ASKING}
@@ -106,6 +113,8 @@ def rows_saying(question: str, book: reg.Registers) -> List[str]:
         if _A_KIND_OF_THING <= len(in_names.get(stem) or ()) <= _RARE
     }
     per = {at: said for at, said in per.items() if len(said) >= 2 or said & things}
+    if near is not None:
+        per = {(name, i): said for (name, i), said in per.items() if near(book.rows[name][i].id)}
     by_register: Dict[str, List[Tuple[int, int]]] = {}
     for (name, i), said in per.items():
         by_register.setdefault(name, []).append((-len(said), i))
@@ -234,6 +243,16 @@ async def measured(tools: Any, question: str) -> Dict[str, int]:
     return out
 
 
+async def _near_in_meaning(tools: Any, question: str) -> Optional[Callable[[str], bool]]:
+    """Whether a row (its id) or a topic (its name) is near the question; None with no index."""
+    from .toolbox import by_meaning_on
+
+    if not by_meaning_on():
+        return None
+    called = await by_meaning.called_near(tools, question)
+    return None if called is None else called.__contains__
+
+
 async def in_words(tools: Any, question: str) -> str:
     """The registers and topics that fit, in a few lines for the model, or ""."""
     book, classes = await tools._book()
@@ -262,10 +281,11 @@ async def in_words(tools: Any, question: str) -> str:
     labels = [
         str((asdict(f) if is_dataclass(f) else dict(f)).get("label") or "") for f in list(facts)
     ]
-    topics = [x for x in dict.fromkeys(labels) if x][:_TOPICS_SHOWN]
+    near = await _near_in_meaning(tools, question)
+    topics = [x for x in dict.fromkeys(labels) if x and (near is None or near(x))][:_TOPICS_SHOWN]
     if topics:
         lines.append("- described by the building: " + "; ".join(f"'{t}'" for t in topics))
-    lines += rows_saying(question, book)
+    lines += rows_saying(question, book, near)
     if not lines:
         return ""
     return (

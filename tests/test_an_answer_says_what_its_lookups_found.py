@@ -407,3 +407,48 @@ def test_what_ended_days_before_is_said_when_the_answer_has_none_of_it():
     assert "- Cleaning (CON-003): ended 2026-11-04\n" in line and "and 1 more" in line
     assert sa.ended_just_before("CON\u2011014 ended on 24 December.", _ended_lately()) == ""
     assert sa.ended_just_before("Nothing ends soon.", []) == ""
+
+
+def test_a_day_that_a_result_lists_by_is_a_day_it_gives():
+    """The people of each day, with the day as the key, were refused twice for their dates."""
+    from orchestrator.services.agent import second_attempt as sa
+
+    step = {
+        "arguments": {"kind": "arrivals", "start": "2026-12-01", "end": "2026-12-20"},
+        "result": {
+            "status": "ok",
+            "on_each_day": {"Thu 17 Dec 2026": 3935, "Fri 18 Dec 2026": 4190},
+        },
+    }
+    said = "On 17 Dec 2026 there were 3,935 arrivals, and on 18 December 2026 there were 4,190."
+    assert not sa.bind(said, [step], "How many people come in each day?").get("unbound")
+    other = "On 16 Dec 2026 there were 3,935 arrivals."
+    assert sa.bind(other, [step], "How many people come in each day?").get("unbound")
+
+
+def test_a_log_that_begins_inside_the_period_says_from_which_day():
+    """31,980 arrivals "between 30 November and 29 December", of a log kept from the 17th."""
+    from orchestrator.services.agent import toolbox as tb
+
+    came = [("2026-12-17 09:00:00", 3935), ("2026-12-18 09:00:00", 4190)]
+    got = tb._per_day(came, "2026-12-28 02:47:00", "2026-11-30 00:00:00")
+    assert got["the_log_begins"].startswith("Thu 17 Dec 2026")
+    assert "the_log_begins" not in tb._per_day(came, "2026-12-28 02:47:00", "2026-12-17 00:00:00")
+    assert "the_log_begins" not in tb._per_day(came, "2026-12-28 02:47:00")
+
+
+@pytest.mark.parametrize(
+    "kind, found",
+    [
+        ({"kind": "answered", "established": True, "first_attempt": {"accepted": True}}, True),
+        ({"kind": "answered", "established": True, "second_attempt": {"accepted": True}}, True),
+        ({"kind": "not_in_model", "established": True, "first_attempt": {"accepted": True}}, False),
+        ({"kind": "answered", "established": True}, False),  # a lane's own words, not checked
+        (None, False),
+    ],
+)
+def test_an_answer_with_the_figure_is_no_decline_for_what_it_adds(kind, found):
+    """ "The power factor is 0.96. I have no data on others like it." was shown as unanswered."""
+    from orchestrator.workflow import _orchestrator as orch
+
+    assert orch._found_by_the_loop({"answer_kind": kind} if kind else {}) is found

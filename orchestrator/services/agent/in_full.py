@@ -76,6 +76,23 @@ _ASK = (
     "it unchanged. Return ONLY the rewritten question - no quotes, labels, or explanation."
 )
 
+#: "What about the emergency exits?": the question before it, asked of another thing.
+_OF_ANOTHER_RE = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|right|well|and|but|so|then)\W+){0,2}(?:what|how)\s+about\s+"
+    r"(?P<of>[^?!.;]{3,80}?)(?:\s+(?:then|too|though|as\s+well))?\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
+#: Asked for a message of that form only. The wording above gave one in three of them back as they
+#: were typed, and "What about the emergency exits?", after whether doors can be locked from one
+#: place, was answered with where an exit is (28 December 2026).
+_ASK_OF_ANOTHER = (
+    "In a conversation with a smart-building assistant the user asked:\n{asked}\n\n"
+    'They now say: "{question}"\n\n'
+    "They want to know the same about {of}. Write the question they mean in full: the last "
+    "question above, with {of} in place of what it was about, changed only so far that it makes "
+    "sense for {of}. Say what 'it' or 'that' stands for. Return ONLY that question."
+)
+
 Generate = Callable[[str], Awaitable[str]]
 
 
@@ -282,6 +299,21 @@ async def _by_the_model(prompt: str) -> str:
     return str(await llm_manager.generate(prompt, task_type=TaskType.REWRITE) or "")
 
 
+async def _of_another(question: str, history: Sequence[Dict[str, Any]], generate: Generate) -> str:
+    """ "What about X?" as the question before it asked of X, or "" for any other message."""
+    form = _OF_ANOTHER_RE.match(_plain(question))
+    asked = [_plain(t.get("content"))[:300] for t in history if t.get("role") == "user"]
+    if not form or not asked:
+        return ""
+    lines = "\n".join(f"- {a}" for a in asked[-2:])
+    prompt = _ASK_OF_ANOTHER.format(asked=lines, question=_plain(question), of=form.group("of"))
+    try:
+        return str(await asyncio.wait_for(generate(prompt), timeout=_TIME_LIMIT_S) or "")
+    except Exception as exc:
+        logger.warning(f"[agent.in_full] not asked of another: {type(exc).__name__}")
+        return ""
+
+
 async def read(
     question: str,
     history: Sequence[Dict[str, Any]],
@@ -296,6 +328,8 @@ async def read(
     except Exception as exc:  # a help, never a reason to fail a turn
         logger.warning(f"[agent.in_full] not read: {type(exc).__name__}: {str(exc)[:120]}")
         return ""
+    if not usable(question, said, history) or _OF_ANOTHER_RE.match(_plain(said)):
+        said = await _of_another(question, history, generate or _by_the_model) or said
     full = with_its_period(question, usable(question, said, history), history)
     full = the_same_again(question, full, history)
     refused = "" if full else f" (the model said {_plain(said)[:160]!r})"

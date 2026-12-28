@@ -56,6 +56,25 @@ _REGISTRY_SEARCH_PATHS = [
     Path("config/database_registry.yaml"),
 ]
 
+#: "ref:storedAt bldg:plant_data", as a building's own files write it.
+_STORED_AT_RE = re.compile(r"\bstoredAt\s+(?:[\w.-]*:([\w-]+)|<[^>\s]*[#/:]([\w-]+)>)")
+
+
+def stores_named_by_the_sensors() -> Set[str]:
+    """The stores that the active building's own files say its readings are in."""
+    try:
+        from orchestrator.services.ttl_uploader import discover_ttls
+        from shared.config import settings
+
+        named: Set[str] = set()
+        for path in discover_ttls(str(settings.BUILDING_ID or "")):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            named.update(a or b for a, b in _STORED_AT_RE.findall(text))
+        return named
+    except Exception as e:  # the list in building.yaml then stands alone, as it did
+        logger.warning(f"AdapterRegistry: the sensors' own stores could not be read — {e}")
+        return set()
+
 
 # ---------------------------------------------------------------------------
 # Environment-variable substitution for YAML values
@@ -292,6 +311,16 @@ class AdapterRegistry:
         if active_keys is not None:
             # GUI-added connections are always active, regardless of the storage filter.
             active_keys = active_keys | self._custom_keys
+            # And so is every store that a sensor of this building names. The list is there to
+            # leave out backends nobody uses; three times a new store was described in the
+            # registry and not in the list as well, and its readings were "not available".
+            unlisted = (stores_named_by_the_sensors() & set(databases)) - active_keys
+            if unlisted:
+                logger.info(
+                    f"AdapterRegistry: also using {sorted(unlisted)}, which the building's sensors "
+                    f"name and building.yaml does not list"
+                )
+                active_keys = active_keys | unlisted
             skipped = [k for k in databases.keys() if k not in active_keys]
             if skipped:
                 logger.info(

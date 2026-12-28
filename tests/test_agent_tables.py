@@ -25,15 +25,7 @@ from orchestrator.services.agent import toolbox as tb
 from orchestrator.services.agent import usual
 from tests.building_files import runner
 from tests.test_agent_loop import Model, Tools
-from tests.test_agent_toolbox import (  # noqa: F401
-    DAY,
-    NOW,
-    Log,
-    Reader,
-    call,
-    fresh_copies,
-    stat,
-)
+from tests.test_agent_toolbox import DAY, NOW, Log, Reader, call, fresh_copies, stat  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -529,3 +521,39 @@ def test_the_first_of_several_equal_rows_is_not_the_biggest(sql, more):
     _cols, rows, _many = tables._run(held, sql)
     got = tables.tied(held, sql, rows)
     assert (got.get("others_equal_to_the_last_row") or {}).get("how_many_more", 0) == more
+
+
+def test_a_row_that_only_shares_a_word_is_not_named_once_meaning_can_tell():
+    """ "During cold and flu season" was told of the cold water tank."""
+    drill = reg.Record("x#1", "FireSafetyAsset", "Evacuation drill, whole building", {})
+    tank = reg.Record("x#2", "HazardControl", "Cold water tank drill record", {})
+    book = reg.Registers()
+    book.rows = {"FireSafetyAsset": [drill], "HazardControl": [tank]}
+    asked = "When was the last evacuation drill record made?"
+    assert len(held.rows_saying(asked, book)) == 2
+    [only] = held.rows_saying(asked, book, {drill.id}.__contains__)
+    assert "Evacuation drill" in only
+    assert held.rows_saying(asked, book, set().__contains__) == []
+
+
+@pytest.mark.parametrize(
+    "power, counted, told", [(12.1, 58.9, 58.9), (50.0, 58.9, 50.0), (12.1, None, 12.1)]
+)
+def test_power_sensors_that_cover_a_part_are_not_the_building(
+    box, monkeypatch, power, counted, told
+):
+    """12.07 kW was told as the building's use, and its meters had counted 59 kWh in that hour."""
+    t = box()
+
+    async def measure(place, quantity, window, *_a):
+        is_power = "power" in quantity
+        detail = {"newest": power if is_power else 15.5, "time": "2026-08-12 10:00", "_series": []}
+        if window:
+            detail = {"total": counted, "total_unit": "kWh"} if counted else {}
+        return tb._Read(tb.OK, place, quantity, "kW" if is_power else "kWh", 1.0, detail)
+
+    monkeypatch.setattr(t, "_measure", measure)
+    got = call(t, "read_now", place="the building", quantity="energy")
+    assert got["power_now"]["newest"] == told
+    asked = call(t, "read_now", place="the building", quantity="electric power")
+    assert (asked.get("by_the_meter") or {}).get("value", power) == told

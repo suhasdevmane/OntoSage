@@ -128,10 +128,61 @@ INDIVIDUAL_PATTERN_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: What a camera holds. The word CCTV alone was the rule, so "How long is CCTV footage kept?" and
+#: "Does the CCTV recognise faces?" were refused as asking about a person, while "Who is on camera
+#: 3?" and "Show me the footage of the person who left" were not (28 December 2026). How the
+#: cameras are used and their pictures kept is what a privacy notice tells everybody. The pictures,
+#: and who is in them, are refused.
+_FILMED = r"(?:cctv|cameras?(?:\s+\d+)?|footage|recordings?)"
+_THE_PICTURES = (
+    r"(?:footage|(?:cctv|camera|video)\s+(?:recordings?|images?|pictures?|feeds?)|camera\s+\d+|"
+    r"cctv(?!\s+(?:cameras?|systems?|polic\w+|signs?|notices?|coverage|units?|locations?|points?)))"
+)
+_SOMEBODY = rf"(?:{_PERSON}|person|man|woman|people|someone|somebody|thief|intruder|me|myself)"
+_WHO_WAS_FILMED_RE = re.compile(
+    rf"\bwhat\s+(?:did|has|have|was|were)\s+(?:the\s+|our\s+)?(?:\w+\s+)?{_FILMED}\b"
+    rf"|\bwho(?:'s|\s+(?:is|was|were|are|appears?|appeared))\b.{{0,30}}\b(?:on|in)\s+(?:the\s+)?{_FILMED}\b"
+    rf"|\b(?:was|were)\s+(?:i|they|{_PERSON})\b.{{0,40}}\b(?:on|by)\s+(?:the\s+)?{_FILMED}\b"
+    rf"|\b{_FILMED}\b.{{0,30}}\b(?:of|from)\s+(?:the\s+|a\s+|that\s+)?(?:{_SOMEBODY}|last|yesterday|today|"
+    rf"this\s+morning|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b"
+    r"|\bcameras?\b.{0,30}\b(?:saw|recorded)\b",
+    re.IGNORECASE,
+)
+_WANTS_THE_PICTURES_RE = re.compile(
+    r"\b(?:show|give|send|get|fetch|play|pull(?:\s+up)?|bring\s+up|look\s+at|watch|view|check|search|"
+    r"review|open|export|download|share|see|need|want|find|link|match|trace|scan|go\s+through)\b"
+    rf".{{0,40}}\b{_THE_PICTURES}\b",
+    re.IGNORECASE,
+)
+_HOW_THEY_ARE_USED_RE = re.compile(
+    r"^\W*(?:(?:and|so|but|also|ok(?:ay)?)\W+)?(?:(?:for\s+)?how\b|where\b|why\b|which\b|what\b|"
+    r"who\s+(?!is\s+on\b|was\b|were\b)|(?:is|are|am|do|does|should|must|will)\b|"
+    r"can\s+(?!you\b|i\s+(?:see|view|watch|look|get|have|check|download)\b))"
+    r"|\bcctv\s+(?:cameras?|systems?|polic\w+|signs?|notices?|coverage|units?|locations?|points?)\b"
+    # The camera itself is broken, and not what it filmed ("the footage of the broken window").
+    r"|\b(?:broken|faulty)\s+(?:cctv|cameras?)\b(?!\s+(?:footage|recordings?|images?|pictures?))"
+    r"|\b(?:cctv|cameras?)(?:\s+(?:is|are|was|were|has|have|been|seems?|looks?|on|in|at|by|near|the|"
+    r"floor|level|lobby|entrance|reception|stairs|lift|again|still|\d+))*\s+"
+    r"(?:broken|faulty|offline|not\s+working|stopped\s+working|out\s+of\s+order)\b",
+    re.IGNORECASE,
+)
+
+
+def _wants_what_was_filmed(question: str) -> bool:
+    """True when the question asks for footage or who is in it, not how cameras are used."""
+    if not re.search(rf"\b{_FILMED}\b", question, re.IGNORECASE):
+        return False
+    if _WHO_WAS_FILMED_RE.search(question):
+        return True
+    if _HOW_THEY_ARE_USED_RE.search(question):
+        return False
+    return bool(
+        _WANTS_THE_PICTURES_RE.search(question) or re.search(r"\bcctv\b", question, re.IGNORECASE)
+    )
+
+
 PRIVATE_CONTENT_RE = re.compile(
-    rf"\bcctv\b|\bcamera(?:s)?\b.{{0,30}}\b(?:saw|see|footage|recorded)\b"
-    rf"|\bwhat did the (?:cctv|cameras?)\b"
-    rf"|\bcomplaints?\b.{{0,40}}\b(?:my|filed by|from)\b.{{0,30}}\b(?:colleague|coworker|{_PERSON})\b"
+    rf"\bcomplaints?\b.{{0,40}}\b(?:my|filed by|from)\b.{{0,30}}\b(?:colleague|coworker|{_PERSON})\b"
     rf"|\b(?:my|the) colleague(?:'s)? (?:complaints?|reports?|requests?)\b"
     rf"|\bwith (?:his|her|their) names?\b|\bby name\b"
     rf"|\bwhat (?:preferences?|settings?) (?:has|have|did)\b.{{0,40}}\b(?:saved|set|stored)\b"
@@ -266,7 +317,7 @@ def classify_inference(question: str) -> Optional[str]:
         return "individual_presence"
     if INDIVIDUAL_PATTERN_RE.search(q):
         return "individual_pattern"
-    if PRIVATE_CONTENT_RE.search(q):
+    if PRIVATE_CONTENT_RE.search(q) or _wants_what_was_filmed(q):
         return "private_content"
     # V6-T27. Guarded by the per-capita check FIRST: "energy per capita" divides a total by a
     # headcount and identifies nobody, so refusing it would deny a standard sustainability

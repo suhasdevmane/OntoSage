@@ -1058,10 +1058,19 @@ class Settings(BaseSettings):
     AGENT_REREADS_ITS_ANSWER: bool = Field(
         default=False,
         description=(
-            "Before the tool loop sends an answer, have it read once beside the question: is it "
-            "the thing, the place, the period and the kind of answer that was asked for? When "
-            "not, the loop is told what is missing and may look again. One short model call, "
-            "about three seconds, for answers that are no question back and no 'not recorded'."
+            "Before the tool loop sends an answer, have it read once beside the question and what "
+            "the lookups returned: does it leave out the answer they hold, say more than they do, "
+            "or answer something else? The loop is told what is wrong and may correct it or look "
+            "again; the draft is kept when the correction does not pass. One short model call "
+            "more, about five seconds."
+        ),
+    )
+    AGENT_TRANSCRIPTS_TO: str = Field(
+        default="",
+        description=(
+            "A file the tool loop adds one JSON line a turn to: the question, its lookups with what "
+            "the model was shown of them, and the answer. For measuring; it holds people's "
+            "questions, so leave it empty in use."
         ),
     )
     SHOW_LOOKUPS_LIVE: bool = Field(

@@ -110,7 +110,6 @@ _NARROW_RANGES = {
     "rh_pct": (30.0, 65.0, 1),
     "co2_ppm": (400, 1200, 0),
     "contact": (0, 1, 0),  # a door or window is open or shut, never 0.47
-    "generic": (0.0, 100.0, 2),
 }
 
 
@@ -144,6 +143,7 @@ def load_narrow_sensors(filepath=None):
             {
                 "uuid": e["uuid"],
                 "table": e["table"],
+                "label": e.get("label"),
                 "value_col": e.get("value_col", "generic"),
                 # The point's own ordinary range, where the ontology declares one. Dropping
                 # these here is what left every gas sharing the `voc` column's range.
@@ -226,6 +226,10 @@ def _sink_or_write(conn, sink, table: str, rows: List[tuple], verbose=False) -> 
     return len(rows)
 
 
+#: Points without a range that have been told of, once each.
+_NO_BAND_TOLD: set = set()
+
+
 def publish_narrow(conn, verbose=False, at: Optional[datetime] = None, sink=None) -> int:
     """One fresh (uuid, at, value) row per due narrow point (at = now, UTC, when live).
 
@@ -265,8 +269,19 @@ def publish_narrow(conn, verbose=False, at: Optional[datetime] = None, sink=None
         # typicalMin/typicalMax, carried per point in the publish map.
         if s.get("lo") is not None and s.get("hi") is not None:
             lo, hi, dec = float(s["lo"]), float(s["hi"]), int(s.get("dec", 2))
+        elif s["value_col"] in _NARROW_RANGES:
+            lo, hi, dec = _NARROW_RANGES[s["value_col"]]
         else:
-            lo, hi, dec = _NARROW_RANGES.get(s["value_col"], (0.0, 100.0, 2))
+            # Nobody has said what this measures. It was given 0-100, and a power factor of
+            # 45.5 and a mains voltage of 31.6 V were written. No reading is better.
+            if s["uuid"] not in _NO_BAND_TOLD:
+                _NO_BAND_TOLD.add(s["uuid"])
+                print(
+                    f"[py-dummy] not generated: '{s.get('label') or s['uuid']}' has no lo/hi in "
+                    "the publish map, and its column has no range of its own",
+                    flush=True,
+                )
+            continue
         value, _raw = _signal.next_value(s["uuid"], s["value_col"], lo, hi, dec, now_dt)
         by_table.setdefault(s["table"], []).append((s["uuid"], now_dt, value))
         _signal.mark_written(s["uuid"], now_s)

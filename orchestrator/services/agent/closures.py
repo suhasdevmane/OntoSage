@@ -99,7 +99,10 @@ _CHANGES_THE_ANSWER_RE = re.compile(
     r"out\s+(?:of\s+here|by)|lock(?:s|ed)?\s+up|com(?:e|ing)\s+(?:in|to(?!\s+an?\s+end)|over|by)|get\s+in|arriv\w+|sign\s+in|book(?:ed|ing|able)?|reserve|free|"
     r"available|availability|vacant|empty|anyone|anybody|nobody|quiet(?:er|est)?|deserted|"
     r"should\s+(?:i|we)\s+know|going\s+on(?!\s+with\b)|(?:what|what's|what\u2019s|what\s+is|anything|"
-    r"something|events?)\s+happening(?!\s+(?:with|to)\b)|to\s+(?:work|study|meet|sit)|"
+    r"something|events?)\s+happening(?!\s+(?:with|to)\b)|to\s+(?:work|study|sit|meet(?!\s+(?:what|"
+    # "Can I change them to meet what I am looking for?" goes nowhere.
+    r"(?:[\w-]+\s+){1,3}(?:needs?|targets?|standards?|goals?|demands?|requirements?|regulations?|"
+    r"criteria|expectations?))\b))|"
     # "Where can I sit and work today?" was given five laboratories of a building that is shut.
     r"where\s+(?:can|could|may|should|do|shall)\s+(?:i|we)\s+(?:go\s+(?:and|to)\s+)?"
     r"(?:sit|work|study|meet|eat|wait|rest|relax|park|have\s+(?:lunch|a\s+\w+))|"
@@ -114,11 +117,27 @@ _NOT_THE_HOURS_RE = re.compile(
     r"|\b(?:open|close|shut)(?:ed|ing|s)?\s+(?:up\s+)?(?:the|a|an|this|that|some|all|my|our)\s+"
     r"(?:\w+\s+)?(?:windows?|blinds?|vents?|dampers?|valves?|taps?|curtains?)\b"
     r"|\bopen[\s-]+(?:plan|spaces?|places?|areas?|offices?|air|data|source|windows?|doors?)\b"
+    # "How many lifts are available right now?" was told none, because of a holiday.
+    r"|\b(?:lifts?|elevators?|escalators?|hoists?|stairlifts?|generators?|boilers?|chillers?|pumps?|"
+    r"sensors?|meters?|cameras?|parts?|spares?|data|readings?|records?|power|water|wi-?fi|heating|"
+    r"cooling|"
+    # "Is the repairman available this afternoon?" was told that nobody can come. Who is on call is
+    # not in the opening hours, and an emergency number is answered all through a closure.
+    r"repair\s?(?:man|men|person|people|er|ers)|technicians?|engineers?|plumbers?|electricians?|joiners?|"
+    r"locksmiths?|contractors?|caretakers?|porters?|guards?|security|first[\s-]aiders?|wardens?|help)"
+    r"\s+(?:(?:is|are|do\s+we\s+have|currently|still|now)\s+){0,2}available\b"
     # "What faults are open on floor 3?" was told that floor 3 is not open for use.
     r"|\b(?:jobs?|orders?|tickets?|incidents?|faults?|issues?|problems?|permits?|risks?|alarms?|"
     r"actions?|reports?|defects?|complaints?|cases?|requests?)\s+(?:(?:that|which)\s+)?"
     r"(?:(?:is|are|have|has|been|still|now|currently|remain|remains|left)\s+){1,3}"
     r"(?:open|opened|closed|shut)\b",
+    re.IGNORECASE,
+)
+#: A kind of day, and no day of the calendar.
+_ON_SUCH_DAYS_RE = re.compile(
+    r"\b(?:on|at|during)\s+(?:the\s+)?(?:weekends|weekdays|(?:mon|tues|wednes|thurs|fri|satur|sun)days)\b"
+    r"|\b(?:every|each)\s+(?:weekend|(?:mon|tues|wednes|thurs|fri|satur|sun)?day)\b"
+    r"|\b(?:usually|normally|typically|generally)\s+(?:open|closed?|shut)\b",
     re.IGNORECASE,
 )
 #: "Which rooms were empty yesterday?" asks how things were.
@@ -315,6 +334,14 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
         return ""
     found = await between(tools, here, ahead)
     shut_now = any(c["_whole"] and c["from"] <= here for c in found)
+    if shut_now and _ON_SUCH_DAYS_RE.search(question or ""):
+        # "Is that spot still open on weekends?" was answered with the holiday it was asked in.
+        until = next(c["to"] for c in found if c["_whole"] and c["from"] <= here)
+        return (
+            f"{await _hours_now(tools, here, question)}\nThis question is about how it is on such "
+            "days in general: answer it from the recorded opening hours first. That the building is "
+            f"closed now, until {until}, is said last, in one short sentence."
+        ).strip()
     hours = "" if shut_now else await _hours_now(tools, here, question)
     if not found:
         return hours
@@ -339,7 +366,8 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
         "its dates and what it still allows; it settles whether the place can be used then. Then "
         "answer the question itself: the usual hours, the place, the person or the figure asked "
         "for, as it holds when the building is open. An answer that gives only the closure "
-        "answers nothing but 'is it open?'."
+        "answers nothing but 'is it open?'. A closure keeps people out. It does not say that lifts, "
+        "plant, alarms, Security or people on call have stopped: say that only if a record does."
         + (f"\n{later}" if later else "")
         + (f"\n{hours}" if hours else "")
     )

@@ -109,6 +109,19 @@ def wait_until_cool(limit: int, at_most_s: int = 180) -> Optional[int]:
     return now
 
 
+def machine_ms() -> int:
+    """How long this machine takes over a fixed loop now, in milliseconds.
+
+    A laptop in its power-saving mode ran at a fifth of its speed for a night, and answers that
+    took 19 s one evening took 28 s the next morning. Seconds are compared between two runs only
+    where this is the same.
+    """
+    began, total = time.perf_counter(), 0
+    for n in range(500_000):
+        total += n
+    return round(1000 * (time.perf_counter() - began))
+
+
 def ask_pipeline(
     messages: List[Dict[str, str]],
     base_url: str,
@@ -278,7 +291,7 @@ def run_pipeline(args: argparse.Namespace, building: Building, folder: Path, out
             for index, text in enumerate(q["turns"]):
                 flush(args.redis_container, _DECISION_CACHES)
                 messages.append({"role": "user", "content": text})
-                chip = wait_until_cool(args.cool)
+                chip, machine = wait_until_cool(args.cool), machine_ms()
                 asked = datetime.now(timezone.utc)
                 t0 = time.time()
                 res = ask_pipeline(
@@ -299,6 +312,7 @@ def run_pipeline(args: argparse.Namespace, building: Building, folder: Path, out
                     "seconds": seconds,
                     **({"streamed": True} if args.stream else {}),
                     **({} if chip is None else {"chip_c": chip}),
+                    "machine_ms": machine,
                     "asked_utc": asked.isoformat(timespec="seconds"),
                     "finished_utc": finished.isoformat(timespec="seconds"),
                 }

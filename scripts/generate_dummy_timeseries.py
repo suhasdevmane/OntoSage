@@ -46,6 +46,34 @@ STEP = int(os.environ.get("STEP_MINUTES", "60"))
 
 # modality keyword -> (base, daily_amplitude, noise, has_daily_cycle)
 RANGES = [
+    # Gases, in the units they are asked for in: ppm for CO, methane and ammonia, ppb for the rest.
+    # Without a range of their own they got the figures of nothing in particular, and a building
+    # with 70 ppm of carbon monoxide is one to run out of.
+    ("carbon_monoxide", (1.5, 0.5, 0.2, True)),
+    ("co_sensor", (1.5, 0.5, 0.2, True)),
+    ("co_level", (1.5, 0.5, 0.2, True)),
+    ("co_differential", (0.3, 0.1, 0.05, True)),
+    ("no2", (14.0, 6.0, 2.0, True)),
+    ("nitrogen_dioxide", (14.0, 6.0, 2.0, True)),
+    ("formaldehyde", (18.0, 6.0, 2.0, True)),
+    ("ozone", (12.0, 6.0, 2.0, True)),
+    ("tvoc", (150.0, 80.0, 20.0, True)),
+    ("methane", (2.0, 0.1, 0.05, True)),
+    ("ammonia", (0.2, 0.1, 0.05, True)),
+    ("radioactivity", (40.0, 8.0, 4.0, True)),
+    # What reads nought unless something is wrong or happens.
+    ("fire_sensor", (0.0, 0.0, 0.0, False)),
+    ("smoke", (0.0, 0.0, 0.0, False)),
+    ("hail", (0.0, 0.0, 0.0, False)),
+    ("rain_sensor", (0.0, 0.0, 0.0, False)),
+    ("contact_sensor", (0.0, 0.0, 0.0, False)),
+    ("leak", (0.0, 0.0, 0.0, False)),
+    ("power_factor", (0.95, 0.02, 0.005, False)),
+    ("frequency", (50.0, 0.0, 0.05, False)),
+    ("battery_voltage", (13.2, 0.3, 0.05, False)),
+    ("dc_bus_voltage", (650.0, 10.0, 2.0, False)),
+    ("dewpoint", (9.0, 1.5, 0.3, True)),
+    ("outside_air_temperature", (8.0, 3.0, 0.4, True)),
     ("chilled_water", (9.0, 2.0, 0.5, True)),
     ("hot_water", (55.0, 6.0, 1.0, True)),
     ("supply_water", (50.0, 6.0, 1.0, True)),
@@ -78,6 +106,8 @@ RANGES = [
     ("setpoint", (21.0, 0.5, 0.05, False)),
 ]
 DEFAULT = (50.0, 20.0, 5.0, True)
+#: Classes that say what family a sensor is of and not what it reads: longer than "CO_Sensor".
+OF_ANY_KIND = frozenset({"Air_Quality_Sensor", "Particulate_Matter_Sensor", "Sensor", "Point"})
 
 
 def sparql(query):
@@ -131,8 +161,8 @@ def fetch_points():
         cls = b.get("cls", {}).get("value", "")
         cls = cls.split("#")[-1].split("/")[-1]
         cur = pts.get(u, "")
-        # prefer the most specific (longest) class name
-        if len(cls) > len(cur):
+        # prefer the most specific (longest) class name, and any to one that says only "air quality"
+        if (cls not in OF_ANY_KIND, len(cls)) > (cur not in OF_ANY_KIND and bool(cur), len(cur)):
             pts[u] = cls
     return pts
 
