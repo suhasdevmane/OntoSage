@@ -316,6 +316,34 @@ def test_an_order_of_rooms_does_not_put_the_comfort_range_on_a_room_for_machines
     assert "Server Room" in got["recommended_range_is_not_for"]
 
 
+def test_a_floor_that_nobody_named_is_not_searched_alone(box):
+    """ "Which room was warmest?" was looked up on one floor, and the warmest was on another."""
+
+    def rooms(question, alone=True, **ask):
+        tools = box(question)
+        tools.alone = alone
+        given = {"quantity": "temperature", "order": "highest first", **ask}
+        got = call(tools, "rank_places", **given)
+        return [r["room"] for r in got.get("rooms", [])]
+
+    everywhere = rooms("Which room was warmest on 16 December at 14:00?")
+    assert everywhere
+    asked = "Which room was warmest on 16 December at 14:00?"
+    assert rooms(asked, floor="ground floor") == everywhere
+    assert rooms("Which room was warmest this week?", floor="floor 0") == everywhere
+    # Named, pointed at, or said in a turn before: the floor stands.
+    assert rooms("Which room is warmest on the ground floor?", floor="floor 0") != everywhere
+    assert rooms("Which room around here is warmest?", floor="floor 0") != everywhere
+    assert rooms("Which room is as warm as the Pier Cafe?", floor="floor 0") != everywhere
+    assert rooms(asked, alone=False, floor="floor 0") != everywhere
+
+
+def test_the_lookup_that_is_told_is_the_one_that_was_made(box):
+    given = {"quantity": "temperature", "floor": "floor 0"}
+    asyncio.run(box("Which room was warmest yesterday?").call("rank_places", given))
+    assert "floor" not in given
+
+
 def test_the_newest_reading_is_compared_when_there_is_none_of_the_last_hour(box):
     """The boiler had "no current reading": the newest one was six hours old."""
     six_hours_ago = NOW - timedelta(hours=6)
@@ -891,9 +919,13 @@ def test_a_day_whose_evening_was_not_read_is_no_warmest_day(box):
     got = call(cut, "read_over_time", **days, every="day")
     assert got["highest"]["average"] == 38.0 and "in_part" in got["slices"][-1]
     assert got["change_from_first_to_last_third"] == pytest.approx(-0.6)
+    # "0.66 less from the first to the last full day" was the change between the thirds.
+    assert got["days_in_a_third"] == 1
+    assert got["change_from_first_to_last_whole_day"] == pytest.approx(-0.6)
     whole = box("Which day was the coldest?", Ends((144, 140, 90, 144, 141)))
     got = call(whole, "read_over_time", **days, every="day")
     assert got["highest"]["average"] == 40.0
+    assert got["change_from_first_to_last_whole_day"] == pytest.approx(2.0)
     assert not any("in_part" in r for r in got["slices"])
 
 

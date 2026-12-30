@@ -24,7 +24,7 @@ from typing import Dict, List, Optional, Tuple
 REPO = Path(__file__).resolve().parents[1]
 ACTIVE = ("input", ".env", "docker-compose.yml")
 #: The key each kind of model service asks for (MODEL_PROVIDER); a local one asks for none.
-_KEY_OF = {
+KEY_OF = {
     "hosted": "HOSTED_LLM_API_KEY",
     "openai": "OPENAI_API_KEY",
     "cloud": "OLLAMA_CLOUD_API_KEY",
@@ -50,11 +50,26 @@ def _id_in_folder(folder: Path) -> str:
     return _value(folder / "building.yaml", r"^building_id:\s*([^\r\n#]*)")
 
 
-def _settings(path: Path) -> Dict[str, str]:
+def settings_of(path: Path) -> Dict[str, str]:
     """The names and values of an .env file, without the remarks beside them."""
     text = path.read_text(encoding="utf-8") if path.is_file() else ""
     found = re.findall(r"^([A-Z][A-Z0-9_]*)=([^\r\n]*)", text, re.MULTILINE)
     return {k: re.sub(r"(?:^|\s+)#.*$", "", v).strip().strip("\"'") for k, v in found}
+
+
+def _of_those_in_use(registry: str, building: Path) -> str:
+    """The entries of a database registry that the building uses; all of them when it lists none."""
+    text = building.read_text(encoding="utf-8") if building.is_file() else ""
+    said = re.search(r"(?m)^  databases:[ \t]*\r?\n((?:[ \t]*(?:-.*|#.*)?\r?\n?)*)", text)
+    used = set(re.findall(r"(?m)^\s*-\s*([\w-]+)", said.group(1))) if said else set()
+    blocks = re.split(r"(?m)^(?=  [\w-]+:)", registry)
+    return "".join(
+        b
+        for b in blocks
+        if not used
+        or re.match(r"  ([\w-]+):", b) is None
+        or re.match(r"  ([\w-]+):", b).group(1) in used
+    )
 
 
 def still_to_set(env: Path, folder: Path, example: Path = REPO / ".env.example") -> List[str]:
@@ -62,21 +77,26 @@ def still_to_set(env: Path, folder: Path, example: Path = REPO / ".env.example")
 
     Without them the containers start, and one of them restarts for ever.
     """
-    have, shipped = _settings(env), _settings(example)
-    wanted = {"MYSQL_PASSWORD": "the password of the database with the readings"}
+    have, shipped = settings_of(env), settings_of(example)
+    wanted: Dict[str, str] = {}
     registry = folder / "database_registry.yaml"
     named = registry.read_text(encoding="utf-8") if registry.is_file() else ""
-    named = re.sub(r"(?m)^\s*#.*$", "", named)
+    named = _of_those_in_use(re.sub(r"(?m)^\s*#.*$", "", named), folder / "building.yaml")
     for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*(?:PASSWORD|TOKEN|KEY))\b", named):
         wanted.setdefault(name, "asked for by database_registry.yaml")
+    strict = have.get("STRICT_SECRETS", "true").lower() == "true"
+    for name, value in have.items():
+        if strict and value.upper().startswith("CHANGE-ME"):  # a template not filled in
+            wanted.setdefault(name, "still as the template has it")
     provider = have.get("MODEL_PROVIDER", "")
-    if provider in _KEY_OF:
+    if provider in KEY_OF:
         use = f"the key of the model service (MODEL_PROVIDER={provider})"
-        wanted[_KEY_OF[provider]] = use
+        wanted[KEY_OF[provider]] = use
     return [
         f"{name}, {use}"
         for name, use in wanted.items()
-        if have.get(name, "") in ("", shipped.get(name, ""))
+        if have.get(name, "").upper().startswith("CHANGE-ME")
+        or have.get(name, "") in ("", shipped.get(name, ""))
     ]
 
 
@@ -168,6 +188,21 @@ def switch(root: Path, building_id: Optional[str], dry_run: bool = False) -> Lis
     return [f"{frm.name} -> {to.name}" for frm, to in moves] or ["no building is active"]
 
 
+def _first_settings(root: Path, building_id: Optional[str], dry_run: bool) -> List[str]:
+    """Make the settings of a building that came with the repository, the first time it is used."""
+    if not building_id or _id_in_folder(root / "input") == building_id:
+        return []
+    env = root / names_of(building_id)[1]
+    if env.exists() or not (root / f"{env.name}.example").is_file():
+        return []
+    if dry_run:
+        raise Stop(f"{env.name} is not there yet; without --dry-run it is made from its template")
+    sys.path.insert(0, str(REPO))
+    from scripts.new_building import first_settings
+
+    return first_settings(root, building_id)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Switch, or say why not."""
     ask = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -178,6 +213,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if bool(given.id) == given.none:
         ask.error("name a building, or say --none")
     try:
+        for line in _first_settings(REPO, given.id, given.dry_run):
+            print(line)
         for line in switch(REPO, given.id, given.dry_run):
             print(line)
     except Stop as why:

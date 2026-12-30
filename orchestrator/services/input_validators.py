@@ -180,6 +180,14 @@ def validate_rules_yaml(path: Path) -> Tuple[bool, List[str]]:
                 issues.append(f"rules.yaml[{rid}]: trigger.op='{op}' not in {_RULE_OPS}")
             if trigger.get("threshold") is None:
                 issues.append(f"rules.yaml[{rid}]: trigger.threshold is required")
+            # A word names a whole kind of sensor. The engine does not load such a rule until it
+            # says which of them it watches, and until 30 December 2026 only its log said so.
+            if trigger.get("concept") and not trigger.get("sensor_uuid"):
+                if trigger.get("scope") not in ("all", "first_reporting"):
+                    issues.append(
+                        f"rules.yaml[{rid}]: a rule on a word needs trigger.scope: all "
+                        "(every sensor of that kind) or first_reporting (one of them)"
+                    )
 
         action = rule.get("action", {})
         if not isinstance(action, dict):

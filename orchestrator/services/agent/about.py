@@ -39,11 +39,41 @@ def _in_words(prop: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).replace("_", " ").strip().lower()
 
 
-async def look(tools: Any) -> Dict[str, Any]:
-    """The facts the building states about itself, with its floors, rooms and mapped area."""
-    from orchestrator.services.agent import toolbox as tb
+#: "When are you open", put as a topic: the hours are kept on the building and are no topic.
+_ITS_HOURS_RE = re.compile(
+    r"\b(?:open(?:s|ing)?|clos(?:e|es|ing))\b(?:\s+and\s+\w+)?(?:\s+(?:hours?|times?|days?))?\s*$|"
+    r"^\W*(?:building\s+|usual\s+|normal\s+)?(?:hours|times)\W*$|\bhours?\s+of\s+(?:opening|operation)\b",
+    re.IGNORECASE,
+)
+_PASSED_OVER = frozenset(
+    "the of a an this our your building building's its is are what when".split()
+)
 
-    book = await tools._map()
+
+def _words(text: str) -> frozenset:
+    return frozenset(re.findall(r"[a-z0-9]+", text.lower())) - _PASSED_OVER
+
+
+async def stated_of(tools: Any, text: str) -> List[Dict[str, str]]:
+    """The building's own facts that a topic's words name: its opening hours, the year it was built.
+
+    "Opening hours" was looked for among the topics, and a building whose hours were set on the
+    console's page was said to have none recorded.
+    """
+    asked = _words(text)
+    out = []
+    for name, said in (await recorded_of(tools)).items():
+        its = _words(name)
+        hours = name == "opening hours" and _ITS_HOURS_RE.search(text or "")
+        if hours or (asked and its and (asked <= its or its <= asked)):
+            out.append(
+                {"label": name, "answer": "; ".join(said), "recorded_of": "the building itself"}
+            )
+    return out[:4]
+
+
+async def recorded_of(tools: Any) -> Dict[str, List[str]]:
+    """The literals on the building's own node, each under its property's name in words."""
     recorded: Dict[str, List[str]] = {}
     if tools._sparql is not None:
         read = (await tools._sparql(_QUERY % tools.namespace)) or {}
@@ -56,6 +86,15 @@ async def look(tools: Any) -> Dict[str, Any]:
                 continue
             if said not in recorded.setdefault(name, []):
                 recorded[name].append(said[:400])
+    return recorded
+
+
+async def look(tools: Any) -> Dict[str, Any]:
+    """The facts the building states about itself, with its floors, rooms and mapped area."""
+    from orchestrator.services.agent import toolbox as tb
+
+    book = await tools._map()
+    recorded = await recorded_of(tools)
     rooms = [p for p in book.places.values() if p.kind == "room"]
     per = Counter(r.floor for r in rooms if r.floor is not None)
     counted: Dict[str, Any] = {"rooms": len(rooms)}

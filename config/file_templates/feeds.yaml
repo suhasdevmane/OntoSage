@@ -1,0 +1,19 @@
+# Data read from outside the building's own database, over and over.
+#
+# rest_poll:  a web address that answers in JSON; field_map says which part of it is the value
+# csv_drop:   a file that something else replaces; path is inside this building's folder
+# A password or key is never written here: auth_env gives the name of a line in the settings (.env).
+
+feeds:
+  - id: outside_temperature
+    type: rest_poll
+    enabled: false
+    url: "https://api.example.org/weather/latest"
+    # auth_env: WEATHER_API_KEY
+    interval_s: 900
+    field_map:
+      current.temperature: value
+    brick_class: "brick:Outside_Air_Temperature_Sensor"
+    location: "bldg:building"
+    unit: degC
+    storage: "bldg:readings"

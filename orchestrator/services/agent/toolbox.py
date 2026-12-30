@@ -58,7 +58,7 @@ from zoneinfo import ZoneInfo
 from orchestrator.services import units
 from shared.utils import get_logger
 
-from . import another_period
+from . import access_said, another_period
 from . import arguments as args
 from . import by_meaning
 from . import catalogue as cat
@@ -78,7 +78,7 @@ from . import (
     question_notes,
 )
 from . import registers as reg
-from . import should_be, suitable, what_if
+from . import running_total, should_be, suitable, what_if
 from .complete import asks_only_what_is_free
 from .readings import Bucket, StoreReader
 
@@ -165,6 +165,8 @@ _QUANTITY = {
 }
 _STATISTIC = {"type": "string", "enum": ["average", "highest", "lowest", "latest"]}
 #: Of a name that fits so many places each is read, and no question is asked back.
+#: Machines named in the description of a place; the rest are counted.
+_MOST_EQUIPMENT = 30
 _FEW_ENOUGH_TO_READ = 4
 #: For "which rooms have the most complete data?": a room is ranked by its readings' number.
 _HOW_MANY_READ = "number of readings"
@@ -408,7 +410,8 @@ TOOL_SPECS: List[Dict[str, Any]] = [
     _spec(
         "find_places",
         "Rooms, zones, floors and equipment by name or kind, with their floor and the facts the "
-        "building model records (type, capacity, ...). Also lists what a place measures, and "
+        "building model records (type, capacity, ...). Also lists the equipment that stands in a "
+        "place or serves it (give the place's name), what a place measures, and "
         "which rooms have a sensor, and how many sensors there are: 'CO2 sensor', 'sensors'.",
         {"text": _STR, "floor": _STR},
         ["text"],
@@ -1193,6 +1196,26 @@ def _guessed_an_office(kind: str, question: str) -> bool:
     )
 
 
+#: Words by which a question may mean one floor, or a place that stands on one, without its number.
+_MAY_MEAN_A_FLOOR_RE = re.compile(
+    r"\b(?:floors?|levels?|store?ys?|basement|ground|upstairs|downstairs|top|bottom|up|down|here|"
+    r"there|where|my|our|near(?:by|est|er)?|next\s+(?:to|door)|close|closest|around|beside|same|"
+    r"(?:this|that|these|those)(?!\s+(?:past\s+|last\s+)?(?:week|month|year|quarter|term|"
+    r"weekend|day|time|hour|minute|moment|morning|afternoon|evening|night|spring|summer|autumn|"
+    r"winter)))\b",
+    re.IGNORECASE,
+)
+#: The lookups that search every floor unless they are told of one.
+_SEARCHES_FLOORS = frozenset({"rank_places", "find_rooms"})
+
+
+def _names_a_place(book: cat.Catalogue, question: str) -> bool:
+    """Whether a room, a zone or a machine of the building is named in a question."""
+    said = f" {' '.join(cat.tokens(question))} "
+    places = (p for p in book.places.values() if p.kind not in ("floor", "building"))
+    return any(name and f" {' '.join(name)} " in said for p in places for name in p.names)
+
+
 _A_DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}$")
 
 #: A longer register is a log (every arrival, every alarm), and what holds now is not in it.
@@ -1868,9 +1891,6 @@ class _ByRoom:
 _A_SENSOR_RE = re.compile(r"\b(?:sensors?|meters?|detectors?|monitors?|probes?)\b", re.IGNORECASE)
 
 
-#: uuid -> whether a meter's series is a running total, learned from its readings once.
-_COUNTERS: Dict[str, bool] = {}
-
 #: "What was in alarm on 9 July?", and not "what is due on 5 January?".
 _TOLD_AS_PAST_RE = re.compile(
     r"\b(?:was|were|did|had|been|happened|went|broke|yesterday|\w{3,}ed)\b", re.IGNORECASE
@@ -2018,6 +2038,8 @@ class Toolbox:
         self.registers_before: List[str] = []
         #: The question of this turn said in full, when it leans on the turns before.
         self.in_full = ""
+        #: How long each value stands for, once a lookup had to be read more coarsely than asked.
+        self._given_coarser = ""
         #: "chart" or "file" when one is to be made of what is looked up (``drawn``).
         self.making = ""
         self._specs_of: Dict[str, List[Any]] = {}
@@ -2042,25 +2064,30 @@ class Toolbox:
         from orchestrator.services.adapters.registry import adapter_registry
 
         async def _policy(
-            n_sensors: int, presence: bool, age_minutes: float, asked: str = ""
+            n_sensors: int,
+            presence: bool,
+            age_minutes: float,
+            asked: str = "",
+            n_spaces: Optional[int] = None,
+            gives_s: float = 0.0,
         ) -> Optional[str]:
             from orchestrator.services.privacy import enforcement as protect
             from orchestrator.services.privacy.sampling import requested_resolution_s
 
+            rate = requested_resolution_s(asked)
             verdict = await protect.consult(
                 "second_attempt",
                 role,
                 modality="occupancy" if presence else "",
                 n_sensors=n_sensors,
+                n_spaces=n_spaces,
                 data_age_minutes=age_minutes,
-                requested_resolution_s=requested_resolution_s(asked),
+                requested_resolution_s=rate if rate is not None else (gives_s or None),
                 user_id=user_id,
             )
-            if verdict is None or protect.enforcement_mode() != "on":
+            if verdict is None or protect.enforcement_mode() != "on" or verdict.decision == "allow":
                 return None  # off, shadow (logged by consult) or no policy loaded: as the lanes
-            if verdict.decision != "allow" or protect.should_block(verdict, n_sensors=n_sensors):
-                return str(verdict.reason or "a policy restricts these readings")
-            return None
+            return access_said.why(verdict, n_sensors, n_spaces, presence)
 
         def _source_closed(points: Sequence[cat.Point]) -> Optional[str]:
             from orchestrator.services.source_access import source_not_open_to
@@ -2154,6 +2181,12 @@ class Toolbox:
         takes = _takes(name)
         given, left = args.under_its_name(given, takes)
         given = await self._with_the_top_floor_numbered(given)
+        numbered = name in _SEARCHES_FLOORS and self._floor_asked(given.get("floor")) is not None
+        if numbered and await self._nobody_named_a_floor():
+            # "Which room was warmest on 16 December at 14:00?" was looked up on floor 1 alone, and
+            # the warmest room of the building, on floor 2, was never read.
+            logger.info(f"[agent.toolbox] {name}: '{given.pop('floor')}' was not asked for")
+            arguments.pop("floor", None)  # what is told of the lookup is what was read
         if left or set(given) - set(arguments):
             logger.info(f"[agent.toolbox] {name}: {arguments} read as {given}, not used {left}")
         if name in _READS_ONE_PLACE and "place" not in given:
@@ -2186,6 +2219,11 @@ class Toolbox:
             if name in _MAY_MISS_A_RECORD:
                 await self._add_records_the_question_names(result)
             result.update(args.not_used(left, takes))
+            if self._given_coarser and result.get("status") in (OK, NO_ROWS):
+                result["given_as"] = (
+                    f"one value for {self._given_coarser} or longer: this reader's access gives "
+                    "nothing finer. Say so with the figure"
+                )
             await self._say_which_is_the_ground_floor(result)
             result.update(judgement.on_or_off(result))
             if result.get("status") == BAD_ARGUMENTS:
@@ -2202,6 +2240,13 @@ class Toolbox:
             result["status"] = FAILED
             result["error"] = f"{name} returned no status"
         return result
+
+    async def _nobody_named_a_floor(self) -> bool:
+        """Whether a floor in a lookup is the model's own: the question is all that was said, and
+        nothing in it is a floor, or a place that is on one."""
+        if not self.alone or not self.question or _MAY_MEAN_A_FLOOR_RE.search(self.question):
+            return False
+        return not _names_a_place(await self._map(), self.question)
 
     async def _with_the_top_floor_numbered(self, given: Dict[str, Any]) -> Dict[str, Any]:
         """ "The top floor" as the number it has here: no floor is recorded under that name."""
@@ -2755,6 +2800,9 @@ class Toolbox:
                 s_utc -= _AROUND
         if e_utc <= s_utc:
             return {"status": BAD_ARGUMENTS, "error": "end must be after start"}
+        if e_utc.minute == 59:
+            # "Until 23:59" means the whole day, and left out its last minute.
+            e_utc = e_utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
         return s_utc, e_utc - timedelta(seconds=1)
 
     def _hours_of(self, window: Tuple[datetime, datetime], share: float = 1.0) -> float:
@@ -2767,7 +2815,7 @@ class Toolbox:
         return round(max(0.0, passed.total_seconds()) / 3600.0 * share, 1)
 
     async def _refused_by_policy(
-        self, points: Sequence[cat.Point], age_minutes: float
+        self, points: Sequence[cat.Point], age_minutes: float, gives_s: float = 0.0
     ) -> Optional[Dict[str, Any]]:
         """A ``not_permitted`` result when the reader may not be given these readings, else None.
 
@@ -2777,9 +2825,14 @@ class Toolbox:
         presence-adjacent (occupancy, door and window contacts, access) is read from the SERIES'
         own class and label in the graph, and from the question's words as well.
 
-        Two differences from the lanes, both stricter. A "restrict" verdict is refused here and
-        not clamped: clamping would be a second implementation of the lane's rule. And a policy
-        that cannot be consulted refuses, where the lanes carry on.
+        ``gives_s`` is how long one of the figures to be given stands for, in seconds: the
+        length of the period for an average or a total, nothing for a single reading. A rule of
+        "one value for every 15 minutes" was held against a month's electricity as if each
+        reading were asked for, and refused an occupant everything (30 December 2026). A figure
+        finer than the rule allows comes back with ``one_value_each_s``, the finest it does.
+
+        Two differences from the lanes, both stricter: too few sensors or rooms behind a figure
+        of people is refused, and so is everything when the policy cannot be consulted.
         """
         if self._source_closed is not None and points:
             try:
@@ -2806,6 +2859,8 @@ class Toolbox:
                 presence=presence,
                 age_minutes=age_minutes,
                 asked=self.question,
+                n_spaces=len({at for p in points for at in p.at}),
+                gives_s=gives_s,
             )
         except Exception as exc:
             logger.warning(f"[agent.toolbox] policy not consulted: {type(exc).__name__}: {exc}")
@@ -2815,10 +2870,31 @@ class Toolbox:
             }
         if not reason:
             return None
+        finest = float(getattr(reason, "one_value_each_s", 0) or 0)
         return {
             "status": NOT_PERMITTED,
             "note": f"a policy does not allow this reader these readings: {reason}",
+            **({"one_value_each_s": finest} if finest else {}),
         }
+
+    def _coarser(
+        self, window: Optional[Tuple[datetime, datetime]], refused: Optional[Dict[str, Any]]
+    ) -> Optional[Tuple[datetime, datetime]]:
+        """The period as long as this reader's access asks for, around the one that was refused.
+
+        None when it was refused for another reason, or is as long as that already. "Now" is then
+        the last quarter of an hour, and "at two o'clock" the hour around it.
+        """
+        finest = (refused or {}).get("one_value_each_s")
+        if not finest:
+            return None
+        span, second, now = timedelta(seconds=finest), timedelta(seconds=1), self._now()
+        begins, ends = (now, now) if window is None else (window[0], window[1] + second)
+        if ends - begins >= span:
+            return None
+        end = min(begins + (ends - begins) / 2 + span / 2, max(now, ends))
+        self._given_coarser = access_said.span_said(finest)
+        return end - span, end - second
 
     def _rooms_called(self, book: cat.Catalogue, place: str) -> List[cat.Place]:
         """The rooms that a kind of room stands for, "meeting rooms on floor 5"; [] for a place."""
@@ -3105,10 +3181,17 @@ class Toolbox:
             ]
             points = list(dict.fromkeys([*meters, *points]))[:8]
         unit = self._unit(points[0], specs)
-        age = 0.0
+        age = gives = 0.0
         if window:
             age = max(0.0, (self._now() - window[0]).total_seconds() / 60.0)
-        refused = await self._refused_by_policy(points, age)
+            gives = (window[1] - window[0]).total_seconds() + 1
+        refused = await self._refused_by_policy(points, age, gives)
+        coarser = self._coarser(window, refused)
+        if coarser:
+            read = await self._measure_at(book, match, quantity, coarser, *limits[1:])
+            if window is None and read.detail is not None and read.value is not None:
+                read.detail["value"] = _figure(read.value)
+            return read
         if refused:
             return _Read(refused["status"], match.said, name, unit, detail=refused)
         note = {"note": match.note} if match.note else {}
@@ -3253,7 +3336,15 @@ class Toolbox:
             counter = await self._is_a_counter(point, window[1])
         if not kind or counter is None:
             return None
-        return metered.used(stat, unit, self._passed_s(window), counter)
+        edges = await self._beyond(point, stat, window) if counter else None
+        return metered.used(stat, unit, self._passed_s(window), counter, edges)
+
+    async def _beyond(
+        self, point: cat.Point, stat: Any, window: Tuple[datetime, datetime]
+    ) -> Optional[metered.Beyond]:
+        """What a running total rose between a period's edges and its first and last reading."""
+        end = window[0] + timedelta(seconds=self._passed_s(window))
+        return await running_total.edges(self._reader, point, stat, *window, end)
 
     def _passed_s(self, window: Tuple[datetime, datetime]) -> float:
         """The seconds of a period that have passed: "this week" is not missing its Sunday."""
@@ -3264,14 +3355,7 @@ class Toolbox:
 
     async def _is_a_counter(self, point: cat.Point, until: datetime) -> Optional[bool]:
         """Whether a meter's series is a running total; None when its readings cannot say."""
-        if point.uuid not in _COUNTERS:
-            found, failed = await self._reader.buckets(
-                [point], until - timedelta(days=3), until, 3600
-            )
-            if failed:
-                return None
-            _COUNTERS[point.uuid] = metered.climbs([b.mean for b in found.get(point.uuid, [])])
-        return _COUNTERS[point.uuid]
+        return await running_total.is_one(self._reader, point, until)
 
     async def _total(
         self, used: metered.Used, window: Tuple[datetime, datetime], match: cat.Match
@@ -3571,7 +3655,11 @@ class Toolbox:
         if not points:
             return _ByRoom()
         age = max(0.0, (self._now() - window[0]).total_seconds() / 60.0) if window else 0.0
-        refused = await self._refused_by_policy(points, age)
+        gives = (window[1] - window[0]).total_seconds() + 1 if window else 0.0
+        refused = await self._refused_by_policy(points, age, gives)
+        coarser = self._coarser(window, refused)
+        if coarser:
+            return await self._figures_by_room(book, rooms, specs, coarser, statistic, above)
         if refused:
             return refused
         figures: Dict[str, float] = {}
@@ -4777,6 +4865,17 @@ class Toolbox:
                 first = await self._single_reading(edge_of, window)
                 if first.get("at"):
                     result["rooms"][0]["at"] = first["at"]
+            if stat == "average" and unit != full.PEOPLE and not self._adds_up(book, specs):
+                # "Which room had the highest CO2, and what was it?" was told the highest average,
+                # 567 ppm, of a room that had been at 1,372, and not that it was an average.
+                end = "lowest" if lowest else "highest"
+                single = await self._single_reading(got.trough if lowest else got.peak, window)
+                if single:
+                    result[f"{end}_single_reading"] = single
+                    result["value_is"] = (
+                        f"each room's average over the period: say it is an average, and give the "
+                        f"{end}_single_reading beside it, with its room"
+                    )
         return result
 
     def _adds_up(self, book: cat.Catalogue, specs: Sequence[Any]) -> bool:
@@ -5015,7 +5114,10 @@ class Toolbox:
         if not points:
             return await self._absent(book, match, quantity)
         age = max(0.0, (self._now() - window[0]).total_seconds() / 60.0)
-        refused = await self._refused_by_policy(points, age)
+        refused = await self._refused_by_policy(points, age, seconds)
+        if refused and seconds < refused.get("one_value_each_s", 0) <= 86400:
+            self._given_coarser = access_said.span_said(refused["one_value_each_s"])
+            return await self.read_over_time(place, quantity, start, end, "day")
         if refused:
             return refused
         begins = self._slice_starts(window, seconds)
@@ -5029,7 +5131,7 @@ class Toolbox:
             # Five days of six "without a reading", with the floors' meters holding all six.
             floors = self._meters_of_the_floors(book, specs)
             if metered.kind_of(self._unit(points[0], specs)) and floors:
-                if not await self._refused_by_policy(floors, age):
+                if not await self._refused_by_policy(floors, age, seconds):
                     theirs, _ = await self._sliced(floors, window, seconds, begins)
                     if max((len(b) for b in theirs.values()), default=0) > most:
                         points, found, chosen, parts = floors, theirs, [], "floors"
@@ -5047,8 +5149,7 @@ class Toolbox:
         kind = metered.kind_of(unit)
         counted = kind in metered.AMOUNTS
         if counted:
-            counters = [await self._is_a_counter(p, window[1]) for p in points if p.uuid in found]
-            counted = all(c is False for c in counters)
+            counted = await self._as_amounts(points, found, window, seconds, begins)
         # The daily use of a building that has a power meter is its kilowatt hours, and was given
         # as the average kilowatts of each day.
         until = min(window[1] + timedelta(seconds=1), self._now())
@@ -5184,6 +5285,11 @@ class Toolbox:
                 "y": [values.get(i) for i in range(possible)],
                 "in_part": sorted(in_part),
             }
+        for end, one in (("highest", ranked[-1]), ("lowest", ranked[0])):
+            # Five days used 415.7 kWh each, and one of them was given as the day that used most.
+            same = [r["when"] for r in whole if r is not one and r[shown] == one[shown]]
+            if same and len(same) < len(whole) - 1:
+                noted[f"{end}_also_on"] = same[:10]
         if "recommended_range" in noted:
             noted["recommended_range"].update(
                 judgement.since(noted["recommended_range"], rows, shown)
@@ -5201,6 +5307,17 @@ class Toolbox:
             "average_of_first_third": _figure(early),
             "average_of_last_third": _figure(late),
             "change_from_first_to_last_third": _figure(late - early),
+            # The change between the thirds was told as "from the first to the last full day".
+            **(
+                {
+                    "days_in_a_third": third,
+                    "change_from_first_to_last_whole_day": _figure(
+                        whole[-1][shown] - whole[0][shown]
+                    ),
+                }
+                if seconds > 3600 and len(whole) > 1
+                else {}
+            ),
             "slices": rows[:72],
             "slices_total": len(rows),
             "_every_slice": {i: value for i, (value, _) in series.items()},
@@ -5238,16 +5355,47 @@ class Toolbox:
             begins.append(then)
         return begins
 
+    async def _as_amounts(
+        self,
+        points: Sequence[cat.Point],
+        found: Dict[str, List[Bucket]],
+        window: Tuple[datetime, datetime],
+        seconds: int,
+        begins: List[datetime],
+    ) -> bool:
+        """Whether every meter's slices are what it counted, those of a running total made so.
+
+        "Which day did we use the most?" was given where the counter stood on each day.
+        """
+        for p in [p for p in points if p.uuid in found]:
+            counter = await self._is_a_counter(p, window[1])
+            if counter is None:
+                return False
+            if not counter:
+                continue
+            (slices, _), (stats, _) = await asyncio.gather(
+                self._sliced([p], window, seconds, begins, extremes=True),
+                self._reader.stats([p], *window),
+            )
+            edges = await self._beyond(p, stats[p.uuid], window) if p.uuid in stats else None
+            rose = metered.in_each_slice(slices.get(p.uuid) or [], edges.after if edges else 0.0)
+            if not rose:
+                return False
+            found[p.uuid] = rose
+        return True
+
     async def _sliced(
         self,
         points: Sequence[cat.Point],
         window: Tuple[datetime, datetime],
         seconds: int,
         begins: List[datetime],
+        extremes: bool = False,
     ) -> Tuple[Dict[str, List[Bucket]], Dict[str, str]]:
         """Each point's mean in each slice; hours are put together where days differ in length."""
         even = timedelta(seconds=seconds)
-        ends = {"extremes": True} if _ENDS_OF_EACH_RE.search(self.in_full or self.question) else {}
+        wanted = extremes or _ENDS_OF_EACH_RE.search(self.in_full or self.question)
+        ends = {"extremes": True} if wanted else {}
         if all(b - a == even for a, b in zip(begins, begins[1:])):
             return await self._reader.buckets(points, *window, seconds, **ends)
         hours, failed = await self._reader.buckets(points, *window, 3600, **ends)
@@ -5297,6 +5445,10 @@ class Toolbox:
     async def find_places(self, text: str = "", floor: str = "") -> Dict[str, Any]:
         """Places by name or kind, with facts for the first few and what they measure."""
         book = await self._map()
+        inside = book.resolve(floor) if floor and cat.floor_number(floor) is None else None
+        if inside and inside.main and inside.main.kind in ("room", "zone"):
+            # "Equipment" on the floor "Plant room" is a question about that room.
+            text, floor = floor, ""
         number = self._floor_asked(floor)
         if not text and number is None:
             return {"status": BAD_ARGUMENTS, "error": "give 'text': a name or a kind of place"}
@@ -5320,6 +5472,7 @@ class Toolbox:
                     for w in re.findall(r"[a-z0-9]+", cat.class_words(t))
                 }
             ]
+        hits = [*hits, *book.others_of_the_kind(text, hits)]
         if number is not None:
             hits = [p for p in hits if p.floor == number]
         if not hits and number is not None and text and not re.search(r"\d", text):
@@ -5382,6 +5535,7 @@ class Toolbox:
                 here = cat.Match(cat.FOUND, place.said, [place])
                 row["measures"] = book.measured_in(here, specs)
                 row["units"] = self._units_at(book, here, specs)
+                row.update(self._equipment_at(book, place))
                 held = await self._records_about(here)
                 if held:
                     row["records_about_it"] = held
@@ -5506,6 +5660,28 @@ class Toolbox:
             "note": f"{len(found)} are called so and {len(others)} more are of the same type "
             "under another name; when asked how many there are, say both",
         }
+
+    @staticmethod
+    def _equipment_at(book: cat.Catalogue, place: cat.Place) -> Dict[str, Any]:
+        """The equipment that stands in a place and the equipment that serves it, by name.
+
+        "What equipment is in the plant room?" was answered "none is listed", in a building whose
+        model puts two air handlers, a boiler and three meters there: the room's own facts name
+        only what the room says, and the model says it of the machines.
+        """
+        out: Dict[str, Any] = {}
+        if place.kind == "equipment":
+            return out
+        for key, how in (
+            ("equipment_in_it", book.standing_in),
+            ("equipment_that_serves_it", book.served_by),
+        ):
+            found = book.equipment_of(place, how)
+            if found:
+                out[key] = [p.label or p.said for p in found[:_MOST_EQUIPMENT]]
+            if len(found) > _MOST_EQUIPMENT:
+                out[f"{key}_in_all"] = len(found)
+        return out
 
     def _units_at(
         self, book: cat.Catalogue, match: cat.Match, specs: Sequence[Any]
@@ -7284,6 +7460,10 @@ class Toolbox:
         facts = await self._capabilities(text) if self._capabilities else []
         rows = [asdict(f) if is_dataclass(f) else dict(f) for f in facts]
         number = self._floor_asked(floor)
+        if not rows and number is None:
+            from orchestrator.services.agent import about
+
+            rows = [dict(f) for f in await about.stated_of(self, text)]
         per_floor = Counter(
             n for n in (self._floor_asked(r.get("on_floor")) for r in rows) if n is not None
         )
@@ -7576,7 +7756,7 @@ def forget_graph() -> None:
     next_to.invalidate()
     tables.forget()
     by_meaning.forget()
-    _COUNTERS.clear()
+    running_total.forget()
     record_registry.clear_cache()
 
 

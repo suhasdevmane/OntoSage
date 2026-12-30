@@ -238,6 +238,69 @@ def parse_tables(body: str) -> List[Tuple[str, List[Dict[str, str]]]]:
     return tables
 
 
+def without_blank_form_lines(
+    text: str, whole: str = "", mappings_dir: Optional[Path] = None
+) -> str:
+    """A register without the lines of its form that nobody has filled in.
+
+    A building starts with the list of functions people ask about, every line empty. Such a line
+    is no record (``RecordMapping.answered_in``), and it must be no passage either: found by a
+    search, "Electric cars charged" reads as if the building had said that it charges them.
+    A table with no line left goes with its heading. ``whole`` is the document with its front
+    matter, when ``text`` has lost it already.
+    """
+    front, _ = parse_front_matter(whole or text or "")
+    kind = str((front or {}).get("record_type") or "")
+    if not kind:
+        return text
+    if mappings_dir is None:
+        from orchestrator.services.building_files import mappings_dir as shipped
+
+        mappings_dir = shipped()
+    mapping = load_mapping(kind, mappings_dir)
+    if mapping is None or not mapping.answered_in:
+        return text
+    kept: List[str] = []
+    header: List[str] = []
+    opened = heading = -1
+    filled = dropped = 0
+
+    def close() -> None:
+        """Take the table away, with the heading right above it, when no line of it is left."""
+        nonlocal header, heading, opened, filled, dropped
+        if header and dropped and not filled:
+            above = (
+                heading
+                if heading >= 0 and not "".join(kept[heading + 1 : opened]).strip()
+                else opened
+            )
+            del kept[above:]
+            heading = -1
+        header, opened, filled, dropped = [], -1, 0, 0
+
+    for line in text.splitlines():
+        row = _TABLE_ROW.match(line)
+        if not row:
+            if header and line.strip():
+                close()
+            if _HEADING.match(line):
+                heading = len(kept)
+            kept.append(line)
+            continue
+        cells = [c.strip() for c in row.group(1).split("|")]
+        if not header:
+            header, opened = [c.lower() for c in cells], len(kept)
+        elif not _TABLE_RULE.match(line) and mapping.answered_in in header:
+            at = header.index(mapping.answered_in)
+            if len(cells) == len(header) and not cells[at]:
+                dropped += 1
+                continue
+            filled += 1
+        kept.append(line)
+    close()
+    return "\n".join(kept) + "\n"
+
+
 def load_mapping(record_type: str, mappings_dir: Path) -> Optional[RecordMapping]:
     """Load the lifting rules for a record_type from the ONTOLOGY, not the building."""
     path = mappings_dir / f"{record_type}.yaml"

@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from orchestrator.services.record_entity_links import KIND_SPACE, PlaceIndex
 from shared.building_paths import resolve_building_file
 from shared.floor_plan_config import BuildingConfig, default_config
 from shared.models import (
@@ -190,7 +191,8 @@ class FloorPlanPipeline:
         floor = int(m.group("floor"))
 
         cfg = self._load_config(building_id)
-        manifest_path = self._manifest_path(building_id, floor)
+        reading_path = self._reading_path(building_id, floor)
+        made_by = _made_by(cfg)
         warnings: List[str] = []
 
         _labels = {"building": building_id, "floor": str(floor)}
@@ -199,10 +201,12 @@ class FloorPlanPipeline:
 
         # Step 2: fingerprint — skip if unchanged
         sha = _sha256_file(pdf_path)
-        if manifest_path.exists():
+        if reading_path.exists():
             try:
-                existing = FloorPlanManifest.model_validate_json(manifest_path.read_text("utf-8"))
-                if existing.source_sha256 == sha:
+                existing = FloorPlanManifest.model_validate_json(reading_path.read_text("utf-8"))
+                # Not one read by an earlier version of this file: a fix to the reading must
+                # reach the plans already read.
+                if existing.source_sha256 == sha and existing.generator_version == made_by:
                     logger.info(f"[pipeline] {pdf_path.name} unchanged — skipping.")
                     _prom_inc(_FP_INGESTION_TOTAL, {**_labels, "outcome": "skipped"})
                     return existing
@@ -240,7 +244,7 @@ class FloorPlanPipeline:
             llm_spaces, llm_warnings = await self._detect_spaces_llm(
                 text_blocks, building_id, floor, existing_ids={s.zone_id for s in raw_spaces}
             )
-            raw_spaces.extend(llm_spaces)
+            raw_spaces.extend(_names_read_by_the_model(raw_spaces, llm_spaces, text_blocks))
             warnings.extend(llm_warnings)
         _prom_observe(
             _FP_INGESTION_DURATION, {**_labels, "step": "detect_spaces"}, _time.monotonic() - _t5
@@ -293,7 +297,7 @@ class FloorPlanPipeline:
             source_pdf=pdf_path.name,
             source_sha256=sha,
             generated_at=datetime.utcnow(),
-            generator_version=GENERATOR_VERSION,
+            generator_version=made_by,
             page_count=image_info.get("page_count", 1),
             rendered_image=rendered_image,
             pdf_url=pdf_url,
@@ -311,8 +315,11 @@ class FloorPlanPipeline:
             _FP_INGESTION_DURATION, {**_labels, "step": "embed_index"}, _time.monotonic() - _t9
         )
 
-        # Step 10: write manifest to disk + Redis
+        # Step 10: write manifest to disk + Redis. The PDF's own reading is kept beside it:
+        # the registry joins it with the floor's CAD drawing and writes the result over the first,
+        # and a joined plan read back as the PDF's own would keep rooms that a new drawing drops.
         await self._write_manifest(manifest)
+        reading_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
 
         # Emit success metrics
         _prom_inc(_FP_INGESTION_TOTAL, {**_labels, "outcome": "success"})
@@ -335,6 +342,11 @@ class FloorPlanPipeline:
         d = self._manifest_dir / building_id
         d.mkdir(parents=True, exist_ok=True)
         return d / f"floor_{floor}.manifest.json"
+
+    def _reading_path(self, building_id: str, floor: int) -> Path:
+        """Where the PDF's own reading is kept, as the CAD pipeline keeps its own."""
+        path = self._manifest_path(building_id, floor)
+        return path.with_name(f"floor_{floor}.pdf_manifest.json")
 
     def _candidate_building_ids(self, building_id: str) -> List[str]:
         """Return [primary] + [aliases] to search for a manifest on disk.
@@ -516,6 +528,24 @@ class FloorPlanPipeline:
 
     # ── Step 8 Ontology linking ────────────────────────────────────────────────
 
+    async def rooms_of_the_model(self) -> List[Dict[str, Any]]:
+        """Every room and zone of the model, with its label and its zone id."""
+        import httpx
+
+        from shared.config import settings as _settings
+
+        async with httpx.AsyncClient(timeout=10) as client:
+            resp = await client.post(
+                f"{self._graphdb_url}/repositories/{_settings.GRAPHDB_REPOSITORY}",
+                headers={
+                    "Content-Type": "application/sparql-query",
+                    "Accept": "application/sparql-results+json",
+                },
+                content=_ROOMS_OF_THE_MODEL,
+            )
+        resp.raise_for_status()
+        return resp.json().get("results", {}).get("bindings", [])
+
     async def _link_ontology(self, spaces: List[Space], building_id: str, floor: int) -> List[str]:
         """Query GraphDB to populate ontology_iri on each space.
 
@@ -528,30 +558,9 @@ class FloorPlanPipeline:
         """
         warnings: List[str] = []
         try:
-            import httpx
-
-            from shared.config import settings as _settings
-
-            zone_ids = [s.zone_id for s in spaces if s.zone_id]
-            if not zone_ids:
+            if not any(s.zone_id for s in spaces):
                 return []
-
-            sparql = _build_zone_sparql(zone_ids[:60])
-            async with httpx.AsyncClient(timeout=10) as client:
-                resp = await client.post(
-                    f"{self._graphdb_url}/repositories/{_settings.GRAPHDB_REPOSITORY}",
-                    headers={
-                        "Content-Type": "application/sparql-query",
-                        "Accept": "application/sparql-results+json",
-                    },
-                    content=sparql,
-                )
-            if resp.status_code != 200:
-                warnings.append(f"Ontology linking: GraphDB returned {resp.status_code}")
-                return warnings
-
-            data = resp.json()
-            bindings = data.get("results", {}).get("bindings", [])
+            bindings = await self.rooms_of_the_model()
             zoneid_map: Dict[str, str] = {}
             label_map: Dict[str, str] = {}
             for b in bindings:
@@ -566,6 +575,7 @@ class FloorPlanPipeline:
                     label_map.setdefault(label, iri)
                 local = iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
                 label_map.setdefault(local, iri)
+            places = _place_index(bindings)
 
             linked = 0
             for space in spaces:
@@ -584,6 +594,9 @@ class FloorPlanPipeline:
                     )
                     if iri:
                         break
+                # The plan writes "1.01" where the model says "Room 1.01", or the other way
+                # round. The same reading as for a register's location column: one room, or none.
+                iri = iri or next((t for t in map(places.room, candidates) if t), None)
                 if iri:
                     space.ontology_iri = iri
                     linked += 1
@@ -1056,6 +1069,64 @@ def _attach_names_to_zones(zones: List[Space], named: List[Space]) -> List[Space
     return kept
 
 
+def _names_read_by_the_model(
+    spaces: List[Space], named: List[Space], text_blocks: List[Dict[str, Any]]
+) -> List[Space]:
+    """The rooms among the names a language model picked out of a plan's text.
+
+    The model is shown the words of the plan without their places, so the "Meeting room" written
+    under "1.02" comes back as a room of its own: a floor of six numbered rooms was read as
+    eleven. Each name is put back where the plan writes it. It is a room only if it stands
+    somewhere that is not beside a numbered room, and it is not already held under that name.
+    """
+    numbered = [s for s in spaces if not s.zone_id.startswith("fp.")]
+    held = {" ".join(s.label.casefold().split()) for s in spaces}
+    kept: List[Space] = []
+    for space in named:
+        name = " ".join(space.label.casefold().split())
+        if name in held:
+            continue
+        spots = [
+            b
+            for b in text_blocks
+            if b.get("centroid") and name in " ".join(b.get("text", "").casefold().split())
+        ]
+        alone = [
+            left
+            for b in spots
+            for left in _attach_names_to_zones(
+                numbered,
+                [
+                    space.model_copy(
+                        update={
+                            "centroid": NormalisedPoint(**b["centroid"]),
+                            "bbox": NormalisedBBox(**b["bbox"]) if b.get("bbox") else None,
+                        }
+                    )
+                ],
+            )
+        ]
+        if alone or not spots:
+            kept.append(alone[0] if alone else space)
+            held.add(name)
+    return kept
+
+
+def _place_index(bindings: List[Dict[str, Any]]) -> PlaceIndex:
+    """The model's rooms, keyed as a register's location column is."""
+    return PlaceIndex.from_rows(
+        "",
+        [
+            {
+                "place": b.get("zone", {}).get("value", ""),
+                "kind": KIND_SPACE,
+                "label": b.get("label", {}).get("value", ""),
+            }
+            for b in bindings
+        ],
+    )
+
+
 def _classify_types(spaces: List[Space]) -> List[Space]:
     """Rule-based type classification pass for any spaces still typed 'unknown'."""
     for space in spaces:
@@ -1077,24 +1148,18 @@ def _normalise_ids(spaces: List[Space], building_id: str, floor: int) -> List[Sp
     return spaces
 
 
-def _build_zone_sparql(zone_ids: List[str]) -> str:
-    """Candidate zones/rooms with their zoneId + label for manifest linking.
-
-    Fetches ALL located space-like individuals (Zone or Room closure) carrying
-    either an ``ontosage:zoneId`` or a label — the caller joins in Python.
-    Returning the superset beats an IN-filter that must anticipate every label
-    decoration a building might use.
-    """
-    return """
+#: Every zone and space (a lobby or a cafe is a space and no room), with its zoneId and label. All of them, and the join is made in Python:
+#: a filter by name would have to foresee every way in which a building decorates a label.
+_ROOMS_OF_THE_MODEL = """
 PREFIX brick: <https://brickschema.org/schema/Brick#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX ontosage: <http://ontosage.org/capabilities#>
-SELECT ?zone ?label ?zid WHERE {
+SELECT DISTINCT ?zone ?label ?zid WHERE {
     ?zone a ?type .
-    { ?type rdfs:subClassOf* brick:Zone . } UNION { ?type rdfs:subClassOf* brick:Room . }
+    { ?type rdfs:subClassOf* brick:Zone . } UNION { ?type rdfs:subClassOf* brick:Space . }
     OPTIONAL { ?zone rdfs:label ?label }
     OPTIONAL { ?zone ontosage:zoneId ?zid }
-} LIMIT 2000
+} LIMIT 20000
 """
 
 
@@ -1107,6 +1172,13 @@ def _sha256_file(path: Path) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _made_by(cfg: BuildingConfig) -> str:
+    """The version of the reading: this file and the building's settings for it."""
+    held = hashlib.sha256(Path(__file__).read_bytes())
+    held.update(cfg.model_dump_json().encode("utf-8"))
+    return f"{GENERATOR_VERSION}+{held.hexdigest()[:12]}"
 
 
 def _slugify(name: str) -> str:

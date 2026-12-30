@@ -255,7 +255,7 @@ async def look(
     if not held:
         return await tools._absent(book, match, quantity)
     points = [p for _said, _floor, p in held]
-    refused = await tools._refused_by_policy(points, 60 * 24 * (_DAYS_BEFORE + 1))
+    refused = await tools._refused_by_policy(points, 60 * 24 * (_DAYS_BEFORE + 1), 3600)
     if refused:
         return refused
     # Whole hours, so that an hour is held against the same hour of the days before.

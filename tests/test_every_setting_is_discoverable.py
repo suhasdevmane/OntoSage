@@ -65,19 +65,6 @@ _READER_GLOBS = ("*.py", "*.js", "*.jsx", "*.sh")
 #: Names read by nothing in this repository, measured 2026-09-12. CLOSED — adding to it
 #: means adding a setting nobody can use, and that needs a reason in writing.
 _READ_BY_NOTHING: Dict[str, str] = {
-    # An onboarding-wizard demo target. The wizard's "test connection" step takes these
-    # through its FORM, not the environment, so the lines are an example to copy rather
-    # than configuration the process reads.
-    "DEMO_EXTERNAL_HOST": "onboarding demo, entered through the admin form",
-    "DEMO_EXTERNAL_PORT": "onboarding demo, entered through the admin form",
-    "DEMO_EXTERNAL_USER": "onboarding demo, entered through the admin form",
-    "DEMO_EXTERNAL_PASSWORD": "onboarding demo, entered through the admin form",
-    "DEMO_EXTERNAL_DATABASE": "onboarding demo, entered through the admin form",
-    "WIZTEST_HOST": "datasource-wizard test target, entered through the admin form",
-    "WIZTEST_PORT": "datasource-wizard test target, entered through the admin form",
-    "WIZTEST_USER": "datasource-wizard test target, entered through the admin form",
-    "WIZTEST_PASSWORD": "datasource-wizard test target, entered through the admin form",
-    "WIZTEST_DATABASE": "datasource-wizard test target, entered through the admin form",
     # Qdrant collection names are derived per building (`documents_<bldg>` etc.), so these
     # four could never have taken effect.
     "QDRANT_DOCS_COLLECTION": "superseded — collections are derived per building",
@@ -315,7 +302,7 @@ def test_the_host_prerequisites_are_named():
     head = readme.split(marker, 1)[1].split("\n## ", 1)[0].lower()
     for required in ("mysql", "3306", "ollama", ".env"):
         assert required in head, f"the Prerequisites section does not mention {required}"
-    assert "commented out" in head or "not yet the whole truth" in head, (
+    assert "without it every question about readings returns no rows" in head, (
         "the section does not say WHY MySQL is a host prerequisite, so a reader cannot tell "
         "it apart from an optional extra"
     )

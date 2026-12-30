@@ -1,28 +1,52 @@
 # Where the readings of {NAME} are kept.
 #
 # The name of each entry is what a sensor says in the model: ref:storedAt bldg:readings
-# Copy the entry for each further table or database. Passwords stay in the .env file.
+#
+# "readings" is a table that OntoSage keeps itself. It is there from the first start, empty, and
+# takes the exports you send on the Readings page of the console (or with
+# python scripts/load_readings.py {ID} <the files>).
+#
+# A database you already have is read where it is, and nothing is copied. Add it on the Databases
+# page of the console, or as an entry here like the second one. Passwords stay in the .env file.
 #
 # type:    mysql, postgresql or timescaledb (or cassandra, see docs/ADDING_A_DATA_SOURCE.md)
 # schema:  narrow = one row for each reading (sensor id, time, value)
 #          wide   = one column for each sensor, named by the sensor's id; leave out columns:
 # columns: what your table calls the three. A sensor's id is the one your own system uses
 #          (AHU-1/SAT, 3001, a UUID) and is what ref:hasTimeseriesId says in the model.
+# nature:  real = measured in the building, synthetic = made up for a demonstration. The console
+#          shows which, and an answer says it of the readings it was made from.
 # Times are read as UTC.
-#
-# Readings in exported files instead: python scripts/load_readings.py {ID} <the files>
 
 databases:
   readings:
-    type: mysql
-    host: ${MYSQL_HOST:-host.docker.internal}
-    port: ${MYSQL_PORT:-3306}
-    database: ${MYSQL_DATABASE:-{DATABASE}}
-    user: ${MYSQL_USER:-ontosage}
-    password: ${MYSQL_PASSWORD}
+    type: postgresql
+    nature: real
+    host: ${POSTGRES_USER_HOST:-postgres-user-data}
+    port: ${POSTGRES_USER_PORT:-5432}
+    database: {ID}_readings
+    user: ${POSTGRES_USER_USER:-ontobot}
+    password: ${POSTGRES_USER_PASSWORD}
     table: sensor_readings
     schema: narrow
     columns:
       uuid: uuid            # the column with the id that ref:hasTimeseriesId gives
       timestamp: datetime
       value: value
+
+  # Your own database. Take away the marks, name it in building.yaml under storage, and fill in
+  # MYSQL_HOST, MYSQL_USER and MYSQL_PASSWORD in the .env file.
+  # bms:
+  #   type: mysql
+  #   nature: real
+  #   host: ${MYSQL_HOST:-host.docker.internal}
+  #   port: ${MYSQL_PORT:-3306}
+  #   database: ${MYSQL_DATABASE:-{DATABASE}}
+  #   user: ${MYSQL_USER:-ontosage}
+  #   password: ${MYSQL_PASSWORD}
+  #   table: sensor_readings
+  #   schema: narrow
+  #   columns:
+  #     uuid: uuid
+  #     timestamp: datetime
+  #     value: value

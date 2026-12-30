@@ -27,9 +27,11 @@ _NUMBERS = {
         "zero one two three four five six seven eight nine ten eleven twelve".split()
     )
 }
+#: "In the week after New Year" is a week of its own, and not the seven days from today.
 _IN_SO_MANY_RE = re.compile(
     rf"\b(?:next|coming|within|in|over)\s+(?:the\s+)?(?:next\s+|coming\s+)?(?P<n>\d{{1,3}}|{'|'.join(_NUMBERS)}|"
-    r"an?|couple\s+of|few)?\s*(?P<unit>day|week|fortnight|month|quarter|year)s?\b",
+    r"an?|couple\s+of|few)?\s*(?P<unit>day|week|fortnight|month|quarter|year)s?\b"
+    r"(?!\s+(?:after|before|of|beginning|starting|commencing|following)\b)",
     re.IGNORECASE,
 )
 _THIS_RE = re.compile(

@@ -86,6 +86,7 @@ class _FakeConn:
                 result_summary,
                 carry_forward,
                 evidence,
+                outcome,
             ) = args
             self.rows.append(
                 {
@@ -98,6 +99,7 @@ class _FakeConn:
                     "result_summary": result_summary,
                     "carry_forward": carry_forward,
                     "evidence": evidence,
+                    "outcome": outcome,
                 }
             )
         elif "DELETE FROM turn_memory" in sql:

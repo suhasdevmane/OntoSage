@@ -484,24 +484,12 @@ DATASOURCE_TOGGLES_ENABLED=true
 ADMIN_USERNAME=admin@ontosage
 ADMIN_PASSWORD=CHANGE-ME-strong-admin-password-12-chars-min
 
-# ── Added via admin console ──
-DEMO_EXTERNAL_HOST=demo-mysql
-DEMO_EXTERNAL_PORT=3306
-DEMO_EXTERNAL_USER=demo
-DEMO_EXTERNAL_PASSWORD=CHANGE-ME-demo-external-password
-DEMO_EXTERNAL_DATABASE=demodb
 
 
 PIPELINE_API_KEY=CHANGE-ME-your-own-pipeline-key
 # ROADMAP-009 WS-4 measurement toggle
 CAPABILITIES_TTL_FIRST=true
 
-# ── Added via admin console ──
-WIZTEST_HOST=host.docker.internal
-WIZTEST_PORT=3306
-WIZTEST_USER=ontosage
-WIZTEST_PASSWORD=CHANGE-ME-wiztest-password
-WIZTEST_DATABASE=sensordb
 COMPOSE_PROJECT_NAME=ontosage_bldg3
 
 OLLAMA_KEEP_ALIVE=30m
@@ -524,12 +512,12 @@ LLM_TIMEOUT_S=180
 TRUST_FORWARDED_USER=true
 FORWARDED_USER_HEADER=X-OpenWebUI-User-Email
 
-# Shared accounts with Open WebUI. An account the admin creates in OntoSage is also created
-# in Open WebUI with the same email and password. Open WebUI's internal URL is the default.
-# OPENWEBUI_ADMIN_EMAIL must be an existing Open WebUI ADMIN account (the first user who
-# signs up in Open WebUI becomes admin). Blank = no sync; the account is then created in
-# OntoSage only. Set the password here yourself; nothing in this repo supplies one.
-# A password changed later in Open WebUI is NOT copied back to OntoSage.
+# One set of accounts for the console and the chat (Open WebUI). The chat makes its admin from
+# these two at its first start; an account created, given a password or deleted in the console is
+# then treated the same in the chat. scripts/new_building.py and scripts/use_building.py fill them
+# in. A chat that has accounts already keeps them: give the address and password of its admin.
+# Blank = the chat keeps its own accounts, and the first person to sign up there is its admin.
+# A password that somebody changes in the chat is NOT copied back to OntoSage.
 OPENWEBUI_URL=http://open-webui:8080
 OPENWEBUI_ADMIN_EMAIL=
 OPENWEBUI_ADMIN_PASSWORD=

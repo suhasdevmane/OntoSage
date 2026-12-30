@@ -1,21 +1,20 @@
-# 1. Drop in the TTL
-cp /path/to/newbuilding.ttl input/bldg2.ttl
+# How to get started
 
-# 2. Create building config
-cp config/buildings/bldg1.yaml config/buildings/bldg2.yaml
-# edit: id, name, namespace, prefix, abox_file, db.host, db.database
+| You want to | Read |
+|---|---|
+| Set up your own building, in the browser | [Set up a new building](https://suhasdevmane.github.io/docs/new-building/) |
+| Set up your own building with files and commands | [BUILDING_ONBOARDING.md](./BUILDING_ONBOARDING.md) |
+| Look around a building that is ready | [Quick start](https://suhasdevmane.github.io/docs/quickstart/) |
+| Ask questions in the chat | [Using OntoSage](https://suhasdevmane.github.io/docs/using-ontosage/), [USER_GUIDE.md](./USER_GUIDE.md) |
 
-# 3. Set building identity + DB secrets in .env
-echo "BUILDING_ID=bldg2" >> .env
-echo "DB_HOST=192.168.1.10" >> .env
+In short:
 
-# 4. Start everything
+```bash
+python scripts/new_building.py riverside --name "Riverside House" --timezone Europe/London
+docker compose down                       # only if a building is running
+python scripts/use_building.py riverside
 docker compose up -d
-# bootstrap runs, orchestrator waits, then system is live
+```
 
-# When you're ready to try a new building later, the operator workflow will be:
-
-### 1. cp new_building.ttl input/
-### 2. cp config/buildings/bldg2.yaml config/buildings/bldg3.yaml # → edit with the new building's namespace and DB creds
-### 3. Set BUILDING_ID=bldg3 in .env
-### 4. docker compose up — bootstrap handles the rest automatically
+Then open `http://127.0.0.1:3001`, sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from `.env`, and follow
+**Get started**.

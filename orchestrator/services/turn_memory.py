@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from orchestrator.services import session_summary
 from orchestrator.services.session_summary import TurnNote
+from orchestrator.services.unanswered import outcome_of
 from shared.models import ConversationState
 from shared.utils import get_logger
 
@@ -72,8 +73,8 @@ class TurnMemoryService:
                     """
                     INSERT INTO turn_memory
                         (conversation_id, user_id, turn_index, user_query,
-                         intent, entities, result_summary, carry_forward, evidence)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                         intent, entities, result_summary, carry_forward, evidence, outcome)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                     """,
                     state.conversation_id,
                     state.user_id or "",
@@ -88,6 +89,8 @@ class TurnMemoryService:
                     # a forecast follow-up ("now plot that") silently loses its state.
                     json.dumps(self._extract_carry_forward(state), default=str),
                     self._extract_evidence(state),
+                    outcome_of(state.intermediate_results, self._extract_result_summary(state))
+                    or None,
                 )
                 logger.info(
                     f"[turn_memory] saved turn {turn_index} " f"for conv={state.conversation_id}"

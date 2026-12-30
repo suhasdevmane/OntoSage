@@ -89,10 +89,30 @@ def asks_what_is_usual(question: str) -> bool:
     )
 
 
+#: "Monday 14 December", "14 December, a Monday", "Monday the 14th": the date says which one.
+_DAY_OF_A_DATE_RE = re.compile(
+    r"\b(?:"
+    + "|".join(_DAYS)
+    + r")s?\b,?\s+(?:the\s+)?(?:\d{4}-\d\d-\d\d|\d{1,2}(?:st|nd|rd|th)?\b(?!\s*"
+    r"(?::|[ap]\.?m\b|o['\u2019]?clock))|(?:" + "|".join(m for m in _MONTHS if m) + r")\s+\d)",
+    re.IGNORECASE,
+)
+
+
+def _weekdays_alone(question: str) -> List[str]:
+    """The weekdays a question names without the date of any of them.
+
+    With "from Monday 14 December to Sunday 20 December" the model was also told that the Monday
+    before today was the 28th, and it looked that week up.
+    """
+    alone = _DAY_OF_A_DATE_RE.sub(" ", question or "")
+    return list(dict.fromkeys(m.lower() for m in _DAY_RE.findall(alone)))
+
+
 def weekdays_to_come(question: str, now: datetime) -> List[Tuple[str, datetime]]:
     """Each weekday a question names, with the next one after today."""
     out = []
-    for name in dict.fromkeys(m.lower() for m in _DAY_RE.findall(question or "")):
+    for name in _weekdays_alone(question):
         ahead = (_DAYS.index(name) - now.weekday()) % 7 or 7
         out.append((name.title(), now + timedelta(days=ahead)))
     return out
@@ -291,8 +311,7 @@ def dates_named(question: str, now: datetime) -> str:
     """The dates around now of each weekday and each month without a year a question names."""
     said: List[str] = []
     # Told the date of "a normal Wednesday", the model read that one Wednesday (BUG-1979).
-    days = [] if asks_what_is_usual(question) else _DAY_RE.findall(question or "")
-    for name in dict.fromkeys(m.lower() for m in days):
+    for name in [] if asks_what_is_usual(question) else _weekdays_alone(question):
         back = (now.weekday() - _DAYS.index(name)) % 7 or 7
         last, coming = now - timedelta(days=back), now + timedelta(days=7 - back)
         if back == 7:

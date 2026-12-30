@@ -94,8 +94,19 @@ services:
       - OLLAMA_BASE_URL=http://ollama-deepseek-r1:11434
       - OPENAI_API_BASE_URL=http://ontosage-orchestrator:8000/v1
       - OPENAI_API_KEY=${PIPELINE_API_KEY}
-      # External access via Cloudflare Tunnel → talk2futurebuildings.systems
-      - WEBUI_URL=https://talk2futurebuildings.systems
+      # The address people open the chat at. Set it in .env when it is reached from outside.
+      - WEBUI_URL=${WEBUI_URL:-http://localhost:3000}
+      # Signs the chat's sessions. Without it the chat made a new one whenever its container was
+      # made anew, and everybody was signed out.
+      - WEBUI_SECRET_KEY=${WEBUI_SECRET_KEY:-}
+      # The chat makes its first account, its admin, from these at the first start. Without them
+      # whoever opens the chat first becomes its admin. Accounts are then made in the console.
+      - WEBUI_ADMIN_EMAIL=${OPENWEBUI_ADMIN_EMAIL:-}
+      - WEBUI_ADMIN_PASSWORD=${OPENWEBUI_ADMIN_PASSWORD:-}
+      - WEBUI_ADMIN_NAME=${ADMIN_USERNAME:-Admin}
+      # The questions on the chat's empty page. Its own were about options trading and the Roman
+      # Empire. These suit any building; they are taken over when a building starts the first time.
+      - 'DEFAULT_PROMPT_SUGGESTIONS=[{"title":["What is in this building?","rooms, floors and equipment"],"content":"What can you tell me about this building?"},{"title":["Is it open today?","opening hours and closures"],"content":"Is the building open today, and until when?"},{"title":["Which room is warmest","and which is coldest"],"content":"Which room is the warmest right now, and which is the coldest?"},{"title":["Show me a chart","of the last seven days"],"content":"Show a chart of the average temperature in the building over the last seven days"},{"title":["What still has to be done?","open jobs and checks"],"content":"Which maintenance jobs are still open?"},{"title":["Something is broken","how to report it"],"content":"How do I report a fault in the building?"}]'
       - ENABLE_WEBSOCKET_SUPPORT=true
       - ENABLE_SIGNUP=true            # allow self-registration (see README: tester onboarding)
       - DEFAULT_USER_ROLE=user        # without this new accounts land in 'pending' and cannot chat
@@ -106,11 +117,18 @@ services:
       # tags, autocomplete) were sent to the only model -- the OntoSage pipeline -- as if a person
       # had asked them ("### Task: Suggest 3-5 relevant follow-up questions..."): a full pipeline
       # turn between every answer, stored in turn_memory, and suggestion chips that could tell a
-      # participant what to ask. Off. A chat is then titled with its first message.
-      - ENABLE_TITLE_GENERATION=false
+      # participant what to ask. Off, but for titles: with those off the chat named every new
+      # conversation by its answer ("<details> <summary>Pipeline st..."). OntoSage names it by its
+      # first question, without asking the building (orchestrator/services/chat_chores.py).
+      - ENABLE_TITLE_GENERATION=true
+      # The version above is the one tested: no notice that asks an administrator to update it.
+      - ENABLE_VERSION_UPDATE_CHECK=false
       - ENABLE_FOLLOW_UP_GENERATION=false
       - ENABLE_TAGS_GENERATION=false
       - ENABLE_AUTOCOMPLETE_GENERATION=false
+      # Answers come from what the building holds, not from a file added to a message. Files are
+      # added in the console.
+      - USER_PERMISSIONS_CHAT_FILE_UPLOAD=False
     networks:
       - ontobot-agentic
     restart: unless-stopped
@@ -277,7 +295,7 @@ services:
       # STATIC_BASE_URL: base URL for floor plan PDF/PNG links embedded in chat responses.
       # ⚠️  Must point to the Nginx file-server (port 8080), NOT the orchestrator (port 8000).
       # For local dev:        http://localhost:8080
-      # For public deployment: https://talk2futurebuildings.systems
+      # For public deployment: the address people reach it at, such as https://ask.example.org
       - STATIC_BASE_URL=${STATIC_BASE_URL:-http://localhost:8080}
     depends_on:
       redis:

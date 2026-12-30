@@ -76,6 +76,27 @@ def test_apply_env_updates_in_place_preserving_comments(tmp_path):
     assert "OPENAI_API_KEY=sk-realsecret" in text
 
 
+def test_a_setting_sent_unchanged_is_not_reported_as_changed(tmp_path):
+    """The AI & Models form sends every field, and asked for new containers for one of them."""
+    p = tmp_path / ".env"
+    p.write_text("MODEL_PROVIDER=hosted\nEMBEDDING_PROVIDER=local   # or openai\n", "utf-8")
+    said = ac.apply_env({"MODEL_PROVIDER": "local", "EMBEDDING_PROVIDER": "local"}, p)
+    assert said["updated"] == ["MODEL_PROVIDER"] and said["skipped"] == ["EMBEDDING_PROVIDER"]
+    assert "EMBEDDING_PROVIDER=local   # or openai" in p.read_text("utf-8")
+
+
+def test_a_form_can_show_what_waits_for_a_restart(tmp_path, monkeypatch):
+    """The page showed the old model after a save, and saving again took the choice back."""
+    from types import SimpleNamespace
+
+    p = tmp_path / ".env"
+    p.write_text("MODEL_PROVIDER=local  # was hosted\nOLLAMA_MODEL=m1\nOPENAI_MODEL=\n", "utf-8")
+    monkeypatch.setattr(ac, "env_path", lambda: p)
+    runs = SimpleNamespace(MODEL_PROVIDER="hosted", OLLAMA_MODEL="m1", OPENAI_MODEL="gpt")
+    names = {n.lower(): n for n in ("MODEL_PROVIDER", "OLLAMA_MODEL", "OPENAI_MODEL")}
+    assert ac.waiting_for_a_restart(names, runs) == {"model_provider": "local"}
+
+
 def test_apply_env_skips_masked_secret(tmp_path):
     p = _env(tmp_path)
     ac.apply_env({"OPENAI_API_KEY": ac.MASK, "REDIS_HOST": "x"}, p)
@@ -102,6 +123,33 @@ def test_apply_env_rejects_invalid_key(tmp_path):
     summary = ac.apply_env({"bad key!": "x"}, p)
     assert any("invalid name" in s for s in summary["skipped"])
     assert "bad key!" not in p.read_text(encoding="utf-8")
+
+
+def test_a_value_is_read_back_as_it_was_typed(tmp_path):
+    from shared.saved_settings import value_of
+
+    p = _env(tmp_path)
+    for typed, stands in (
+        ("pa$$w0rd", "'pa$$w0rd'"),
+        ("a #b", "'a #b'"),
+        ("${REDIS_HOST}", "${REDIS_HOST}"),  # one setting names another, on purpose
+        ("a#b", "a#b"),
+        ("'ready'", "'ready'"),
+    ):
+        ac.apply_env({"MYSQL_PASSWORD": typed}, p)
+        line = next(x for x in p.read_text(encoding="utf-8").splitlines() if "MYSQL_P" in x)
+        assert line == f"MYSQL_PASSWORD={stands}"
+        assert value_of(line.split("=", 1)[1]) == typed.strip("'")
+    said = ac.apply_env({"MYSQL_PASSWORD": "it's $5"}, p)
+    assert said["refused"] and not said["updated"] and "'ready'" in p.read_text(encoding="utf-8")
+
+
+def test_a_remark_beside_a_value_is_no_part_of_it_and_stays(tmp_path):
+    p = tmp_path / ".env"
+    p.write_text("LIMIT=8   # how many at once\n", encoding="utf-8")
+    assert ac.read_env(p)[0]["value"] == "8"
+    ac.apply_env({"LIMIT": "9"}, p)
+    assert p.read_text(encoding="utf-8") == "LIMIT=9   # how many at once\n"
 
 
 # ── databases ─────────────────────────────────────────────────────────────────
@@ -143,6 +191,24 @@ def test_add_database_writes_overlay_and_env(db_env):
     # appears in read_databases as custom
     dbs = {d["key"]: d for d in ac.read_databases()}
     assert dbs["warehouse1"]["source"] == "custom"
+
+
+def test_readings_are_called_neither_real_nor_made_up_until_the_building_says(db_env):
+    # A manager's own exports were shown as "synthetic", because nothing was declared of them.
+    ac.add_database("unsaid", "postgresql", "h", "5432", "u", "p", "d")
+    ac.add_database("measured", "postgresql", "h", "5432", "u", "p", "d", nature="Real")
+    held = {d["key"]: d["nature"] for d in ac.read_databases()}
+    assert (held["unsaid"], held["measured"]) == ("", "real")
+    with pytest.raises(ValueError, match="nature"):
+        ac.add_database("other", "postgresql", "h", "5432", "u", "p", "d", nature="maybe")
+
+
+def test_the_store_of_a_new_building_holds_what_was_measured():
+    template = Path(__file__).resolve().parents[1] / "config/building_template"
+    text = (template / "database_registry.yaml").read_text(encoding="utf-8")
+    for name in ("ID", "NAME", "DATABASE"):
+        text = text.replace("{" + name + "}", "mill")
+    assert yaml.safe_load(text)["databases"]["readings"]["nature"] == "real"
 
 
 def test_add_database_rejects_duplicate(db_env):

@@ -54,6 +54,39 @@ _FORBIDDEN_KEYWORDS = [
 ]
 
 
+async def make_store(
+    host: str, port: int, user: str, password: str, database: str, table: str, columns: Columns
+) -> None:
+    """Make the database and the empty table of a store that the system keeps itself.
+
+    Only for the server that the system runs (its accounts are in another database there): so a
+    building whose readings come as exported files needs no database server of its own.
+    """
+    if not (re.fullmatch(r"\w+", database) and re.fullmatch(r"\w+", table)):
+        raise ValueError("the names of a database and a table are letters, digits and underscores")
+    said = {"host": host, "port": port, "user": user, "password": password, "server_settings": _UTC}
+    try:
+        conn = await asyncpg.connect(database=database, **said)
+    except asyncpg.InvalidCatalogNameError:
+        first = await asyncpg.connect(database=settings.POSTGRES_USER_DB, **said)
+        try:
+            await first.execute(f'CREATE DATABASE "{database}"')
+        except asyncpg.DuplicateDatabaseError:
+            pass  # another worker was first
+        finally:
+            await first.close()
+        logger.info(f"PostgreSQLAdapter: made the database {database} for readings")
+        conn = await asyncpg.connect(database=database, **said)
+    try:
+        await conn.execute(
+            f'CREATE TABLE IF NOT EXISTS "{table}" ("{columns.uuid}" TEXT NOT NULL, '
+            f'"{columns.timestamp}" TIMESTAMP NOT NULL, "{columns.value}" DOUBLE PRECISION, '
+            f'PRIMARY KEY ("{columns.uuid}", "{columns.timestamp}"))'
+        )
+    finally:
+        await conn.close()
+
+
 class PostgreSQLAdapter(DatabaseAdapter):
     """
     PostgreSQL / TimescaleDB adapter using asyncpg.
@@ -76,6 +109,19 @@ class PostgreSQLAdapter(DatabaseAdapter):
         self._dsn = dsn or self._build_dsn(host, port, user, password, database)
         self._table = table
         self._own = columns
+        ours = host == settings.POSTGRES_USER_HOST and database != settings.POSTGRES_USER_DB
+        #: How to make this store, when it is on the server that the system itself runs.
+        self._make: Optional[Dict[str, Any]] = None
+        if ours and table and columns and database:
+            self._make = {
+                "host": host,
+                "port": port or settings.POSTGRES_USER_PORT,
+                "user": user or settings.POSTGRES_USER_USER,
+                "password": password or settings.POSTGRES_USER_PASSWORD,
+                "database": database,
+                "table": table,
+                "columns": columns,
+            }
         self._pool: Optional[asyncpg.Pool] = None
         self._schema_cache: Optional[SchemaInfo] = None
         self._columns_cache: Optional[Set[str]] = None
@@ -120,6 +166,8 @@ class PostgreSQLAdapter(DatabaseAdapter):
     async def connect(self) -> None:
         """Create asyncpg connection pool."""
         try:
+            if self._make:
+                await make_store(**self._make)
             self._pool = await asyncpg.create_pool(
                 self._dsn, min_size=1, max_size=5, server_settings=_UTC
             )

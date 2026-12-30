@@ -445,6 +445,10 @@ def test_output_names_are_not_mistaken_for_shared_schema():
     assert names, "output_names produced nothing, so no name was tested against the filter"
     for name in names.values():
         assert not _looks_like_schema(name), name
+    for name in ("b_source_precedence.ttl", "b_forecast_skill.ttl", "directory.ttl"):
+        assert not _looks_like_schema(name), name  # "rec" inside a word
+    for name in ("Brick_v1.4.ttl", "rec.ttl", "REC-core_4.0.ttl", "s223.ttl", "own_schema.ttl"):
+        assert _looks_like_schema(name), name
 
 
 # ── room capacity ───────────────────────────────────────────────────────────────────────────

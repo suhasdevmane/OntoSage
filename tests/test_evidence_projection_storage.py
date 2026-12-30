@@ -108,6 +108,12 @@ def _state_with_record(record: dict) -> ConversationState:
     )
 
 
+def _given(insert, column: str):
+    """What an INSERT gives a column, found by the column's name and not by its place."""
+    columns = insert.args[0].split("(", 1)[1].split(")", 1)[0].replace("\n", " ").split(",")
+    return insert.args[1 + [c.strip() for c in columns].index(column)]
+
+
 @pytest.mark.asyncio
 async def test_save_turn_writes_the_projection_to_the_evidence_column():
     from orchestrator.services.turn_memory import TurnMemoryService
@@ -128,7 +134,7 @@ async def test_save_turn_writes_the_projection_to_the_evidence_column():
     insert = [c for c in conn.execute.call_args_list if "INSERT INTO turn_memory" in c.args[0]]
     assert len(insert) == 1
     assert "evidence" in insert[0].args[0].split("VALUES")[0]
-    stored = json.loads(insert[0].args[-1])
+    stored = json.loads(_given(insert[0], "evidence"))
     assert stored["sources_total"] == 40
     assert len(stored["sources"]) == 25
 
@@ -152,7 +158,7 @@ async def test_save_turn_stores_null_when_the_turn_carries_no_record():
     await TurnMemoryService(pool=pool).save_turn(state)
 
     insert = [c for c in conn.execute.call_args_list if "INSERT INTO turn_memory" in c.args[0]]
-    assert insert[0].args[-1] is None
+    assert _given(insert[0], "evidence") is None
 
 
 def test_schema_adds_the_evidence_column_idempotently():

@@ -1,5 +1,10 @@
 # {NAME}: what to put in this folder
 
+Everything here can be done in the console instead: start the building (last section), open
+http://127.0.0.1:3001 and follow Get started. The pages Files, Model from lists, Records, Readings,
+Opening hours and Access rules write the same files as this folder holds, check each one before it
+is kept, and keep the version before.
+
 Fill in the folder from the top. Each part makes more questions answerable, and the system says so
 when a question needs a part that is missing. No program code has to change.
 
@@ -24,32 +29,35 @@ it cost and what it saved, which no meter can tell.
 This lists what was understood of the files and what to put right, the worst first. It needs no
 running service and changes nothing. Run it again after every change.
 
-## Readings in exported files
+## Readings
 
-A database that already holds the readings is read where it is: `database_registry.yaml` names its
-table and columns. Exports from a building management system are loaded once:
+Exports from a building management system go into a table that the system keeps itself. It is there
+from the first start. Send them on the Readings page of the console, or load them here:
 
     python scripts/load_readings.py {ID} exports/          # says what it understood
     python scripts/load_readings.py {ID} exports/ --go     # loads it
 
 It reads CSV and Excel in the usual layouts, turns local time into UTC and converts units.
+
+A database that already holds the readings is read where it is, and nothing is copied: add it on the
+Databases page, or in `database_registry.yaml`, which has an example.
 `docs/ADDING_A_DATA_SOURCE.md` has the details.
 
 ## Start it
 
-1. Fill in `.env.{ID}` (it is never added to git):
-   - the database with the readings: `MYSQL_HOST`, `MYSQL_USER`, `MYSQL_PASSWORD`, or the names your
-     `database_registry.yaml` uses;
-   - the language model: `MODEL_PROVIDER=hosted` with `HOSTED_LLM_BASE_URL`, `HOSTED_LLM_API_KEY` and
-     `HOSTED_LLM_MODEL` for any service that speaks the OpenAI protocol, `openai` with
-     `OPENAI_API_KEY`, or `local` for a model in Ollama on this computer.
+1. `python scripts/use_building.py {ID}` makes this the active building and names anything that is
+   still to be filled in. Only one building is active at a time; the one before is put back in its
+   own folder. If one is running, stop it first with `docker compose down`.
+2. `docker compose up -d`. The first start builds the images: it downloads several gigabytes and
+   takes ten minutes or more.
+3. Open the console at http://127.0.0.1:3001 and go on with Get started. You sign in with
+   `ADMIN_USERNAME` and `ADMIN_PASSWORD` from the `.env` file. The questions are asked at
+   http://127.0.0.1:3000.
 
-   The system's own passwords are filled in already, each a random one. `ADMIN_USERNAME` and
-   `ADMIN_PASSWORD` are what you sign in to the console with.
-2. `python scripts/use_building.py {ID}` makes this the active building and names what is still to be
-   filled in. Only one building is active at a time; the one before is put back in its own folder.
-3. `docker compose up -d`, then open the console at `/admin`, tab Onboarding. The first start
-   builds the images: it downloads several gigabytes and takes ten minutes or more.
+The `.env` file (`.env.{ID}` while another building is active, and never added to git) is filled in
+already. The system's own passwords are random ones. The language model is the one this computer
+used for another building, or a model in Ollama on this computer. Another one is chosen on the
+AI & Models page: any service that speaks the OpenAI protocol, OpenAI itself, or Ollama.
 
 No readings are made up for this building. The demonstration publisher, which writes invented
 readings into a database, is switched off in `docker-compose.{ID}.yml`.

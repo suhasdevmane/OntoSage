@@ -109,6 +109,27 @@ def test_a_chart_has_the_figures_the_lookup_returned_and_shows_its_gaps(box):  #
     assert spec["ticks"][0] == (0, "00:00") and len(spec["ticks"]) <= 9
 
 
+@pytest.mark.parametrize(
+    "shown, part, said",
+    [
+        ("average", [], ""),
+        ("average", [2], "; Fri 14 Aug in part only"),
+        ("average", [0, 2], "; Wed 12 Aug and Fri 14 Aug in part only"),
+        ("total", [2], "; the lighter column is not a whole one"),
+        ("total", [0, 2], "; the lighter columns are in part"),
+    ],
+)
+def test_a_part_of_a_day_is_named_in_the_words_of_what_is_drawn(shown, part, said):
+    """A line of seven days was said to have a lighter column."""
+    last = {
+        "place": "Room 1", "quantity": "temperature", "unit": "°C", "every": "day",
+        "shown": shown, "basis": "", "y": [20.0, 21.0, 19.0], "in_part": part,
+        "at": ["2026-08-12T00:00", "2026-08-13T00:00", "2026-08-14T00:00"],
+    }  # fmt: skip
+    under = drawn._lines([step("read_over_time", {"_to_draw": last})], last)["under"]
+    assert under == f"{shown} for each day, 12 Aug 2026 to 14 Aug 2026{said}"
+
+
 def test_nothing_is_added_to_a_result_when_no_chart_is_wanted(box):  # noqa: F811
     slices = [Bucket(i, 6, 20.0) for i in range(24)]
     toolbox = box(Reader(buckets={"00000001": slices}))
@@ -287,6 +308,23 @@ def test_the_words_beside_a_picture_do_not_draw_it_again():
     assert drawn.words_beside(text, {"text": "The chart could not be drawn"}) == text
     # Nothing but a table: better a table than no words.
     assert drawn.words_beside(table, {"media": {"data": "x"}}) == table
+
+
+def test_the_shape_of_a_line_is_left_to_the_chart_that_shows_it():
+    """ "A steady plateau around 24-25 °C" stood over a chart that rises and falls every day."""
+    drawn_one = {"media": {"data": "x"}}
+    text = (
+        "The highest was 25.0 °C on 17 December at 13:00 and the lowest 18.35 °C. The chart would "
+        "display a gradual rise in the first days, a steady plateau around 24–25 °C in the middle "
+        "of the week, and a decline toward the end."
+    )
+    kept = "The highest was 25.0 °C on 17 December at 13:00 and the lowest 18.35 °C."
+    assert drawn.words_beside(text, drawn_one) == kept
+    assert drawn.words_beside("It shows a clear decline.", drawn_one) == "Here is the chart."
+    # A change that is a figure stays, and so does every word when there is no chart to look at.
+    fell = "It fell by 2.61 °C from the first third to the last."
+    assert drawn.words_beside(fell, drawn_one) == fell
+    assert drawn.words_beside(text, {"text": "The chart could not be drawn"}) == text
 
 
 def test_a_file_that_was_not_made_is_not_handed_over():

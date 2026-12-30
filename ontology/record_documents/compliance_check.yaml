@@ -1,0 +1,56 @@
+# Register of checks that are due -> ontosage:ComplianceCheck
+#
+# Ships with the ONTOLOGY, not with any building.
+#
+# WHY THIS EXISTS
+# ---------------
+# "Which compliance checks are overdue?" was answered from ontosage:ComplianceCheck since V5, and
+# the only ways to give a building any were a script that invents them and a hand-written .ttl
+# file. A building manager keeps these dates in a spreadsheet: one row for each time a check is
+# due, with the day it was done once it has been.
+#
+# ONE ROW IS ONE DUE DATE, NOT ONE KIND OF CHECK. "When was the fire alarm last tested?" needs the
+# test that was done and the next one that is not, and a single row that is overwritten each time
+# can answer only one of the two.
+#
+# due_on is a dateTime because the TBox says so and the comparison with "now" is made in SPARQL,
+# where a date and a dateTime do not compare. A day without a time is taken as that day.
+record_type: compliance_check
+class: ontosage:ComplianceCheck
+iri_template: "compliancecheck/{ref}"
+label_column: check
+
+columns:
+  ref:
+    predicate: ontosage:recordId
+    datatype: xsd:string
+    required: true
+  check:
+    predicate: rdfs:label
+    datatype: xsd:string
+    required: true
+  due_on:
+    predicate: ontosage:dueDate
+    datatype: xsd:dateTime
+    required: true
+  completed_on:
+    predicate: ontosage:completedDate
+    datatype: xsd:dateTime
+  responsible_role:
+    predicate: ontosage:responsibleRole
+    datatype: xsd:string
+    required: true
+  location:
+    predicate: ontosage:locationText
+    link: located_in
+    datatype: xsd:string
+  status:
+    predicate: ontosage:recordStatus
+    datatype: xsd:string
+    required: true
+    values:
+      open: ["Open", "Due", "Not done"]
+      done: ["Done", "Completed", "Passed"]
+  note:
+    predicate: rdfs:comment
+    datatype: xsd:string

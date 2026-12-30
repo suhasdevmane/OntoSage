@@ -136,7 +136,7 @@ orchestrator/
 │   ├── input_validators.py         # V3 — schema validators for all per-building optional files
 │   └── …
 ├── auth_manager.py                 # Argon2id + Redis sessions (see Known limitations §10.3)
-├── middleware/rbac.py              # 6 roles × 20 permissions; require_permission() dependency
+├── middleware/rbac.py              # 6 roles × 22 permissions; require_permission() dependency
 └── main.py                         # FastAPI app + lifespan + 70+ endpoints incl. 8 P0 admin endpoints
 
 input/
@@ -1433,12 +1433,12 @@ and grant no permissions.
 
 | Role | Key permissions |
 |---|---|
-| `admin` | `system:admin`, all data reads, `config:write`, `user:write` (all 21 permissions) |
+| `admin` | `system:admin`, all data reads, `config:write`, `user:write` (all 22 permissions) |
 | `facility_manager` | All data reads, `config:read/write`, `building:read/write`, `device:control`, `control:write` |
 | `analyst` | All data reads (sensor/analytics/metadata/report/export/anomaly/trend/compliance/comparison), `building:read` |
-| `operator` | `sensor/analytics/metadata/anomaly/trend:read`, `building:read`, `device:control` |
-| `occupant` | `sensor:read`, `metadata:read`, `system:health` |
-| `readonly` | `metadata:read`, `system:health` |
+| `operator` | `sensor/analytics/metadata/anomaly/trend:read`, `building:read`, `device:control`, `alert:create` |
+| `occupant` | `sensor:read`, `metadata:read`, `alert:create`, `system:health` |
+| `readonly` | `metadata:read`, `alert:create`, `system:health` |
 
 ### Identity through a shared-key proxy
 

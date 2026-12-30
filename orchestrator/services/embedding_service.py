@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from typing import FrozenSet, List, Optional
+from typing import Any, Callable, FrozenSet, List, Optional
 
 from shared.config import settings
 from shared.utils import get_logger
@@ -42,6 +42,28 @@ _PROVIDER_MAX_CHARS = {
 }
 
 _RETRY_BACKOFF_SECONDS = (1.0, 2.0, 4.0)
+
+
+#: More texts than this are a document being indexed, not a question being answered.
+_LONG_BATCH = 64
+
+
+def _with_half_the_threads(work: Callable[[], Any]) -> Any:
+    """Do ``work`` with half of the model's threads, so that questions asked meanwhile get theirs.
+
+    Indexing a register of 1,700 records took every core for eight minutes, and a query of the
+    graph that takes a twentieth of a second took more than six.
+    """
+    try:
+        import torch
+    except ImportError:
+        return work()
+    usual = torch.get_num_threads()
+    torch.set_num_threads(max(1, usual // 2))
+    try:
+        return work()
+    finally:
+        torch.set_num_threads(usual)
 
 
 class EmbeddingServiceError(Exception):
@@ -272,11 +294,13 @@ class EmbeddingService:
     async def _embed_local_batch(self, texts: List[str]) -> List[List[float]]:
         model = self._get_local_model()
         loop = asyncio.get_event_loop()
-        vecs = await loop.run_in_executor(
-            None,
-            lambda: model.encode(texts, convert_to_numpy=True, batch_size=32).tolist(),
-        )
-        return vecs
+
+        def encode() -> List[List[float]]:
+            return model.encode(texts, convert_to_numpy=True, batch_size=32).tolist()
+
+        if len(texts) <= _LONG_BATCH:
+            return await loop.run_in_executor(None, encode)
+        return await loop.run_in_executor(None, _with_half_the_threads, encode)
 
     def _get_local_model(self):
         """Lazy-load sentence-transformers model."""

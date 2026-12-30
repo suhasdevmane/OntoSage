@@ -2,7 +2,7 @@
 """What an unseen set of thirty-one turns got wrong, each held here by its cause."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -453,3 +453,14 @@ def test_the_verdict_in_law_is_left_out_and_what_is_overdue_stays():
     assert got.startswith("No record here certifies") and "FC-301" in got
     assert "not fully compliant" not in got and "into full" not in got
     assert second_attempt.without_a_verdict_in_law("Is 7.31 within the limit?", said) == said
+
+
+def test_the_week_after_a_day_is_not_the_week_from_today():
+    """On 30 December it let 6 January pass as a day the person had asked for."""
+    from orchestrator.services.agent import days_ahead
+
+    today = date(2026, 12, 30)
+    assert days_ahead.asked("Is a room free in the week after New Year?", today) is None
+    assert days_ahead.asked("What is booked in the week of 12 January?", today) is None
+    assert days_ahead.asked("What is due within a week?", today) == 7
+    assert days_ahead.asked("What is due in the next two weeks?", today) == 14

@@ -18,7 +18,7 @@ import time
 import uuid as _uuid_mod
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 from fastapi import (
     Cookie,
@@ -44,6 +44,7 @@ from orchestrator.llm_manager import begin_llm_trace, llm_degradation
 from orchestrator.middleware.rbac import ROLE_PERMISSIONS, UserContext
 from orchestrator.postgres_manager import PostgresManager
 from orchestrator.redis_manager import RedisManager
+from orchestrator.services import live_progress, pipeline_gate
 from orchestrator.services.adapters.registry import adapter_registry
 from orchestrator.services.agent_memory import AgentMemoryService
 from orchestrator.services.alert_monitor import AlertMonitor
@@ -54,16 +55,17 @@ from orchestrator.services.hybrid_retrieval import hybrid_retrieval
 from orchestrator.services.job_queue import JobQueue
 from orchestrator.services.job_queue import JobStatus as _JobStatus
 from orchestrator.services.multi_building_manager import get_building_manager
-from orchestrator.services import live_progress, pipeline_gate
 from orchestrator.services.ontology_detector import OntologySchemaDetector
 from orchestrator.services.ontology_introspector import ontology_introspector
 from orchestrator.services.ontology_validator import ontology_validator
 from orchestrator.services.plugin_registry import PluginRegistry, get_plugin_registry
 from orchestrator.services.response_cache import ResponseCacheService
 from orchestrator.services.session_summary import strip_previous as _strip_previous_summary
+from orchestrator.services.shared_looks import looks
 from orchestrator.services.sparql_validator import sparql_validator
 from orchestrator.workflow import WorkflowOrchestrator
 from orchestrator.workflow._orchestrator import plan_trace_for_response
+from shared import saved_settings
 from shared.config import settings, validate_config
 from shared.models import APIResponse, ChatRequest, ConversationState, DataSourceSpec, Message
 from shared.utils import describe_exception, generate_conversation_id, get_logger
@@ -558,7 +560,11 @@ async def lifespan(app: FastAPI):
                 )
             else:
                 res = await auth_manager.register_user(
-                    settings.ADMIN_USERNAME, settings.ADMIN_PASSWORD, role="admin"
+                    settings.ADMIN_USERNAME,
+                    settings.ADMIN_PASSWORD,
+                    # The one the chat starts with, so that the chat knows its admin's role here.
+                    email=(settings.OPENWEBUI_ADMIN_EMAIL or "").strip() or None,
+                    role="admin",
                 )
                 if res.get("success"):
                     logger.info(f"[admin_bootstrap] created admin user '{settings.ADMIN_USERNAME}'")
@@ -771,32 +777,40 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning(f"Agent memory initialization failed (non-fatal): {e}")
 
-    # Floor plan registry — runs DWG + PDF pipelines in parallel, merges results (idempotent)
-    try:
-        from orchestrator.services.floor_plan_registry import get_floor_plan_registry
+    # Floor plan registry — runs DWG + PDF pipelines in parallel, merges results (idempotent).
+    # Beside the start and not in it: a drawing that has to be read again takes about a minute,
+    # and until it is done the reading before is used. Waited for, nothing answered meanwhile.
+    async def _read_drawings() -> None:
+        """Read the drawings that changed since the last start."""
+        try:
+            from orchestrator.services.floor_plan_registry import get_floor_plan_registry
 
-        _fp_registry = get_floor_plan_registry()
-        manifests = await _fp_registry.ingest_all()
+            _fp_registry = get_floor_plan_registry()
+            manifests = await _fp_registry.ingest_all()
 
-        pdf_only = [m for m in manifests if m.data_sources == ["pdf"]]
-        dwg_only = [m for m in manifests if m.data_sources == ["dwg"]]
-        both = [m for m in manifests if "pdf" in m.data_sources and "dwg" in m.data_sources]
-        skipped = sum(
-            1 for m in manifests if not any(w for w in m.warnings if "unchanged" not in w.lower())
-        )
-
-        logger.info(
-            f"Floor plan registry ready — {len(manifests)} floor(s) ingested: "
-            f"{len(both)} PDF+DWG merged, {len(pdf_only)} PDF-only, {len(dwg_only)} DWG-only. "
-            f"Floors: {sorted(m.floor for m in manifests)}"
-        )
-        if not manifests:
-            logger.info(
-                "Floor plan registry: no PDF or DWG files found in /app/input/ — "
-                "drop files there and they will be auto-ingested by the file watcher."
+            pdf_only = [m for m in manifests if m.data_sources == ["pdf"]]
+            dwg_only = [m for m in manifests if m.data_sources == ["dwg"]]
+            both = [m for m in manifests if "pdf" in m.data_sources and "dwg" in m.data_sources]
+            skipped = sum(
+                1
+                for m in manifests
+                if not any(w for w in m.warnings if "unchanged" not in w.lower())
             )
-    except Exception as e:
-        logger.warning(f"Floor plan registry failed (non-fatal): {e}")
+
+            logger.info(
+                f"Floor plan registry ready — {len(manifests)} floor(s) ingested: "
+                f"{len(both)} PDF+DWG merged, {len(pdf_only)} PDF-only, {len(dwg_only)} DWG-only. "
+                f"Floors: {sorted(m.floor for m in manifests)}"
+            )
+            if not manifests:
+                logger.info(
+                    "Floor plan registry: no PDF or DWG files found in /app/input/ — "
+                    "drop files there and they will be auto-ingested by the file watcher."
+                )
+        except Exception as e:
+            logger.warning(f"Floor plan registry failed (non-fatal): {e}")
+
+    app.state.drawings_read = asyncio.create_task(_read_drawings())
 
     # Legacy Qdrant text-index — run as background task so it doesn't block server startup
     async def _legacy_index():
@@ -1360,28 +1374,36 @@ async def lifespan(app: FastAPI):
             embedding_service=_doc_embed_ref,
             input_root="/app/input",
         )
-        doc_index_results = await doc_indexer.index_all_buildings()
-        for bldg, result in doc_index_results.items():
-            logger.info(
-                f"[document_indexer] {bldg}: status={result.status} "
-                f"docs={result.documents} chunks={result.chunks}"
-                + (f" reason={result.reason}" if result.reason else "")
-            )
-        # A REGISTER RE-LIFTED AT BOOT LEAVES THE ROW CACHE STALE (2026-11-07). A fire-safety
-        # register edited to 31 records was answered from `cache:sparql*` rows holding 30 -- fewer
-        # rows than the class holds reads as a partial register, so the deterministic answer was
-        # skipped and the narration listed the wrong records. The console's own edits already
-        # retire these caches (`_after_graph_change`); a boot that changed the graph now does too.
-        if any(getattr(r, "status", "") == "indexed" for r in doc_index_results.values()):
-            try:
-                _cleared = await _after_graph_change()
-                logger.info(f"[document_indexer] registers changed at boot; cleared {_cleared}")
-            except Exception as _cc_err:  # a stale cache is worse than none, never fatal
-                logger.warning(f"[document_indexer] caches not retired after boot lift: {_cc_err}")
         # Wire into capability_agent so the document-search fallback is available
         init_document_search(_doc_qdrant_client_ref, _doc_embed_ref)
         app.state.doc_indexer = doc_indexer
-        app.state.doc_index_results = doc_index_results
+
+        # Beside the start and not in it: hundreds of pages that have to be read again take
+        # minutes, and what was read before is searched until each one is replaced.
+        async def _index_documents() -> None:
+            """Index the documents that changed since the last start."""
+            try:
+                doc_index_results = await doc_indexer.index_all_buildings()
+                app.state.doc_index_results = doc_index_results
+                for bldg, result in doc_index_results.items():
+                    logger.info(
+                        f"[document_indexer] {bldg}: status={result.status} "
+                        f"docs={result.documents} chunks={result.chunks}"
+                        + (f" reason={result.reason}" if result.reason else "")
+                    )
+                # A REGISTER RE-LIFTED AT BOOT LEAVES THE ROW CACHE STALE (2026-11-07). A
+                # fire-safety register edited to 31 records was answered from `cache:sparql*` rows
+                # holding 30 -- fewer rows than the class holds reads as a partial register, so the
+                # deterministic answer was skipped and the narration listed the wrong records. The
+                # console's own edits already retire these caches (`_after_graph_change`); a boot
+                # that changed the graph now does too.
+                if any(getattr(r, "status", "") == "indexed" for r in doc_index_results.values()):
+                    _cleared = await _after_graph_change()
+                    logger.info(f"[document_indexer] registers changed at boot; cleared {_cleared}")
+            except Exception as _ix_err:
+                logger.warning(f"Document KB indexing failed (non-fatal): {_ix_err}")
+
+        app.state.documents_read = asyncio.create_task(_index_documents())
     except Exception as e:
         logger.warning(f"Document KB indexing init failed (non-fatal): {e}")
 
@@ -1562,7 +1584,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Left-most entry is the original client in the de-facto XFF convention.
         return xff.split(",")[0].strip() or direct
 
-    def _allow_memory(self, client_ip: str) -> bool:
+    def _allow_memory(self, client_ip: str, most: Optional[int] = None) -> bool:
         now = time.monotonic()
         window_start = now - self._window
         bucket = self._counts.setdefault(client_ip, collections.deque())
@@ -1571,7 +1593,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if not bucket:
             del self._counts[client_ip]
             bucket = self._counts.setdefault(client_ip, collections.deque())
-        if len(bucket) >= self._requests:
+        if len(bucket) >= (most or self._requests):
             return False
         bucket.append(now)
         return True
@@ -1587,20 +1609,34 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         "return c"
     )
 
-    async def _allow_redis(self, client_ip: str) -> bool:
+    async def _allow_redis(self, client_ip: str, most: Optional[int] = None) -> bool:
         """Fixed-window counter shared across replicas via an atomic Redis Lua script."""
         key = f"ratelimit:{client_ip}"
         count = await redis_manager.client.eval(self._RATE_LUA, 1, key, self._window)
-        return int(count) <= self._requests
+        return int(count) <= (most or self._requests)
+
+    #: Pages of the admin console read several things each, and every administrator arrives from
+    #: the console's one address, so going through its pages used up the limit meant for guessing
+    #: and flooding. These only read, and each needs a signed-in administrator.
+    _CONSOLE_READS = 5
+
+    def _bucket(self, request: Request) -> Tuple[str, int]:
+        """What this request is counted under, and how many of those are allowed in a window."""
+        ip = self._client_ip(request)
+        if request.method == "GET" and request.url.path.startswith("/api/v1/admin/"):
+            return f"{ip}:console", self._requests * self._CONSOLE_READS
+        return ip, self._requests
 
     async def dispatch(self, request: Request, call_next):
         if request.url.path in self._EXEMPT_PATHS:
             return await call_next(request)
-        client_ip = self._client_ip(request)
+        client_ip, most = self._bucket(request)
         use_redis = redis_manager is not None and redis_manager.client is not None
         try:
             allowed = (
-                await self._allow_redis(client_ip) if use_redis else self._allow_memory(client_ip)
+                await self._allow_redis(client_ip, most)
+                if use_redis
+                else self._allow_memory(client_ip, most)
             )
         except Exception as e:
             # A Redis hiccup must not block all traffic — degrade to the
@@ -1608,7 +1644,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             logger.warning(
                 f"[RateLimitMiddleware] Redis backend failed, using in-memory fallback: {e}"
             )
-            allowed = self._allow_memory(client_ip)
+            allowed = self._allow_memory(client_ip, most)
         if not allowed:
             return JSONResponse(
                 status_code=429,
@@ -1634,6 +1670,15 @@ def _should_audit_request(request: Request) -> bool:
         return False
     path = request.url.path
     return path.startswith("/api/v1/admin/") or path.startswith("/api/v1/datasources")
+
+
+#: Requests that are sent as POST and only look at something.
+_ONLY_LOOKS = ("/validate", "/sparql", "/test", "/introspect", "/check")
+
+
+def _may_change_the_building(path: str) -> bool:
+    """Whether what the console shows of the building may be different after this request."""
+    return not path.rstrip("/").endswith(_ONLY_LOOKS)
 
 
 async def _record_audit(request: Request, status: int) -> None:
@@ -1670,6 +1715,8 @@ class AuditMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         try:
             if _should_audit_request(request):
+                if _may_change_the_building(request.url.path):
+                    looks.forget()
                 await _record_audit(request, response.status_code)
         except Exception as e:  # audit must never break the request
             logger.debug(f"[audit] skipped: {e}")
@@ -4370,6 +4417,26 @@ async def openai_chat_completions(
         if not last_user_msg:
             raise HTTPException(status_code=400, detail="No user message found")
 
+        from orchestrator.services import chat_chores
+
+        # A title for the conversation and the like: the chat asks, not the person (BUG-1484).
+        chore = chat_chores.reply_to(last_user_msg.get("content"))
+        if chore is not None:
+            return {
+                "id": f"chatcmpl-{_uuid_mod.uuid4().hex}",
+                "object": "chat.completion",
+                "created": int(datetime.now().timestamp()),
+                "model": data.get("model", "ontobot-pipeline"),
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": chore},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            }
+
         from shared.models import CHAT_MAX_MESSAGE_LENGTH, sanitize_user_input
 
         user_message = sanitize_user_input(last_user_msg["content"])
@@ -4771,6 +4838,10 @@ async def openai_chat_completions(
                 f"[/v1/chat/completions] Pipeline timed out after {settings.REQUEST_TIMEOUT_SECS}s: "
                 f"{user_message[:80]!r}"
             )
+            # Kept with the questions that got no answer: a person who waited for nothing is not
+            # to be missing from the list an administrator reads.
+            state.intermediate_results["answer_kind"] = {"kind": "took_too_long"}
+            await _save_turn_memory(state, "/v1")
             return {
                 "id": f"chatcmpl-{conversation_id}",
                 "object": "chat.completion",
@@ -4901,6 +4972,7 @@ async def openai_models():
         "data": [
             {
                 "id": "ontobot-pipeline",
+                "name": "OntoSage",  # what the chat shows; without it, the id
                 "object": "model",
                 "created": 1677610602,
                 "owned_by": "ontosage",
@@ -5138,6 +5210,9 @@ class SparqlBrowserQuery(BaseModel):
 
 class TtlValidate(BaseModel):
     ttl: str = Field(..., min_length=1, description="Turtle text to validate (no network call)")
+    graph_uri: Optional[str] = Field(
+        default=None, description="Where it is to go; a file graph runs the building's own check"
+    )
 
 
 class ReindexRequest(BaseModel):
@@ -5179,6 +5254,10 @@ class CapabilityCreate(BaseModel):
     )
     opening_hours: str = Field(default="", max_length=200, description="Opening hours (free text)")
     priority: str = Field(default="", max_length=40, description="Default priority for an issue")
+    replace: bool = Field(
+        default=False,
+        description="Change the entry with this id; without it an id in use is refused",
+    )
     building_id: Optional[str] = Field(default=None)
 
 
@@ -5186,11 +5265,16 @@ class CapabilityCreate(BaseModel):
 async def list_ontology_graphs(
     user: UserContext = Depends(require_permission("system:admin")),
 ):
-    """List all named graphs in GraphDB with their triple counts."""
+    """List all named graphs in GraphDB with their triple counts, and which are OntoSage's own."""
+    from orchestrator.services.building_files import comes_with_ontosage
+    from orchestrator.services.input_ttl_store import filename_from_graph_uri
     from orchestrator.services.ontology_manager import list_named_graphs
 
     graphs = await list_named_graphs()
-    return APIResponse(success=True, data={"graphs": graphs, "total": len(graphs)})
+    ours = [g for g in graphs if comes_with_ontosage(filename_from_graph_uri(g) or "")]
+    return APIResponse(
+        success=True, data={"graphs": graphs, "total": len(graphs), "comes_with_ontosage": ours}
+    )
 
 
 @app.get("/api/v1/admin/observability/matrix", response_model=APIResponse)
@@ -5405,10 +5489,24 @@ async def validate_ttl_endpoint(
     body: TtlValidate,
     user: UserContext = Depends(require_permission("system:admin")),
 ):
-    """Parse + validate Turtle text (no GraphDB write). Returns triple count + prefix list."""
+    """Parse + validate Turtle text (no GraphDB write). Returns triple count + prefix list.
+
+    With the ``graph_uri`` of a file of the building, the file's own check runs too: the one an
+    upload has to pass, which refuses a model written for another building.
+    """
+    from orchestrator.services.input_ttl_store import filename_from_graph_uri
     from orchestrator.services.ontology_manager import validate_ttl_text
 
     result = validate_ttl_text(body.ttl)
+    filename = filename_from_graph_uri(body.graph_uri) if body.graph_uri else None
+    if result["ok"] and filename:
+        from orchestrator.services.building_files import check
+
+        said = await asyncio.get_event_loop().run_in_executor(
+            None, check, filename, body.ttl.encode("utf-8")
+        )
+        if not said.ok:
+            result = {**result, "ok": False, "error": "; ".join(said.wrong)}
     return APIResponse(success=result["ok"], error=result.get("error"), data=result)
 
 
@@ -5438,6 +5536,15 @@ async def upload_ontology_ttl(
         v = validate_ttl_text(body.ttl)
         if not v["ok"]:
             return APIResponse(success=False, error=v.get("error"), data=v)
+        # The service refuses to start on a model of another building: such a file, once saved,
+        # would take this console away with the next restart.
+        from orchestrator.services.building_files import check
+
+        said = await asyncio.get_event_loop().run_in_executor(
+            None, check, filename, body.ttl.encode("utf-8")
+        )
+        if not said.ok:
+            return APIResponse(success=False, error="; ".join(said.wrong), data={"ok": False})
         result = await persist_ttl_file(filename, body.ttl, merge=not body.replace)
         result["persisted"] = True
         if result.get("ok"):
@@ -5491,10 +5598,17 @@ async def drop_ontology_graph(
     """Delete a named graph from GraphDB. For a file graph (``urn:ontosage:ttl:<file>``)
     the backing ``input/<file>`` is MOVED to input/.trash/ (reversible) so the drop stays
     applied after restart; otherwise only the GraphDB triples are removed."""
+    from orchestrator.services.building_files import comes_with_ontosage
     from orchestrator.services.input_ttl_store import filename_from_graph_uri, trash_ttl_file
     from orchestrator.services.ontology_manager import drop_named_graph
 
     filename = filename_from_graph_uri(graph_id)
+    if filename and comes_with_ontosage(filename):
+        raise HTTPException(
+            status_code=409,
+            detail=f"{filename} holds the words every building model is written with. "
+            "Without it no question about the building can be answered, so it stays.",
+        )
     if filename:
         result = await trash_ttl_file(filename)
         if result.get("dropped"):
@@ -5594,6 +5708,20 @@ async def create_capability(
             "file": result.get("file"),
         },
     )
+
+
+@app.get("/api/v1/admin/capabilities/{local_name}", response_model=APIResponse)
+async def read_capability(
+    local_name: str,
+    user: UserContext = Depends(require_permission("system:admin")),
+):
+    """One amenity or written answer with every field of the form, to be changed there."""
+    from orchestrator.services.capability_admin import one_amenity
+
+    held = await one_amenity(settings.BUILDING_ID, local_name)
+    if held is None:
+        return APIResponse(success=False, error=f"No file of the building holds '{local_name}'.")
+    return APIResponse(success=True, data=held)
 
 
 @app.delete("/api/v1/admin/capabilities/{local_name}", response_model=APIResponse)
@@ -5833,7 +5961,24 @@ async def list_reindex_jobs(
 _INPUT_ROOT = "/app/input"
 _DOC_EXTS = frozenset({".md", ".txt", ".pdf"})
 _FLOORPLAN_EXTS = frozenset({".pdf", ".dwg", ".dxf"})
-_MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB guard
+
+
+def _building_hooks() -> Any:
+    """What the service does after a file of the building changes (services/building_files.py)."""
+    from orchestrator.services.building_files import Hooks
+
+    def apply_rules() -> int:
+        engine = getattr(app.state, "rules_engine", None)
+        return engine.load() if engine is not None else 0
+
+    return Hooks(
+        graph_changed=_after_graph_change,
+        search_index=_enqueue_similarity_rebuild,
+        index_documents=lambda: _get_reindex_service().start(
+            ["documents"], building_id=settings.BUILDING_ID
+        ),
+        apply_rules=apply_rules,
+    )
 
 
 def _safe_upload_name(filename: Optional[str], allowed: frozenset) -> str:
@@ -5857,30 +6002,25 @@ async def upload_document(
     """Upload a policy/manual document (.md/.txt/.pdf) into the ACTIVE building's
     input/documents/ and re-index the document KB (Qdrant ``documents_<bldg>``).
     Building-agnostic: writes to the active BUILDING_ID's documents folder."""
-    from pathlib import Path
+    from orchestrator.services import building_files
 
     try:
         safe = _safe_upload_name(file.filename, _DOC_EXTS)
+        content = await file.read()
+        # Checked like any other file of the building, and the version it replaces is kept.
+        done = await building_files.save(f"documents/{safe}", content, _building_hooks())
     except ValueError as e:
         return APIResponse(success=False, error=str(e), data={})
-    content = await file.read()
-    if not content:
-        return APIResponse(success=False, error="empty file", data={})
-    if len(content) > _MAX_UPLOAD_BYTES:
-        return APIResponse(success=False, error="file too large (max 25 MB)", data={})
-    docs_dir = Path(_INPUT_ROOT) / "documents"
-    docs_dir.mkdir(parents=True, exist_ok=True)
-    (docs_dir / safe).write_bytes(content)
-    bid = settings.BUILDING_ID
-    job_id = _get_reindex_service().start(["documents"], building_id=bid)
-    logger.info(f"[documents] uploaded {safe} ({len(content)} B) → reindex job={job_id}")
+    if not done["ok"]:
+        return APIResponse(success=False, error="; ".join(done["wrong"]), data=done)
     return APIResponse(
         success=True,
         data={
             "filename": safe,
             "bytes": len(content),
-            "building_id": bid,
-            "reindex_job_id": job_id,
+            "building_id": settings.BUILDING_ID,
+            "notes": done["notes"],
+            "reindex_job_id": done.get("job"),
         },
     )
 
@@ -5927,18 +6067,15 @@ async def delete_document(
     user: UserContext = Depends(require_permission("config:write")),
 ):
     """Delete a document from input/documents/ and re-index the document KB."""
-    from pathlib import Path
+    from orchestrator.services import building_files
 
-    base = os.path.basename(name.replace("\\", "/"))
-    if base != name or not base or base.startswith("."):
-        return APIResponse(success=False, error="invalid filename", data={})
-    dest = Path(_INPUT_ROOT) / "documents" / base
-    if not dest.is_file():
-        return APIResponse(success=False, error=f"not found: {base}", data={})
-    dest.unlink()
-    job_id = _get_reindex_service().start(["documents"], building_id=settings.BUILDING_ID)
-    logger.info(f"[documents] deleted {base} → reindex job={job_id}")
-    return APIResponse(success=True, data={"deleted": base, "reindex_job_id": job_id})
+    try:
+        done = await building_files.remove(f"documents/{name}", _building_hooks())
+    except FileNotFoundError:
+        return APIResponse(success=False, error=f"not found: {name}", data={})
+    except ValueError as e:
+        return APIResponse(success=False, error=str(e), data={})
+    return APIResponse(success=True, data={"deleted": name, "reindex_job_id": done.get("job")})
 
 
 @app.post("/api/v1/admin/floor-plans/upload", response_model=APIResponse)
@@ -5951,10 +6088,7 @@ async def upload_floor_plan(
     """Upload a floor-plan PDF/DWG for a floor and ingest it into the manifest registry.
     Stored as '<label> floor <N>.<ext>' in the active building's input/ (label defaults
     to BUILDING_ID, matching the reingest naming convention). Building-agnostic."""
-    from pathlib import Path
-
-    from orchestrator.services.dwg_pipeline import get_dwg_pipeline
-    from orchestrator.services.floor_plan_pipeline import get_floor_plan_pipeline
+    from orchestrator.services import building_files
 
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in _FLOORPLAN_EXTS:
@@ -5966,39 +6100,15 @@ async def upload_floor_plan(
     if floor < 0:
         return APIResponse(success=False, error="floor must be >= 0", data={})
     content = await file.read()
-    if not content:
-        return APIResponse(success=False, error="empty file", data={})
-    if len(content) > _MAX_UPLOAD_BYTES:
-        return APIResponse(success=False, error="file too large (max 25 MB)", data={})
-    lbl = _re.sub(r"[^A-Za-z0-9 _-]", "_", (label or settings.BUILDING_ID).strip()) or "building"
-    fname = f"{lbl} floor {floor}{ext}"
-    dest = Path(_INPUT_ROOT) / fname
-    dest.write_bytes(content)
     try:
-        if ext == ".pdf":
-            manifest = await get_floor_plan_pipeline().ingest_file(dest)
-        else:
-            manifest = await get_dwg_pipeline().ingest_file(dest)
-    except Exception as e:  # stored, but ingest failed → report honestly, keep the file
-        logger.error(f"[floor-plans] ingest failed for {fname}: {e}", exc_info=True)
-        return APIResponse(
-            success=False,
-            error=f"stored but ingest failed: {e}",
-            data={"filename": fname, "bytes": len(content)},
-        )
-    summary = (
-        {
-            "building_id": manifest.building_id,
-            "floor": manifest.floor,
-            "spaces": len(manifest.spaces),
-            "source": ext.lstrip("."),
-        }
-        if manifest
-        else {}
-    )
-    logger.info(f"[floor-plans] uploaded {fname} ({len(content)} B) → manifest {summary}")
+        fname = building_files.place_for(f"{(label or '').strip()} floor {floor}{ext}", floor)
+        done = await building_files.save(fname, content, _building_hooks())
+    except ValueError as e:
+        return APIResponse(success=False, error=str(e), data={})
     return APIResponse(
-        success=True, data={"filename": fname, "bytes": len(content), "manifest": summary}
+        success=done["ok"],
+        error=None if done["ok"] else "; ".join(done["wrong"]),
+        data={"filename": fname, "bytes": len(content), "notes": done["notes"]},
     )
 
 
@@ -6139,6 +6249,7 @@ async def _after_graph_change(ttl_text: str = "") -> Dict[str, Any]:
     logged — a cache that could not be cleared must not fail the edit that already landed.
     """
     cleared: Dict[str, Any] = {}
+    looks.forget()
     await _flush_datasource_cache()
     cleared["resp_cache"] = True
     try:
@@ -6178,8 +6289,38 @@ async def _after_graph_change(ttl_text: str = "") -> Dict[str, Any]:
             cleared["policies_reloaded"] = await reload_policies()
         except Exception as e:
             logger.warning(f"[protect] policy reload after graph change failed: {e}")
+    asyncio.get_running_loop().create_task(_match_drawn_rooms())
     logger.info(f"[graph-change] caches retired: {cleared}")
     return cleared
+
+
+async def _match_drawn_rooms() -> None:
+    """Match the rooms of the floor plans to the model that has just changed (best effort)."""
+    try:
+        from orchestrator.services.floor_plan_registry import get_floor_plan_registry
+
+        await get_floor_plan_registry().match_rooms()
+    except Exception as e:
+        logger.warning(f"[graph-change] rooms of the drawings not matched: {e}")
+
+
+def _include_building_routes() -> None:
+    """The routes of the console's pages for files, lists, registers, readings and opening hours."""
+    from orchestrator import admin_building
+
+    app.include_router(
+        admin_building.router(
+            admin_building.Service(
+                require_permission=require_permission,
+                hooks=_building_hooks(),
+                readings_changed=_flush_datasource_cache,
+                pool=lambda: getattr(postgres_manager, "pool", None),
+            )
+        )
+    )
+
+
+_include_building_routes()
 
 
 @app.post("/api/v1/datasources/reset-demo", response_model=APIResponse)
@@ -6230,6 +6371,9 @@ class DatabaseCreate(BaseModel):
         default=None,
         description="A narrow table's own column names: sensor id, time, value (comma-separated)",
     )
+    nature: Optional[str] = Field(
+        default=None, description="'real' for measured readings, 'synthetic' for made-up ones"
+    )
 
 
 @app.get("/api/v1/admin/env", response_model=APIResponse)
@@ -6244,13 +6388,23 @@ async def get_env(user: UserContext = Depends(require_permission("system:admin")
 
 @app.put("/api/v1/admin/env", response_model=APIResponse)
 async def put_env(body: EnvUpdate, user: UserContext = Depends(require_permission("system:admin"))):
-    """Write changed keys to .env (masked = unchanged). Requires an orchestrator restart."""
+    """Write changed keys to .env (masked = unchanged). A restart applies them."""
     from orchestrator.services import admin_config
 
     summary = admin_config.apply_env(dict(body.changes))
+    refused = "; ".join(summary.get("refused") or [])
     return APIResponse(
-        success=True,
-        data={**summary, "restart_required": True, "env_path": str(admin_config.env_path())},
+        success=not refused,
+        error=f"not saved: {refused}. Any other change is saved" if refused else None,
+        data={
+            **summary,
+            "restart_required": True,
+            # The rest is applied by a restart (shared/saved_settings.py).
+            "needs_new_containers": saved_settings.needs_new_containers(
+                [*summary["updated"], *summary["added"]]
+            ),
+            "env_path": str(admin_config.env_path()),
+        },
     )
 
 
@@ -6315,11 +6469,20 @@ class AIConfigTest(BaseModel):
 async def get_ai_config(user: UserContext = Depends(require_permission("system:admin"))):
     """Current AI provider/model/embedding config for the console.
 
-    Returns key *presence* (booleans) only — never the key values.
+    Returns key *presence* (booleans) only — never the key values. These are the values that
+    run; ``saved`` has the ones that wait in .env for a restart.
     """
+    from orchestrator.services import admin_config
+
+    names = {n: n.upper() for n in ("model_provider", "embedding_provider", "ollama_base_url")}
+    names.update({n: n.upper() for n in ("ollama_model", "ollama_cloud_model", "openai_model")})
+    names.update({n: n.upper() for n in ("hosted_llm_base_url", "hosted_llm_model")})
+    names["ollama_cloud_base_url"] = "OLLAMA_CLOUD_BASE_URL"
+    names["openai_model_fast"] = "OPENAI_MODEL_FAST"
     return APIResponse(
         success=True,
         data={
+            "saved": admin_config.waiting_for_a_restart(names, settings),
             "model_provider": settings.MODEL_PROVIDER,
             "embedding_provider": settings.EMBEDDING_PROVIDER,
             "ollama_base_url": settings.OLLAMA_BASE_URL,
@@ -6346,6 +6509,20 @@ async def get_ai_config(user: UserContext = Depends(require_permission("system:a
             "embedding_dimension_openai": settings.EMBEDDING_DIMENSION_OPENAI,
         },
     )
+
+
+def _why_no_model(exc: Exception) -> str:
+    """Why a language model service did not answer, in words; a timeout had none at all."""
+    import httpx
+
+    if isinstance(exc, httpx.TimeoutException):
+        return "it did not answer within 8 seconds"
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        return "it refused the key" if code in (401, 403) else f"it answered with error {code}"
+    if isinstance(exc, httpx.ConnectError):
+        return "nothing answers at its address"
+    return str(exc)[:200] or type(exc).__name__
 
 
 @app.post("/api/v1/admin/ai-config/test", response_model=APIResponse)
@@ -6432,7 +6609,7 @@ async def test_ai_config(
     except Exception as e:  # provider unreachable / bad key — structured, non-fatal
         return APIResponse(
             success=False,
-            error=str(e)[:200],
+            error=_why_no_model(e),
             data={
                 "ok": False,
                 "provider": provider,
@@ -6610,6 +6787,11 @@ async def get_db_sensor_counts(user: UserContext = Depends(require_permission("s
 
 @app.get("/api/v1/admin/provenance", response_model=APIResponse)
 async def get_provenance(user: UserContext = Depends(require_permission("system:admin"))):
+    """Real vs simulated sensor coverage; see ``_provenance``."""
+    return await looks.get("provenance", _provenance)
+
+
+async def _provenance() -> APIResponse:
     """Real vs simulated sensor coverage, computed LIVE from the active building.
 
     A per-source "synthetic" flag alone misleads: a modality can have hundreds of REAL
@@ -6640,7 +6822,7 @@ async def get_provenance(user: UserContext = Depends(require_permission("system:
             uri = b.get("storage", {}).get("value", "")
             key = uri.split("#")[-1].split("/")[-1]
             meta = natures.get(key, {})
-            nature = meta.get("nature", "synthetic")
+            nature = meta.get("nature", "")  # "" is not stated, and is counted as that
             rows.append(
                 {
                     "key": key,
@@ -6656,7 +6838,8 @@ async def get_provenance(user: UserContext = Depends(require_permission("system:
 
     rows.sort(key=lambda r: (-r["sensors"], r["key"]))
     real = sum(r["sensors"] for r in rows if r["nature"] == "real")
-    sim = sum(r["sensors"] for r in rows if r["nature"] != "real")
+    sim = sum(r["sensors"] for r in rows if r["nature"] in ("synthetic", "simulated"))
+    unstated = sum(r["sensors"] for r in rows) - real - sim
 
     # Building-level declaration from the ACTIVE building.yaml. Per-connection `nature`
     # describes READINGS; this describes the building itself — a portability fixture's
@@ -6676,7 +6859,12 @@ async def get_provenance(user: UserContext = Depends(require_permission("system:
         success=True,
         data={
             "backends": rows,
-            "totals": {"real": real, "simulated": sim, "total": real + sim},
+            "totals": {
+                "real": real,
+                "simulated": sim,
+                "not_stated": unstated,
+                "total": real + sim + unstated,
+            },
             "building": getattr(settings, "BUILDING_NAME", settings.BUILDING_ID),
             "building_nature": bnature,
             "building_note": bnote,
@@ -6709,6 +6897,7 @@ async def create_database(
             body.database,
             table=body.table,
             columns=body.columns,
+            nature=body.nature,
         )
     except ValueError as e:
         return APIResponse(success=False, error=str(e), data={})
@@ -7212,6 +7401,11 @@ async def databases_answerability_batch(
     """Answerability for every ACTIVE datasource in ONE request (computed concurrently, so the
     Databases tab shows ✓/◐/✗ per card without firing N probes), plus building-wide totals for
     the declared-vs-populated coverage badge."""
+    return await looks.get("answerability", _answerability_of_all)
+
+
+async def _answerability_of_all() -> APIResponse:
+    """Look at every active datasource; asked for through ``looks``."""
     from orchestrator.services import admin_config
 
     dbs = admin_config.read_databases()
@@ -7361,12 +7555,18 @@ async def onboarding_read_back(user: UserContext = Depends(require_permission("s
     """What the lookups found in the active building's model, and what to put right in it."""
     from orchestrator.services import onboarding_status as _obs
 
-    return APIResponse(success=True, data=await _obs.read_back_report())
+    return APIResponse(success=True, data=await looks.get("read_back", _obs.read_back_report))
 
 
 @app.get("/api/v1/admin/onboarding/status", response_model=APIResponse)
-async def onboarding_status(user: UserContext = Depends(require_permission("system:admin"))):
+async def onboarding_status(
+    part: Literal["all", "steps", "abilities", "read_back"] = "all",
+    user: UserContext = Depends(require_permission("system:admin")),
+):
     """Per-step readiness for the ACTIVE building (TODO-072).
+
+    ``part`` asks for one of the three things it is made of. Together they take many seconds on a
+    building with a lot of sensors, so the console asks for each and shows it as it comes.
 
     Every onboarding step already had an endpoint; what was missing was a way to
     ASK whether they had been done. Without it "is this building ready?" could
@@ -7380,35 +7580,39 @@ async def onboarding_status(user: UserContext = Depends(require_permission("syst
     are marked blocking — without them nothing can be answered at all; documents
     and floor plans narrow what can be answered rather than breaking it.
     """
-    from orchestrator.services import admin_config
     from orchestrator.services import onboarding_status as _obs
 
-    # Reuse the batch answerability the Databases tab computes, so opening this
-    # screen does not fire a second round of probes at every datasource.
+    if part == "abilities":
+        return APIResponse(success=True, data=await looks.get("abilities", _obs.abilities))
+    if part == "read_back":
+        read_back = await looks.get("read_back", _obs.read_back_report)
+        return APIResponse(success=True, data={"read_back": read_back})
+    if part == "steps":
+        return APIResponse(success=True, data=await looks.get("steps", _setup_steps))
+    steps, able, read_back = await asyncio.gather(
+        looks.get("steps", _setup_steps),
+        looks.get("abilities", _obs.abilities),
+        looks.get("read_back", _obs.read_back_report),
+    )
+    return APIResponse(success=True, data={**steps, **able, "read_back": read_back})
+
+
+async def _setup_steps() -> Dict[str, Any]:
+    """The setup steps with the state of each; asked for through ``looks``."""
+    from orchestrator.services import onboarding_status as _obs
+
+    # The batch answerability the Databases tab computes, so that opening this screen does not
+    # fire a second round of probes at every datasource.
     answerability = None
     try:
-        dbs = admin_config.read_databases()
-        active = admin_config.active_db_keys()
-        keys = [d["key"] for d in dbs if (active is None) or (d["key"] in active)]
-        reporting = await _reporting_by_local_name(_FRESHNESS_WINDOW_H) if keys else {}
-        pairs = (
-            await asyncio.gather(
-                *[_answerability_for(k, reporting=reporting or None) for k in keys]
-            )
-            if keys
-            else []
-        )
-        _fresh = [p.get("reporting") for p in pairs if p.get("reporting") is not None]
-        answerability = {
-            "total_declared": sum(int(p.get("declared") or 0) for p in pairs),
-            "total_with_data": sum(int(p.get("with_data") or 0) for p in pairs),
-            "total_reporting": sum(_fresh) if _fresh else None,
-            "reporting_window_h": _FRESHNESS_WINDOW_H,
-        }
+        answerability = (await looks.get("answerability", _answerability_of_all)).data
     except Exception as e:
         logger.debug(f"[onboarding-status] answerability unavailable: {e}")
-
-    return APIResponse(success=True, data=await _obs.collect_status(answerability))
+    accounts = len(await postgres_manager.list_users()) if postgres_manager else 0
+    steps, later = await asyncio.gather(
+        _obs.collect_status(answerability), _obs.later_steps(accounts)
+    )
+    return {**steps, "later": later}
 
 
 @app.get("/api/v1/admin/onboarding/vocab", response_model=APIResponse)
@@ -7499,8 +7703,9 @@ async def restart_orchestrator(user: UserContext = Depends(require_permission("s
     """Restart the orchestrator process — Docker's ``restart: unless-stopped`` policy
     brings it back, reloading bind-mounted code and re-running startup.
 
-    NOTE: values baked from ``.env`` at container-create do NOT change on a plain
-    restart — use ``docker compose up -d orchestrator`` (recreate) to apply .env edits.
+    Settings changed in the console are taken from ``.env`` again at that start
+    (``shared/saved_settings.py``). A ``.env`` edited by hand still needs
+    ``docker compose up -d``: a container keeps the values it was made with.
     """
 
     async def _terminate() -> None:
@@ -7559,10 +7764,13 @@ async def create_user_account(
     if res.get("success"):
         # Same credentials in Open WebUI. The OntoSage account already exists, so a sync
         # failure is reported here and never turns this into a failed creation.
-        from orchestrator.services.openwebui_sync import ensure_openwebui_user
+        from orchestrator.services import openwebui_sync
 
-        sync = await ensure_openwebui_user(body.email or "", body.username, body.password)
+        sync = await openwebui_sync.ensure_openwebui_user(
+            body.email or "", body.username, body.password
+        )
         data["openwebui_sync"] = sync.as_dict()
+        data["chat"] = openwebui_sync.in_words(sync)
         if sync.status == "failed":
             data["warning"] = (
                 "The OntoSage account was created and is unaffected. The Open WebUI account "
@@ -7587,6 +7795,12 @@ async def update_user_role(
     return APIResponse(success=ok, data={"username": username, "role": body.role})
 
 
+async def _chat_email_of(username: str) -> str:
+    """The address an account signs in to the chat with; one made by the chat is named by it."""
+    held = await auth_manager.get_user_info(username) if auth_manager else None
+    return str((held or {}).get("email") or (username if "@" in username else ""))
+
+
 @app.put("/api/v1/admin/users/{username}/password", response_model=APIResponse)
 async def reset_user_password(
     username: str,
@@ -7597,19 +7811,31 @@ async def reset_user_password(
 
     Passwords are stored as one-way Argon2id hashes, so an existing password can
     never be read back — an admin sets a new one instead. The reset takes effect
-    immediately for every consumer (chat API, OpenWebUI, admin console): they all
-    authenticate against the same Postgres row, so no restart is required.
+    immediately for the console and the API. Open WebUI has a password of its own, so it
+    is given the new one as well; ``chat`` says in words whether that worked.
     """
     res = await auth_manager.set_password(username, body.password)
-    return APIResponse(
-        success=bool(res.get("success")),
-        error=res.get("error"),
-        data={
-            "username": username,
-            "sessions_revoked": res.get("sessions_revoked", 0),
-            "restart_required": False,
-        },
-    )
+    data: Dict[str, Any] = {
+        "username": username,
+        "sessions_revoked": res.get("sessions_revoked", 0),
+        "restart_required": False,
+    }
+    if res.get("success"):
+        from orchestrator.services import openwebui_sync
+
+        email = await _chat_email_of(username)
+        run_with = openwebui_sync.is_chat_admin(email)
+        if run_with and not openwebui_sync.keepable(body.password):
+            sync = openwebui_sync.OpenWebUISyncResult(
+                "failed", "a password with ' in it cannot be kept in the settings", email
+            )
+        else:
+            sync = await openwebui_sync.set_openwebui_password(email, username, body.password)
+            if run_with and sync.status == "updated":
+                openwebui_sync.keep_admin_password(body.password)
+        data["openwebui_sync"] = sync.as_dict()
+        data["chat"] = openwebui_sync.in_words(sync)
+    return APIResponse(success=bool(res.get("success")), error=res.get("error"), data=data)
 
 
 @app.delete("/api/v1/admin/users/{username}", response_model=APIResponse)
@@ -7625,11 +7851,25 @@ async def delete_user_account(
     AuthManager.delete_user revokes those sessions and the user's cached
     conversation state, then delegates to postgres_manager.delete_user for the
     durable (turn_memory + conversations) cascade.
+
+    The chat account with the same address goes with it, unless another account here uses
+    that address. Left there, the person could still sign in to the chat, and their next
+    question made them a new read-only account.
     """
     if user and getattr(user, "username", None) == username:
         return APIResponse(success=False, error="cannot delete your own account", data={})
+    email = await _chat_email_of(username)
     result = await auth_manager.delete_user(username) if auth_manager else {"success": False}
-    return APIResponse(success=result.get("success", False), data={"username": username})
+    data: Dict[str, Any] = {"username": username}
+    if result.get("success"):
+        from orchestrator.services import openwebui_sync
+
+        others = await postgres_manager.get_users_by_email(email) if postgres_manager else []
+        if not others:
+            sync = await openwebui_sync.remove_openwebui_user(email)
+            data["openwebui_sync"] = sync.as_dict()
+            data["chat"] = openwebui_sync.in_words(sync)
+    return APIResponse(success=result.get("success", False), data=data)
 
 
 @app.get("/api/v1/admin/role-access", response_model=APIResponse)
@@ -7783,98 +8023,41 @@ async def reingest_floor_plans(
     try:
         from pathlib import Path
 
-        from orchestrator.services.dwg_pipeline import get_dwg_pipeline
-        from orchestrator.services.floor_plan_pipeline import get_floor_plan_pipeline
-        from orchestrator.services.floor_plan_registry import get_floor_plan_registry
+        from orchestrator.services.floor_plan_registry import _DRAWING, get_floor_plan_registry
 
         registry = get_floor_plan_registry()
-        input_dir = Path("/app/input")
-        _file_re = _re.compile(
-            r"^(?P<bldg>.+?)\s+floor\s+(?P<fl>\d+)\.(?:pdf|dwg|dxf)$", _re.IGNORECASE
-        )
-
-        # Collect files to reingest (.dxf routes to the DWG pipeline like .dwg)
-        files_to_ingest = []
-        for path in sorted(input_dir.glob("*")):
-            if path.suffix.lower() not in {".pdf", ".dwg", ".dxf"}:
-                continue
-            m = _file_re.match(path.name)
+        # One drawing of each floor is enough: the registry reads every drawing of that floor
+        # together, joins them, and links the rooms to the building's model.
+        floors: Dict[Any, Path] = {}
+        for path in sorted(Path("/app/input").glob("*")):
+            m = _DRAWING.match(path.name)
             if not m:
                 continue
-            bid = _re.sub(r"[^a-z0-9]+", "_", m.group("bldg").lower()).strip("_")
-            fl = int(m.group("fl"))
-            if building and bid != building:
+            bid = _re.sub(r"[^a-z0-9]+", "_", m.group("building").lower()).strip("_")
+            fl = int(m.group("floor"))
+            if (building and bid != building) or (floor is not None and fl != floor):
                 continue
-            if floor is not None and fl != floor:
-                continue
-            files_to_ingest.append(path)
+            floors.setdefault((bid, fl), path)
 
-        # Process each file and merge via registry
-        pdf_pipeline = get_floor_plan_pipeline()
-        dwg_pipeline = get_dwg_pipeline()
-        results_map: dict = {}  # (building_id, floor) → result dict
-        # Keep what each pipeline just produced. Re-reading the PDF manifest
-        # from disk would return the previous MERGE, because the merged
-        # manifest is written to the same path (BUG-198); ingest_all() merges
-        # in-memory results for exactly this reason.
-        fresh_pdf: dict = {}
-        fresh_dwg: dict = {}
-
-        for path in files_to_ingest:
+        results = []
+        for (bid, fl), path in floors.items():
             try:
-                if path.suffix.lower() == ".pdf":
-                    manifest = await pdf_pipeline.ingest_file(path)
-                else:
-                    manifest = await dwg_pipeline.ingest_file(path)
-
-                if not manifest:
-                    continue
-                key = (manifest.building_id, manifest.floor)
-                results_map[key] = results_map.get(key) or {
-                    "building_id": manifest.building_id,
-                    "floor": manifest.floor,
-                    "data_sources": [],
-                    "spaces": 0,
-                    "warnings": 0,
-                }
-                if path.suffix.lower() == ".pdf":
-                    fresh_pdf[key] = manifest
-                    results_map[key]["data_sources"].append("pdf")
-                    results_map[key]["warnings"] += len(manifest.warnings)
-                else:
-                    fresh_dwg[key] = manifest
-                    results_map[key]["data_sources"].append("dwg")
+                plan = await registry.read_floor(path)
             except Exception as file_err:
-                logger.warning(f"[reingest] {path.name} failed: {file_err}")
-
-        # Run final merge pass for all affected floors
-        for bid, fl in list(results_map.keys()):
-            try:
-                dwg_m = fresh_dwg.get((bid, fl)) or dwg_pipeline.load_manifest(bid, fl)
-                pdf_m = fresh_pdf.get((bid, fl)) or pdf_pipeline.load_manifest(bid, fl)
-                merged = registry._merge(dwg_m, pdf_m)
-                if merged:
-                    # Link the MERGED space set — a floor whose PDF has no text
-                    # layer has no linked PDF space for a DWG space to inherit an
-                    # IRI from, so this is the only place those rooms get one.
-                    # Shared with boot-time ingest deliberately: this block used
-                    # to be a private copy, and the same inputs linked or did not
-                    # depending on which path ran.
-                    await registry.link_unlinked_spaces(merged)
-                    await registry._write_manifest(merged)
-                    await pdf_pipeline._embed_and_index(merged)
-                    results_map[(bid, fl)]["schema_version"] = merged.schema_version
-                    # Report the MERGED count — the pre-merge PDF count made a
-                    # floor whose duplicates had just been collapsed look
-                    # unchanged.
-                    results_map[(bid, fl)]["spaces"] = len(merged.spaces)
-                    results_map[(bid, fl)]["linked"] = sum(
-                        1 for s in merged.spaces if s.ontology_iri
-                    )
-            except Exception as merge_err:
-                logger.warning(f"[reingest] merge failed for {bid}/floor {fl}: {merge_err}")
-
-        results = list(results_map.values())
+                logger.warning(f"[reingest] {bid}/floor {fl} failed: {file_err}")
+                continue
+            if plan:
+                results.append(
+                    {
+                        "building_id": plan.building_id,
+                        "floor": plan.floor,
+                        "data_sources": plan.data_sources,
+                        "schema_version": plan.schema_version,
+                        "spaces": len(plan.spaces),
+                        "linked": sum(1 for sp in plan.spaces if sp.ontology_iri),
+                        "warnings": len(plan.warnings),
+                    }
+                )
         return APIResponse(
             success=True,
             data={"reingested": results, "total": len(results)},

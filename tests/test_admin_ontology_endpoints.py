@@ -14,6 +14,7 @@ the rest of this codebase adopts: httpx.AsyncClient + ASGITransport.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -175,6 +176,22 @@ async def test_validate_ttl_invalid():
     assert body["success"] is False
 
 
+async def test_a_file_graph_is_checked_as_the_file_it_becomes():
+    """Turtle that parses and is written for another building fails the check, not the upload."""
+    ttl = "@prefix bldg: <http://example.org/another#> .\nbldg:a bldg:b bldg:c ."
+    said = SimpleNamespace(ok=False, wrong=["it is written for another building"])
+    with patch("orchestrator.services.building_files.check", return_value=said) as check:
+        resp = await _post(
+            "/api/v1/admin/ontology/validate", {"ttl": ttl, "graph_uri": "urn:ontosage:ttl:x.ttl"}
+        )
+        free = await _post(
+            "/api/v1/admin/ontology/validate", {"ttl": ttl, "graph_uri": "urn:ontosage:custom:x"}
+        )
+    assert check.call_args.args[0] == "x.ttl" and check.call_count == 1
+    assert resp.json()["success"] is False and "another building" in resp.json()["error"]
+    assert free.json()["success"] is True
+
+
 # ---------------------------------------------------------------------------
 # 4. Upload TTL — mock upload_ttl
 # ---------------------------------------------------------------------------
@@ -209,7 +226,10 @@ async def test_upload_ttl_custom_graph_graphdb_only():
 async def test_upload_ttl_file_graph_persists_to_input():
     """Upload to a file graph (urn:ontosage:ttl:<file>) persists to input/ (persisted=True)."""
     persisted = {"ok": True, "file": "/app/input/test.ttl", "graph": "urn:ontosage:ttl:test.ttl"}
+    # The check reads the active building's namespace, and a test runs with any building or none.
     with patch(
+        "orchestrator.services.building_files.check", return_value=SimpleNamespace(ok=True)
+    ), patch(
         "orchestrator.services.input_ttl_store.persist_ttl_file",
         new=AsyncMock(return_value=persisted),
     ):
@@ -244,6 +264,27 @@ async def test_drop_graph_endpoint():
     assert resp.status_code == 200
     body = resp.json()
     assert body["data"]["dropped"] is True
+
+
+async def test_the_vocabularies_every_building_needs_are_marked_and_stay():
+    """One press of "Drop" on Brick would have left a building without an answer to give."""
+    graphs = {
+        "urn:ontosage:ttl:Brick_v1.4.ttl": 9,
+        "urn:ontosage:ttl:hbco_core.ttl": 5,
+        "urn:ontosage:ttl:b_model.ttl": 3,
+        "http://example.com/b#documents/permits": 2,
+    }
+    dropped = AsyncMock(return_value=True)
+    with patch(
+        "orchestrator.services.ontology_manager.list_named_graphs",
+        new=AsyncMock(return_value=graphs),
+    ), patch("orchestrator.services.ontology_manager.drop_named_graph", new=dropped):
+        listed = (await _get("/api/v1/admin/ontology/graphs")).json()["data"]
+        resp = await _delete("/api/v1/admin/ontology/graphs/urn:ontosage:ttl:Brick_v1.4.ttl")
+
+    assert sorted(listed["comes_with_ontosage"]) == sorted(list(graphs)[:2])
+    assert resp.status_code == 409 and "stays" in resp.text
+    dropped.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

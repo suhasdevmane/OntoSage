@@ -104,8 +104,9 @@ class Policy:
     def __init__(self, refuse="", explode=False):
         self.refuse, self.explode, self.asked = refuse, explode, []
 
-    async def __call__(self, n_sensors, presence, age_minutes, asked=""):
+    async def __call__(self, n_sensors, presence, age_minutes, asked="", n_spaces=None, gives_s=0):
         self.asked.append({"n": n_sensors, "presence": presence, "age": age_minutes, "q": asked})
+        self.asked[-1].update(rooms=n_spaces, gives_s=gives_s)
         if self.explode:
             raise RuntimeError("policy store unreachable")
         return self.refuse or None

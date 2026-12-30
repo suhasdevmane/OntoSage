@@ -109,7 +109,7 @@ class TestTimeseriesNeedsBothHalves:
 
         monkeypatch.setattr(ac, "read_databases", lambda: [])
         step = asyncio.run(obs._timeseries_step({}))
-        assert step["done"] is False and "no datasource" in step["detail"]
+        assert step["done"] is False and "no database" in step["detail"]
 
 
 class TestDocuments:
@@ -124,6 +124,17 @@ class TestDocuments:
         (d / "manual.pdf").write_bytes(b"x")
         (d / "notes.docx").write_bytes(b"x")  # unsupported type, must not count
         assert "2 document" in obs._documents_step()["detail"]
+
+    def test_a_form_nobody_filled_in_is_not_a_document(self, isolated, monkeypatch):
+        """A new building starts with one, and the step was ticked before anybody did anything."""
+        d = isolated / "documents"
+        d.mkdir()
+        (d / "functions.md").write_text("x", encoding="utf-8")
+        monkeypatch.setattr(obs, "_empty_forms", lambda: ["functions.md"])
+        step = obs._documents_step()
+        assert step["done"] is False and "functions.md" in step["detail"]
+        (d / "policy.md").write_text("x", encoding="utf-8")
+        assert obs._documents_step()["detail"].startswith("1 document;")
 
 
 class TestOverallVerdict:
@@ -198,3 +209,37 @@ class TestTheEndpointContractTheTabRelies_On:
         out = asyncio.run(obs.collect_status())
         assert len(out["steps"]) == 5
         assert all("hint" in s for s in out["steps"])
+
+
+class TestLaterSteps:
+    """What comes after a building answers is told as done when it is there, and not before."""
+
+    @staticmethod
+    def _say(monkeypatch, hours, rules):
+        from orchestrator.services import opening_admin, policy_admin
+        from orchestrator.services.agent import catalogue
+
+        async def nothing(*_):
+            return None
+
+        async def listed(_):
+            return [{}] * rules
+
+        monkeypatch.setattr(catalogue, "current", nothing)
+        monkeypatch.setattr(
+            opening_admin, "read", lambda whole: {"hours": hours, "closures": [{}] if hours else []}
+        )
+        monkeypatch.setattr(policy_admin, "list_policies", listed)
+
+    def test_each_is_said_when_it_is_there(self, isolated, monkeypatch):
+        self._say(monkeypatch, "Mo-Fr 08:00-18:00", 2)
+        assert asyncio.run(obs.later_steps(3)) == {
+            "opening": "the usual week is set, 1 closure",
+            "access": "2 rules",
+            "users": "3 accounts",
+        }
+
+    def test_a_new_building_has_none_of_them(self, isolated, monkeypatch):
+        """The administrator's own account is not somebody who was let in."""
+        self._say(monkeypatch, "", 0)
+        assert asyncio.run(obs.later_steps(1)) == {}

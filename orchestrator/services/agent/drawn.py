@@ -130,6 +130,26 @@ _WHAT_IT_HOLDS_RE = re.compile(
 )
 
 
+#: The shape of a line, told by a model that saw some figures and not the line. "A steady plateau
+#: around 24-25 °C in the middle of the week" stood over a chart that rises and falls every day.
+_A_SHAPE_RE = re.compile(
+    r"\b(?:plateau\w*|gradual(?:ly)?|stead(?:y|ily)|smooth(?:ly)?|level(?:s|l?ed|l?ing)?\s+(?:off|out)|"
+    r"(?:chart|graph|plot|line)\s+(?:would|will|should|might)\b|"
+    r"(?:clear|sharp|steep|slow|slight|consistent|strong|general|overall|marked|noticeable|"
+    r"downward|upward)\s+(?:downward\s+|upward\s+)?"
+    r"(?:decline|rise|fall|climb|trend|pattern|dip)s?)\b",
+    re.IGNORECASE,
+)
+
+
+def _without_a_shape(text: str) -> str:
+    """The lines without the sentences that tell the shape: the picture shows it as it is."""
+    return "\n".join(
+        " ".join(s for s in re.split(r"(?<=[.!?])\s+", line) if not _A_SHAPE_RE.search(s))
+        for line in text.split("\n")
+    )
+
+
 def words_beside(text: str, made: Dict[str, Any]) -> str:
     """The answer without what the picture or the file already gives.
 
@@ -139,6 +159,9 @@ def words_beside(text: str, made: Dict[str, Any]) -> str:
     text = _PICTURE_RE.sub("", text)
     if made.get("media"):
         kept = _NOT_YET_RE.sub(r"\1 shows", _ITS_HEADING_RE.sub("", _TABLE_RE.sub("", text)))
+        if re.search(r"[a-z]{3}", kept):
+            kept = _without_a_shape(kept)
+            kept = kept if re.search(r"[a-z]{3}", kept) else "Here is the chart."
         if made.get("beside"):
             # "RM333 was consistently higher", of two lines that cross.
             kept = "\n".join(
@@ -362,10 +385,11 @@ def _lines(good: Sequence[Dict[str, Any]], last: Dict[str, Any]) -> Dict[str, An
     under = _span(last["at"], last["every"]) if same_time else "the periods laid over each other"
     of_several = re.match(r"the (?:average|sum) of", str(last.get("basis") or ""))
     basis = f"; {last['basis']}" if of_several and not several else ""
-    in_part = "; the lighter column is not a whole one" if last.get("in_part") else ""
+    # A total of a day is a length from zero; an average is a course, read by its shape.
+    form = "columns" if last["shown"] == "total" and not several else "line"
+    in_part = _said_in_part(last, form) if same_time else ""
     return {
-        # A total of a day is a length from zero; an average is a course, read by its shape.
-        "form": "columns" if last["shown"] == "total" and not several else "line",
+        "form": form,
         "title": f"{amount} {_in_or_on(where)}",
         "under": f"{last['shown']} for each {last['every']}, {under}{basis}{in_part}",
         "axis": f"{amount} ({last['unit']})" if last.get("unit") else amount,
@@ -374,6 +398,26 @@ def _lines(good: Sequence[Dict[str, Any]], last: Dict[str, Any]) -> Dict[str, An
         "in_part": last.get("in_part") or [],
         "beside": _which_is_higher(names, alike) if len(alike) == 2 and same_time else "",
     }
+
+
+def _said_in_part(last: Dict[str, Any], form: str) -> str:
+    """Which of the slices drawn are not whole ones, in the words of what is drawn.
+
+    A line of seven days was said to have a lighter column.
+    """
+    part = last.get("in_part") or []
+    if not part:
+        return ""
+    if form == "columns":
+        return "; the lighter column" + (
+            " is not a whole one" if len(part) == 1 else "s are in part"
+        )
+    if len(part) > 3:
+        return f"; {len(part)} of the {last['every']}s are read in part"
+    when = [_at(last["at"][i]) for i in part]
+    hourly = last["every"] == "hour"
+    names = [f"{t:%H:%M}" if hourly else f"{t:%a} {t.day} {t:%b}" for t in when]
+    return f"; {' and '.join(names)} in part only"
 
 
 def _which_is_higher(names: Sequence[str], alike: Sequence[Dict[str, Any]]) -> str:
@@ -737,9 +781,11 @@ async def _readings(tools: Any, good: Sequence[Dict[str, Any]]) -> Tuple[List[Di
         if not points:
             continue
         age = max(0.0, (tools._now() - window[0]).total_seconds() / 60.0)
-        if await tools._refused_by_policy([p for _, p in points], age):
+        refused = await tools._refused_by_policy([p for _, p in points], age)
+        finest = float((refused or {}).get("one_value_each_s") or 0)
+        if refused and not 0 < finest <= _SLICES[-1]:
             return [], "You may not be given these readings as a file."
-        some, each = await _slices(tools, points, window, _MOST_ROWS // min(6, len(wanted)))
+        some, each = await _slices(tools, points, window, _MOST_ROWS // min(6, len(wanted)), finest)
         unit_of = tools._unit(points[0][1], await tools._specs(quantity))
         for row in some:
             row.update(quantity=_named(quantity).replace("₂", "2"), unit=unit_of or "")
@@ -774,11 +820,13 @@ async def _slices(
     points: Sequence[Tuple[str, cat.Point]],
     window: Tuple[datetime, datetime],
     most: int,
+    finest: float = 0.0,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """(a row for each sensor and slice of the window, what a row is).
 
     The slice is as long as the sensors' own step, so a row is a reading; it is longer, and a row
-    an average, only when the file would be longer than ``most``.
+    an average, only when the file would be longer than ``most``, or when the reader's access
+    gives no value for less than ``finest`` seconds.
     """
     alone = [p for _, p in points]
     stats, _failed = await tools._reader.stats(alone, *window)
@@ -790,7 +838,8 @@ async def _slices(
     last = max((s.last for s in stats.values() if s.last), default=window[1])
     step = max(1.0, (last - first).total_seconds()) / max(1, busiest - 1)
     seconds = next(
-        (s for s in _SLICES if s >= 0.95 * step and len(stats) * span / s <= most), _SLICES[-1]
+        (s for s in _SLICES if s >= max(0.95 * step, finest) and len(stats) * span / s <= most),
+        _SLICES[-1],
     )
     found, _failed = await tools._reader.buckets(alone, *window, seconds)
     single = all(b.n <= 1 for held in found.values() for b in held)

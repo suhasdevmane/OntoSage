@@ -1,0 +1,23 @@
+# Where the readings are kept.
+#
+# The name of each entry is what a sensor says in the model: ref:storedAt bldg:readings
+# type:    mysql, postgresql or timescaledb
+# schema:  narrow = one row for each reading (sensor id, time, value)
+#          wide   = one column for each sensor, named by the sensor's id; leave out columns:
+# columns: what your table calls the three
+# Times are read as UTC. Passwords stay in the settings (.env): write their names as ${NAME}.
+
+databases:
+  readings:
+    type: mysql
+    host: ${MYSQL_HOST:-host.docker.internal}
+    port: ${MYSQL_PORT:-3306}
+    database: ${MYSQL_DATABASE:-{ID}}
+    user: ${MYSQL_USER:-ontosage}
+    password: ${MYSQL_PASSWORD}
+    table: sensor_readings
+    schema: narrow
+    columns:
+      uuid: uuid
+      timestamp: datetime
+      value: value

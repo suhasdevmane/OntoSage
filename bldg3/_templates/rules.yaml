@@ -24,6 +24,7 @@ rules:
     enabled: false                   # ← enable after verifying the concept resolves
     trigger:
       concept: "stuffy"              # HBCO lay-term (see ontology/hbco_mappings.ttl)
+      scope: all                     # every sensor of that kind, or first_reporting for one
       op: ">"
       threshold: 1000.0
       duration_min: 5

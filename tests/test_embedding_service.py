@@ -272,3 +272,35 @@ async def test_provider_switch_invalidates_cache():
     svc_openai_alt = EmbeddingService(redis_manager=redis, provider="openai")
     svc_openai_alt._model_name = "different-model"
     assert svc_openai._cache_key("same text") != svc_openai_alt._cache_key("same text")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("n,threads", [(3, [16]), (200, [8])])
+def test_a_long_batch_leaves_half_of_the_threads_to_the_questions(monkeypatch, n, threads):
+    """Indexing a document leaves room; the few texts of a question use everything."""
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+
+    from orchestrator.services import embedding_service as module
+
+    state, seen = {"threads": 16}, []
+    torch = SimpleNamespace(
+        get_num_threads=lambda: state["threads"],
+        set_num_threads=lambda count: state.update(threads=count),
+    )
+    monkeypatch.setitem(sys.modules, "torch", torch)
+
+    class _Vectors(list):
+        def tolist(self):
+            return list(self)
+
+    class _Model:
+        def encode(self, texts, **_kwargs):
+            seen.append(state["threads"])
+            return _Vectors([[0.0]] * len(texts))
+
+    service = module.EmbeddingService.__new__(module.EmbeddingService)
+    service._local_model = _Model()
+    out = asyncio.run(service._embed_local_batch(["x"] * n))
+    assert len(out) == n and seen == threads and state["threads"] == 16

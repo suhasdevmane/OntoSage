@@ -64,6 +64,17 @@ _GENERAL = frozenset(
 #: "Automatically", "detected": how something is done or what was done to it, in no name.
 _HOW_NOT_WHAT_RE = re.compile(r"(?<!supp)(?<!assemb)(?<!fami)..ly$|...ed$", re.IGNORECASE)
 
+#: "The warmest room", "a quieter floor": which one, found by looking and named by nobody. Taken for
+#: the name of a room, a right answer to "what was the warmest room?" was set aside.
+_WHICH_ONE_RE = re.compile(
+    r"(?!(?:gu|t|r|w|n|v|p|z|qu|ch|cr|for|inter|harv|prot|cont|dig|arr|manif|pri|inv|requ|inqu|"
+    r"conqu|sugg|midw|northw|southw|ret|pret)est$)[a-z]{2,}est$|"
+    r"(?:warm|cold|cool|hott|quiet|loud|nois|bright|dark|dri|damp|stuff|fresh|busi|empti|full|"
+    r"larg|bigg|small|tall|low|high|near|clos|long|short|old|new|earli|lat|cheap|clean|dirti|"
+    r"saf|bett|wors|great|few|fast|slow|strong|weak|wid|narrow|deep)(?:i?er|e)$",
+    re.IGNORECASE,
+)
+
 _DOES = (
     r"(?=\s+(?:is|are|was|were|has|have|can|will|does|do|(?:show|display|give|tell|run|work|control|"
     r"stand|sit|open|close|take|use|send|let|allow|offer|provide|serve|hold)s?)\b)"
@@ -103,7 +114,14 @@ def names_in(question: str) -> List[Tuple[str, ...]]:
     # "The nearest washroom" and "the current water flow" say which one, and name no kind of it.
     no_name = _JOINS | _ASKING | _OF_NO_KIND | _POLITE | {"building"}
     said = _WORD_RE.findall(re.sub(r"['\u2019]s\b", "", str(question or "")))
-    told = [w.lower() if w[0].isalpha() and w.lower() not in no_name else "" for w in said]
+    told = [
+        (
+            w.lower()
+            if w[0].isalpha() and w.lower() not in no_name and not _WHICH_ONE_RE.match(w)
+            else ""
+        )
+        for w in said
+    ]
     pairs = [(a, b) for a, b in zip(told, told[1:]) if len(a) > 1 and len(b) > 2]
     return [*pairs, *((w,) for w in told if len(w) > 3)]
 

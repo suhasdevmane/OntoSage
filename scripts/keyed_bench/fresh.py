@@ -252,6 +252,7 @@ def _ask(args: argparse.Namespace) -> int:
             asking.flush(args.redis_container, asking._DECISION_CACHES)
             for n, question in enumerate(item["turns"], 1):
                 messages.append({"role": "user", "content": question})
+                degrees = asking.wait_until_cool(args.cool)
                 machine, began = asking.machine_ms(), time.time()
                 res = asking.ask_pipeline(
                     messages, args.base_url, key, chat, item["email"], args.timeout, True
@@ -268,6 +269,7 @@ def _ask(args: argparse.Namespace) -> int:
                     "status": res["status"], "seconds": round(time.time() - began, 1),
                     "asked_at": int(began), "lane": res.get("lane"), "route": res.get("route"),
                     "answer_kind": res.get("answer_kind"), "machine_ms": machine,
+                    "card_degrees": degrees,
                 }  # fmt: skip
                 fh.write(json.dumps(row, ensure_ascii=False) + "\n")
                 fh.flush()
@@ -355,6 +357,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parts["ask"].add_argument("--base-url", default="http://127.0.0.1:8000")
     parts["ask"].add_argument("--timeout", type=int, default=300)
     parts["ask"].add_argument("--short", action="store_true", help="ask one-turn conversations")
+    parts["ask"].add_argument(
+        "--cool", type=int, default=0, help="wait for the graphics card to be this cool, in C"
+    )
     parts["ask"].add_argument("--redis-container", default="redis-memory-store")
     parts["show"].add_argument("--width", type=int, default=900)
     parts["show"].add_argument("--lookups", action="store_true")

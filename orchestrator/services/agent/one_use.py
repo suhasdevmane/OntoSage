@@ -304,8 +304,16 @@ async def read(tools: Any, name: str, given: Dict[str, Any]) -> Optional[Dict[st
             "the place: that gives each of them and their sum",
             "measured_at": [m.said for m in here[:_MOST]],
         }
+    points = [m.point for m in here]
     age = max(0.0, (tools._now() - window[0]).total_seconds() / 60.0) if window else 0.0
-    refused = await tools._refused_by_policy([m.point for m in here], age)
+    gives = (window[1] - window[0]).total_seconds() + 1 if window else 0.0
+    refused = await tools._refused_by_policy(points, age, gives)
+    coarser = tools._coarser(window, refused)
+    if coarser:
+        window = coarser
+        age = max(0.0, (tools._now() - window[0]).total_seconds() / 60.0)
+        gives = (window[1] - window[0]).total_seconds() + 1
+        refused = await tools._refused_by_policy(points, age, gives)
     if refused:
         return refused
     lines, sums = await _figures(tools, here[:_MOST], window)

@@ -79,16 +79,12 @@ def _chunk_text(text: str, chunk_words: int = _CHUNK_WORDS) -> List[str]:
     return chunks
 
 
-#: Bump when what gets EMBEDDED from a document changes, so an index built before rebuilds.
-_INDEX_REV = "2-no-authoring-commentary"
-
-
 def _index_revision_sha(path: Path, file_sha: str) -> str:
     """The file's SHA, tagged with the index revision when the indexed text differs from the file.
 
-    A document whose embedded text equals its file keeps the plain SHA (nothing to rebuild); one
-    that now loses its front matter or authoring sections gets a tagged SHA once, which makes the
-    boot-time SHA check see it as changed and re-embed it.
+    A document whose embedded text equals its file keeps the plain SHA (nothing to rebuild). Any
+    other is known by the text that is embedded, so a change in what is left out of a document
+    (its commentary, the blank lines of a form) makes the boot-time check embed it again.
     """
     if path.suffix.lower() == ".pdf":
         # A PDF carries no front matter or authoring sections, so its indexed text never
@@ -100,9 +96,10 @@ def _index_revision_sha(path: Path, file_sha: str) -> str:
         return file_sha
     from orchestrator.services.passage_relevance import indexable_text
 
-    if indexable_text(text) == text:
+    embedded = indexable_text(text)
+    if embedded == text:
         return file_sha
-    return hashlib.sha256(f"{file_sha}|{_INDEX_REV}".encode("utf-8")).hexdigest()
+    return hashlib.sha256(f"{file_sha}|{embedded}".encode("utf-8")).hexdigest()
 
 
 def _read_document(path: Path) -> Optional[str]:

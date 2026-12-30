@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import quote
@@ -63,9 +64,10 @@ _CACHE_SEARCH_PATHS = [
     Path("volumes/artifacts/.ttl_uploads.json"),
 ]
 
-# Filenames containing any of these tokens are treated as shared schema
-# (uploaded once even if multiple buildings reference them).
-_SHARED_SCHEMA_TOKENS = ("brick", "rec", "s223", "schema")
+# Filenames with one of these words are treated as shared schema (uploaded once even if
+# multiple buildings reference them). "rec" is a word of its own: read anywhere in a name, it
+# made a building's "source_precedence" and "forecast_skill" files a shared vocabulary.
+_SHARED_SCHEMA_RE = re.compile(r"brick|s223|schema|(?<![a-z])rec(?![a-z])")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -136,8 +138,7 @@ def save_cache(cache: Dict[str, str]) -> None:
 
 def _looks_like_schema(name: str) -> bool:
     """Heuristic: is this TTL a shared schema (Brick / REC / s223 / *_schema)?"""
-    lower = name.lower()
-    return any(tok in lower for tok in _SHARED_SCHEMA_TOKENS)
+    return bool(_SHARED_SCHEMA_RE.search(name.lower()))
 
 
 def discover_ttls(building_id: str) -> List[Path]:

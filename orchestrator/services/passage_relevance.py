@@ -61,6 +61,7 @@ _AUTHORING_HEADING_RES: Tuple["re.Pattern[str]", ...] = tuple(
         r"^how to read (?:this|the) (?:register|table|document)\b",
         r"\bdesign (?:choices?|decisions?|rationale|notes?)\b",
         r"^notes? for (?:authors|maintainers|editors)\b",
+        r"^how to fill (?:this|the|it)\b",
         r"\bare (?:two|three|four|five) different (?:answers|things|facts)\b",
     )
 )
@@ -147,9 +148,11 @@ def strip_authoring_commentary(text: str) -> Tuple[str, List[str]]:
 
 
 def indexable_text(text: str) -> str:
-    """What the document index should embed: no front matter, no authoring commentary."""
+    """What the document index should embed: no front matter, no commentary, no blank form lines."""
+    from orchestrator.services.record_documents import without_blank_form_lines
+
     stripped, _ = strip_authoring_commentary(text)
-    return strip_front_matter(stripped)
+    return without_blank_form_lines(strip_front_matter(stripped), whole=text)
 
 
 def strip_flat_front_matter(text: str) -> str:

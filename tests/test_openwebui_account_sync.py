@@ -454,3 +454,158 @@ async def test_a_non_email_identity_is_not_turned_into_an_account():
     got = await _resolve_with(pg, {"X-OpenWebUI-User-Email": "alice"})
     assert got == ("alice", "readonly")
     assert pg.created == []
+
+
+# ---------------------------------------------------------------- password and removal
+
+
+def _chat(users, seen):
+    """An Open WebUI that holds these users and notes what is asked of it."""
+
+    def handler(request):
+        if request.url.path == "/api/v1/auths/signin":
+            return _signin_ok(request)
+        if request.url.path == "/api/v1/users/":
+            return httpx.Response(200, json={"users": users, "total": len(users)})
+        body = json.loads(request.content) if request.content else None
+        seen.append((request.method, request.url.path, body))
+        return httpx.Response(200, json=True)
+
+    return _transport(handler)
+
+
+@pytest.mark.asyncio
+async def test_a_new_password_is_given_to_the_chat_account_too():
+    seen = []
+    held = {"id": "u7", "email": "a@example.com", "name": "Ann", "role": "admin"}
+    with _configured():
+        res = await sync.set_openwebui_password(
+            "A@example.com", "ann", "a-new-password-1", transport=_chat([held], seen)
+        )
+    assert res.status == "updated"
+    method, path, body = seen[0]
+    assert (method, path) == ("POST", "/api/v1/users/u7/update")
+    assert body["password"] == "a-new-password-1"
+    # What the chat holds besides is sent back as it was, or it would be changed as well.
+    assert (body["name"], body["role"], body["email"]) == ("Ann", "admin", "a@example.com")
+
+
+@pytest.mark.asyncio
+async def test_an_account_from_before_is_given_one_in_the_chat_by_a_new_password():
+    seen = []
+    with _configured():
+        res = await sync.set_openwebui_password(
+            "a@example.com", "ann", "a-new-password-1", transport=_chat([], seen)
+        )
+    assert res.status == "created"
+    made = {"name": "ann", "email": "a@example.com", "password": "a-new-password-1"}
+    assert seen == [("POST", "/api/v1/auths/add", {**made, "role": "user"})]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_account_is_removed_from_the_chat():
+    seen = []
+    held = {"id": "u7", "email": "a@example.com", "name": "Ann", "role": "user"}
+    with _configured():
+        res = await sync.remove_openwebui_user("a@example.com", transport=_chat([held], seen))
+    assert res.status == "removed"
+    assert seen == [("DELETE", "/api/v1/users/u7", None)]
+
+
+@pytest.mark.asyncio
+async def test_the_account_the_chat_is_run_with_is_never_removed():
+    seen = []
+    held = {"id": "u1", "email": ADMIN_EMAIL, "name": "Admin", "role": "admin"}
+    with _configured():
+        res = await sync.remove_openwebui_user(ADMIN_EMAIL, transport=_chat([held], seen))
+    assert res.status == "skipped" and seen == []
+
+
+@pytest.mark.parametrize(
+    "status", ["created", "exists", "updated", "removed", "absent", "skipped", "failed"]
+)
+def test_every_outcome_is_said_in_a_whole_sentence(status):
+    said = sync.in_words(sync.OpenWebUISyncResult(status, "the reason", "a@example.com"))
+    assert said.endswith(".") and len(said) > 20
+
+
+def test_a_password_that_the_settings_file_cannot_hold_is_not_kept():
+    assert sync.keepable("twelve $igns # and spaces")
+    assert not sync.keepable("it's not kept")
+    assert not sync.keepable("two\nlines")
+
+
+def test_the_chats_admin_password_is_kept_as_docker_compose_reads_it(tmp_path, monkeypatch):
+    from orchestrator.services import admin_config
+    from shared import saved_settings
+
+    env = tmp_path / ".env"
+    env.write_text("OPENWEBUI_ADMIN_PASSWORD=old\n", encoding="utf-8")
+    monkeypatch.setattr(admin_config, "env_path", lambda: env)
+    monkeypatch.setattr(saved_settings, "changed", lambda names: None)
+    with _configured():
+        sync.keep_admin_password("cost$ # 12 pounds")
+        assert sync.settings.OPENWEBUI_ADMIN_PASSWORD == "cost$ # 12 pounds"
+    line = env.read_text(encoding="utf-8").strip()
+    assert line == "OPENWEBUI_ADMIN_PASSWORD='cost$ # 12 pounds'"
+    assert saved_settings.value_of(line.split("=", 1)[1]) == "cost$ # 12 pounds"
+
+
+class _Accounts:
+    """The console's accounts, as far as these routes use them."""
+
+    def __init__(self, **held):
+        self.held = held
+
+    async def get_user_info(self, username):
+        return self.held.get(username)
+
+    async def set_password(self, username, password):
+        return {"success": username in self.held, "sessions_revoked": 0}
+
+    async def delete_user(self, username):
+        return {"success": self.held.pop(username, None) is not None}
+
+    async def get_users_by_email(self, email):
+        return [u for u in self.held.values() if u.get("email") == email]
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_account_removes_it_from_the_chat_unless_another_uses_the_address():
+    import orchestrator.main as m
+
+    mail = "shared@example.com"
+    accounts = _Accounts(one={"email": mail}, two={"email": mail})
+    gone = AsyncMock(return_value=sync.OpenWebUISyncResult("removed", "ok", mail))
+    with patch.object(m, "auth_manager", accounts), patch.object(
+        m, "postgres_manager", accounts
+    ), patch.object(sync, "remove_openwebui_user", gone):
+        first = await m.delete_user_account("one", user=SimpleNamespace(username="admin"))
+        gone.assert_not_awaited()
+        second = await m.delete_user_account("two", user=SimpleNamespace(username="admin"))
+    assert first.success and second.success
+    gone.assert_awaited_once_with(mail)
+    assert "chat" in second.data and "chat" not in first.data
+
+
+@pytest.mark.asyncio
+async def test_a_new_password_of_the_chats_admin_is_kept_for_the_next_account():
+    import orchestrator.main as m
+
+    accounts = _Accounts(admin={"email": ADMIN_EMAIL}, ann={"email": "ann@example.com"})
+    done = AsyncMock(return_value=sync.OpenWebUISyncResult("updated", "ok", ADMIN_EMAIL))
+    with _configured(), patch.object(m, "auth_manager", accounts), patch.object(
+        sync, "set_openwebui_password", done
+    ), patch.object(sync, "keep_admin_password") as keep:
+        await m.reset_user_password("ann", m.PasswordReset(password="a-new-password-1"), user=None)
+        keep.assert_not_called()
+        await m.reset_user_password(
+            "admin", m.PasswordReset(password="a-new-password-2"), user=None
+        )
+        keep.assert_called_once_with("a-new-password-2")
+        done.reset_mock()
+        said = await m.reset_user_password(
+            "admin", m.PasswordReset(password="it's-not-kept-2"), user=None
+        )
+        done.assert_not_awaited()
+    assert "not changed" in said.data["chat"]

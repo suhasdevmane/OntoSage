@@ -3,6 +3,7 @@
 Plan of 24 December 2026, S5/S7. Unset, every call's settings pass through as they were.
 """
 
+import asyncio
 import importlib
 
 import pytest
@@ -91,3 +92,44 @@ def test_the_call_before_the_first_lookup_has_its_own_effort(monkeypatch):
     monkeypatch.setattr(llm_mod.settings, "AGENT_FIRST_CALL_EFFORT", "", raising=False)
     monkeypatch.setattr(llm_mod.settings, "AGENT_REASONING_EFFORT", "high", raising=False)
     assert _manager()._loop_effort(asked) == {"reasoning_effort": "high"}
+
+
+class _Local:
+    """A local client that knows only ``think``, and a model that may not think at all."""
+
+    def __init__(self, thinks: bool = True) -> None:
+        self.thinks, self.calls = thinks, []
+
+    async def ainvoke(self, _prompt: str, **kwargs: object) -> str:
+        self.calls.append(kwargs)
+        if "reasoning_effort" in kwargs:
+            raise TypeError("AsyncClient.generate() got an unexpected keyword argument")
+        if "think" in kwargs and not self.thinks:
+            raise RuntimeError('"some-model" does not support thinking (status code: 400)')
+        return "said"
+
+
+@pytest.mark.parametrize(
+    "thinks,calls", [(True, [{"think": "low"}]), (False, [{"think": "low"}, {}])]
+)
+def test_an_effort_named_as_the_hosted_services_do_reaches_a_local_model(thinks, calls):
+    client = _Local(thinks)
+    said = asyncio.run(
+        _manager("ollama")._generate_once(
+            "q", client=client, provider_kwargs={"reasoning_effort": "low"}
+        )
+    )
+    assert said == "said" and client.calls == calls
+
+
+def test_another_fault_of_a_local_model_is_not_hidden():
+    class _Broken(_Local):
+        async def ainvoke(self, _prompt: str, **kwargs: object) -> str:
+            raise ConnectionError("refused")
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(
+            _manager("ollama")._generate_once(
+                "q", client=_Broken(), provider_kwargs={"reasoning_effort": "low"}
+            )
+        )

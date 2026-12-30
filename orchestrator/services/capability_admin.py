@@ -380,6 +380,47 @@ async def list_amenities(client: Optional[Any] = None) -> List[Dict[str, str]]:
     return res.get("rows", []) if res.get("ok") else []
 
 
+async def one_amenity(
+    building_id: str, local: str, client: Optional[Any] = None
+) -> Optional[Dict[str, Any]]:
+    """One entry as the form shows it, read from the building's file, or None.
+
+    ``more`` names what the file says of it that the form has no field for. A change keeps that.
+    """
+    if not _LOCALNAME_RE.match(local or ""):
+        return None
+    from orchestrator.services.input_ttl_store import said_of_entry
+
+    said = said_of_entry(building_id, f"{building_namespace(building_id)}{local}")
+    if not said:
+        return None
+    classes = await get_capability_classes(client=client)
+    kinds = [o.rsplit("#", 1)[-1] for p, o in said if p.endswith("#type")]
+    named = [k for k in kinds if k in classes["all"] and k != "Amenity"]
+    out: Dict[str, Any] = {
+        "id": local,
+        "type": named[0] if named else "Amenity" if "Amenity" in kinds else "InformationTopic",
+        "label": next((o for p, o in said if p.endswith("#label")), local),
+    }
+    more: List[str] = []
+    for p, o in said:
+        name = p.rsplit("#", 1)[-1]
+        if p.startswith(_ONTO_NS) and name in _PROP_FIELD:
+            field = _PROP_FIELD[name]
+            out[field] = f"{out[field]}, {o}" if out.get(field) else o
+        elif name not in ("type", "label"):
+            more.append(name)
+    return {**out, "more": sorted(set(more))}
+
+
+async def _is_there(subject: str, client: Optional[Any] = None) -> bool:
+    """Whether the model says anything of a subject already."""
+    from orchestrator.services.ontology_manager import run_sparql_select
+
+    res = await run_sparql_select(f"SELECT ?p WHERE {{ <{subject}> ?p ?o }}", 1, client=client)
+    return bool(res.get("ok") and res.get("rows"))
+
+
 async def create_amenity(
     building_id: str, fields: Dict[str, str], client: Optional[Any] = None
 ) -> Dict[str, Any]:
@@ -417,9 +458,21 @@ async def create_amenity(
     if not built["ok"]:
         return built
 
+    if not fields.get("replace") and await _is_there(built["subject"], client=client):
+        return {
+            "ok": False,
+            "error": f"There is already something with the code '{fields.get('id')}'. To change it, "
+            "press Change beside it in the list. For a new entry, give another code.",
+            "ttl": "",
+            "subject": built["subject"],
+        }
+
     from orchestrator.services.input_ttl_store import upsert_amenity
 
-    res = await upsert_amenity(building_id, built["subject"], built["ttl"], client=client)
+    form = {f"{_ONTO_NS}{p}" for p in _PROP_FIELD} | {"http://www.w3.org/2000/01/rdf-schema#label"}
+    res = await upsert_amenity(
+        building_id, built["subject"], built["ttl"], form=form, client=client
+    )
     _reset_resolver_cache()
     return {
         "ok": bool(res.get("ok")),

@@ -4391,3 +4391,29 @@ whatever the number of threads. Own tests run beside a benchmark had slowed it a
 
 **The practice:** time a fixed loop before and after every timed run, write it beside the result,
 and compare seconds only between runs where it is the same. Nothing else runs during a benchmark.
+
+## #233 — Walk the path a stranger walks (2026-12-30)
+
+Every part of the console had its tests, and a building could still not be set up through it: the
+bundled buildings asked for 15 passwords typed by hand, a model made elsewhere had no page to go to,
+and the setup page cloned a branch without the scripts it then used. All of it was found by one walk
+from an empty folder to a first answer, with the browser and nothing else.
+
+**The practice:** after work on a setup, do the setup, from nothing, as the page tells it. What needs a
+file edited or a command typed that the page does not give is a fault.
+
+## #234 — A time limit turns heat into wrong answers (2026-12-30)
+
+On a hot laptop the same model took 20 s for one question and 130 to 260 s for the next like it. The
+limit on the lookups is 140 s, after which an older lane answers. A set asked that way would have
+measured the cooling.
+
+**The practice:** on a machine that throttles, wait for it to cool between questions and set the limits
+out of the way, the same for both versions. Say that the seconds are then the machine's.
+
+## #235 — Look for a helper before writing it (2026-12-30)
+
+A function that waits for the card to cool was written a second time in the same file, under the same
+name. The later one hid the first, and a test hung.
+
+**The practice:** search the module for the name before adding it.

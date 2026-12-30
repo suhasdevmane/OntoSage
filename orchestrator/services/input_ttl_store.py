@@ -28,9 +28,9 @@ import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, List, Optional, Set, Tuple
 
-from rdflib import Graph, Namespace, URIRef
+from rdflib import RDF, Graph, Namespace, URIRef
 
 from shared.building_paths import resolve_building_file
 from shared.config import settings
@@ -332,8 +332,42 @@ def _write_capabilities(path: Path, g: Graph, building_id: str) -> None:
     _serialize_graph(path, g, building_id, with_header=True)
 
 
+def file_of_entry(building_id: str, subject_uri: str) -> Optional[Path]:
+    """The building's file that says something of a subject: the capabilities file first."""
+    subj, caps = URIRef(subject_uri), capabilities_path(building_id)
+    if _file_has_subject(caps, subj):
+        return caps
+    return _find_input_ttl_with_subject(subj, skip=caps)
+
+
+def said_of_entry(building_id: str, subject_uri: str) -> List[Tuple[str, str]]:
+    """What the building's file says of a subject, as (property, value)."""
+    path = file_of_entry(building_id, subject_uri)
+    if path is None:
+        return []
+    g = Graph()
+    g.parse(str(path), format="turtle")
+    return sorted((str(p), str(o)) for p, o in g.predicate_objects(URIRef(subject_uri)))
+
+
+def _beside_the_form(g: Graph, subj: URIRef, form: Set[str]) -> List[Tuple[Any, Any]]:
+    """What is said of a subject that the form does not show, and that a change must not lose."""
+    kinds = "http://ontosage.org/capabilities#"
+    return [
+        (p, o)
+        for p, o in g.predicate_objects(subj)
+        if (p != RDF.type and str(p) not in form)
+        or (p == RDF.type and not str(o).startswith(kinds))
+    ]
+
+
 async def upsert_amenity(
-    building_id: str, subject_uri: str, ttl_block: str, *, client: Optional[Any] = None
+    building_id: str,
+    subject_uri: str,
+    ttl_block: str,
+    *,
+    form: Optional[Set[str]] = None,
+    client: Optional[Any] = None,
 ) -> dict:
     """Add/replace one amenity in the building's capability file, then re-sync its graph.
 
@@ -346,8 +380,12 @@ async def upsert_amenity(
     Measured 2026-09-12: the schema subjects were live in TWO graphs at once
     (`urn:ontosage:schema` and `urn:ontosage:ttl:ontosage_schema.ttl`, 1,325 triples
     apart), which is the same mechanism reaching capability data.
+
+    ``form``: the properties the console's form can show. An entry that somebody wrote by hand
+    may say more ("described in this document"); that stays, and the entry stays in its file.
     """
-    path = capabilities_path(building_id)
+    caps = capabilities_path(building_id)
+    path = (file_of_entry(building_id, subject_uri) if form is not None else None) or caps
     from orchestrator.services.ontology_manager import delete_subject
 
     purge = await delete_subject(subject_uri, client=client)
@@ -361,10 +399,17 @@ async def upsert_amenity(
         if path.exists():
             g.parse(str(path), format="turtle")
         _bind_prefixes(g, building_id)
-        g.remove((URIRef(subject_uri), None, None))  # replace if it already exists
+        subj = URIRef(subject_uri)
+        kept = _beside_the_form(g, subj, form) if form is not None else []
+        g.remove((subj, None, None))  # replace if it already exists
         g.parse(data=ttl_block, format="turtle")
+        for p, o in kept:
+            g.add((subj, p, o))
         _backup(path)
-        _write_capabilities(path, g, building_id)
+        if path == caps:
+            _write_capabilities(path, g, building_id)
+        else:
+            _serialize_graph(path, g, building_id, with_header=False)
     res = await _sync_file_to_graph(path, client=client)
     return {
         "ok": res["ok"],

@@ -207,6 +207,13 @@ def render(
             }.get(_tier, _tier.replace("_", " "))
             lines.append(f"- **Kind of source that led:** {_tier}")
 
+    # What was read, in words: the room, the quantity and the period are what a reader checks
+    # first, and "Readings - sensor" names none of the three.
+    looked_up = [str(one) for one in (record.get("looked_up") or []) if one]
+    if looked_up:
+        more = f"; and {len(looked_up) - 5} more" if len(looked_up) > 5 else ""
+        lines.append(f"- **Looked up:** {'; '.join(looked_up[:5])}{more}")
+
     sources = record.get("sources") or []
     if sources:
         _head = "Looked at while answering" if declined else "Sources"

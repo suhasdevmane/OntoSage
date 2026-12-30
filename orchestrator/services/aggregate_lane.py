@@ -4483,6 +4483,43 @@ async def _answer_headcount_mean(
     return _result(text, intent, window, len(aggs), figures, unit="people")
 
 
+async def _counters_as_amounts(
+    adapter: Any, key: str, aggs: Sequence[SensorAgg], window: Window
+) -> int:
+    """Turn the totals of running totals into what they counted; how many there were.
+
+    A meter that exports its own counter had its readings added together: thousands of times what
+    was used. A meter whose readings cannot say which kind it is keeps its sum.
+    """
+    from orchestrator.services.agent import running_total
+    from orchestrator.services.agent.readings import Stat, StoreReader
+
+    start, last = _t(window.start), _t(window.end)
+    if start is None or last is None:
+        return 0
+    reader = StoreReader(lambda _key: adapter)
+    end = min(last + timedelta(seconds=1), datetime.utcnow())
+    counters = 0
+    for a in aggs:
+        point = _Series(a.uuid, key)
+        if not a.n or not await running_total.is_one(reader, point, last):
+            continue
+        stat = Stat(a.n, a.minimum, a.maximum, a.total / a.n, a.total, a.first, a.last)
+        edges = await running_total.edges(reader, point, stat, start, last, end)
+        a.total = stat.high - stat.low + (edges.before + edges.after if edges else 0.0)
+        counters += 1
+    return counters
+
+
+@dataclass(frozen=True)
+class _Series:
+    """What ``StoreReader`` needs to know of a series."""
+
+    uuid: str
+    store: str
+    band: Optional[Tuple[float, float]] = None
+
+
 async def _answer_energy(
     intent: AggregateIntent,
     energy: Sequence[str],
@@ -4503,8 +4540,10 @@ async def _answer_energy(
     unit = decision.target
     ready, _unsupported = await _stores_ready(energy, storage_map, adapter_for, store_key)
     aggs: List[SensorAgg] = []
-    for _key, (adapter, members) in ready.items():
+    counters = 0
+    for key, (adapter, members) in ready.items():
         got, _bad = await run_aggregates(adapter, members, window, None, None)
+        counters += await _counters_as_amounts(adapter, key, got, window)
         aggs.extend(got)
     if not aggs:
         return None
@@ -4526,9 +4565,16 @@ async def _answer_energy(
     if noun == "volume" and unit == "L" and total >= 1000:
         headline += f" ({total / 1000.0:,.1f} m³)"
     what = "volume drawn in" if noun == "volume" else "energy of"
+    how = f"Each reading is the {what} its own interval, so a total is their sum"
+    if counters:
+        how = "The meters show a running total, so this is how far they rose"
+        if counters < len(aggs):
+            how = (
+                f"{counters} of the meters show a running total, which is counted as how far it "
+                f"rose; for the others each reading is the {what} its own interval"
+            )
     text = (
-        f"**{headline} was used{scope}**, {window.label}.\n\n{table}"
-        f"Each reading is the {what} its own interval, so a total is their sum "
+        f"**{headline} was used{scope}**, {window.label}.\n\n{table}{how} "
         f"({sum(a.n for a in aggs):,} readings from {len(aggs)} meters)."
     )
     figures = {**group_figures(groups), "total": total, "readings": float(sum(a.n for a in aggs))}

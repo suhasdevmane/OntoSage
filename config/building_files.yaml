@@ -1,0 +1,243 @@
+# Every file a building can have, in the words the admin console and the documentation use.
+#
+# The console's Files page is made from this list, and so is the reference page of the public
+# documentation (scripts/files_reference.py), so the two cannot say different things.
+#
+# match:    the file's name, or a pattern (first match wins)
+# applies:  now      = used as soon as it is saved
+#           indexed  = used when it has been indexed, a minute or so after it is saved
+#           restart  = used after the service has restarted
+# check:    the check in orchestrator/services/building_files.py that a new version must pass
+# start:    a file in config/file_templates/ to begin from
+# edit:     false = the console shows it and does not offer to change it as text
+
+groups:
+  - id: building
+    title: The building
+    about: What the building is, and what is in it.
+  - id: readings
+    title: Readings
+    about: Where the readings of the sensors are kept.
+  - id: records
+    title: Records and documents
+    about: Registers, manuals and policies.
+  - id: plans
+    title: Floor plans
+    about: One drawing for each floor.
+  - id: answers
+    title: Words and limits
+    about: The building's own words for things, and the limits it judges readings by.
+  - id: alerts
+    title: Alerts and outside data
+    about: What is watched, who is told, and data that comes from other services.
+
+files:
+  - match: building.yaml
+    group: building
+    title: Building settings
+    gives: The timezone, the units of sensors that state none, the stores in use, and whether anything may be switched.
+    needed: "yes"
+    applies: restart
+    check: building
+    start: building.yaml
+
+  - match: concepts.ttl
+    group: answers
+    title: Your own words
+    gives: Local names and everyday words, so that "the Hub" finds the canteen.
+    needed: "no"
+    applies: now
+    check: concepts
+    start: concepts.ttl
+
+  - match: "*_calendar.ttl"
+    group: building
+    title: Opening hours and closures
+    gives: When the building is open, and when it or a part of it is closed. The Opening hours page writes this file.
+    needed: "no"
+    applies: now
+    check: model
+
+  - match: "*_capabilities.ttl"
+    group: building
+    title: Amenities and written answers
+    gives: What people look for and what they ask that no sensor says. The Ontology page writes this file.
+    needed: "no"
+    applies: now
+    check: model
+
+  - match: "*_policies.ttl"
+    group: building
+    title: Rules about who may see what
+    gives: The rules that hold back answers from some people. The Access rules page writes this file.
+    needed: "no"
+    applies: now
+    check: model
+
+  - match: "*.ttl"
+    group: building
+    title: Building model
+    gives: Floors, rooms, equipment and sensors, in Brick or RealEstateCore. Any number of files.
+    needed: "yes"
+    applies: now
+    check: model
+    start: model.ttl
+
+  - match: database_registry.yaml
+    group: readings
+    title: Stores of readings
+    gives: Which database and table the readings are in, and what its columns are called.
+    needed: for questions about readings
+    applies: restart
+    check: stores
+    start: database_registry.yaml
+
+  - match: database_registry.custom.yaml
+    group: readings
+    title: Stores added in the console
+    gives: The connections made on the Databases page. Change them there.
+    needed: "no"
+    applies: restart
+    check: stores
+    edit: false
+
+  - match: datasources.yaml
+    group: readings
+    title: Demonstration sources
+    gives: Generated readings that can be switched on and off, for trying the system out.
+    needed: "no"
+    applies: restart
+    check: datasources
+
+  - match: documents/*.md
+    group: records
+    title: Record or document
+    gives: A register (a table with a heading that says what it is) or a page of text. The Records page writes registers.
+    needed: "no"
+    applies: indexed
+    check: document
+    start: documents/policy.md
+
+  - match: documents/*.txt
+    group: records
+    title: Document
+    gives: Text that questions can be answered from.
+    needed: "no"
+    applies: indexed
+
+  - match: documents/*.pdf
+    group: records
+    title: Document
+    gives: Manuals and policies. A scanned PDF without text in it cannot be read.
+    needed: "no"
+    applies: indexed
+    edit: false
+
+  - match: "* floor *.pdf"
+    group: plans
+    title: Floor plan (PDF)
+    gives: The drawing shown in answers, and the names of its rooms.
+    needed: "no"
+    applies: now
+    edit: false
+
+  - match: "* floor *.dwg"
+    group: plans
+    title: Floor plan (CAD)
+    gives: Areas, neighbours and routes, measured on the drawing.
+    needed: "no"
+    applies: now
+    edit: false
+
+  - match: "* floor *.dxf"
+    group: plans
+    title: Floor plan (CAD)
+    gives: Areas, neighbours and routes, measured on the drawing.
+    needed: "no"
+    applies: now
+    edit: false
+
+  - match: recipes.yaml
+    group: answers
+    title: Limits and targets
+    gives: The limits a reading is judged by in this building, where they differ from the usual ones.
+    needed: "no"
+    applies: now
+    check: recipes
+    start: recipes.yaml
+
+  - match: goals.yaml
+    group: answers
+    title: Goals
+    gives: How a broad request ("make it greener") is broken into questions.
+    needed: "no"
+    applies: restart
+    check: yaml
+
+  - match: intents.yaml
+    group: answers
+    title: Kinds of question
+    gives: Kinds of question that only this building has. Seldom needed.
+    needed: "no"
+    applies: restart
+    check: yaml
+
+  - match: evidence_policy.yaml
+    group: answers
+    title: How evidence is judged
+    gives: How strict the checks on evidence are. Seldom needed.
+    needed: "no"
+    applies: restart
+    check: evidence
+
+  - match: saturation_modalities.yaml
+    group: answers
+    title: Quantities measured
+    gives: The quantities this building's sensors measure, with their bands and words.
+    needed: "no"
+    applies: restart
+    check: yaml
+
+  - match: rules.yaml
+    group: alerts
+    title: Alerts
+    gives: A limit to watch, for how long it must be crossed, and what is then said.
+    needed: "no"
+    applies: now
+    check: rules
+    start: rules.yaml
+
+  - match: channels.yaml
+    group: alerts
+    title: Who is told
+    gives: Where alerts are sent, such as a web address of your own system.
+    needed: "no"
+    applies: now
+    check: channels
+    start: channels.yaml
+
+  - match: feeds.yaml
+    group: alerts
+    title: Outside data
+    gives: Data read from another service or from a file that is replaced from time to time, such as the weather.
+    needed: "no"
+    applies: restart
+    check: feeds
+    start: feeds.yaml
+
+  - match: "*.csv"
+    group: alerts
+    title: Table read as outside data
+    gives: A list that an entry under Outside data names, such as a timetable that is replaced each term.
+    needed: "no"
+    applies: restart
+    check: csv
+
+  - match: role_datasource_access.yaml
+    group: alerts
+    title: Which role may use which source
+    gives: Set on the Users and Access page. Change it there.
+    needed: "no"
+    applies: now
+    check: yaml
+    edit: false

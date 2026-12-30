@@ -295,6 +295,7 @@ class TestPipelineIntegration:
         sha = hashlib.sha256(b"%PDF-1.4 fake content for testing").hexdigest()
         from datetime import datetime
 
+        from orchestrator.services.floor_plan_pipeline import _made_by
         from shared.models import FloorPlanManifest, RenderedImage
 
         existing = FloorPlanManifest(
@@ -313,13 +314,24 @@ class TestPipelineIntegration:
                 dpi=200,
             ),
             pdf_url="/floor-plans/Abacws%20floor%203.pdf",
+            generator_version=_made_by(pipeline._load_config("abacws")),
         )
-        mpath = pipeline._manifest_path("abacws", 3)
+        mpath = pipeline._reading_path("abacws", 3)
         mpath.write_text(existing.model_dump_json(), encoding="utf-8")
 
         result = await pipeline.ingest_file(fake_pdf)
         assert result is not None
         assert result.source_sha256 == sha  # returned existing — did not re-render
+
+        # The plan that the registry joins from every drawing of the floor is not the PDF's own
+        # reading, and a reading made by an earlier version of the code is made again.
+        mpath.rename(pipeline._manifest_path("abacws", 3))
+        assert await pipeline.ingest_file(fake_pdf) is None, "it tried to render the stand-in"
+        mpath.write_text(
+            existing.model_copy(update={"generator_version": "1.0.0"}).model_dump_json(),
+            encoding="utf-8",
+        )
+        assert await pipeline.ingest_file(fake_pdf) is None
 
     @pytest.mark.asyncio
     async def test_ingest_file_render_failure_returns_none(self, pipeline, fake_pdf):

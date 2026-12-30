@@ -6,7 +6,7 @@ here depends on which building is active.
 """
 
 import asyncio
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
@@ -497,3 +497,74 @@ def test_what_about_x_is_the_question_before_it_asked_of_x(monkeypatch):
     prompts.clear()
     asyncio.run(in_full.read("Which exits are there?", before, model))
     assert len(prompts) == 1  # another form is asked once
+
+
+# --- "that week" ----------------------------------------------------------------------------------
+
+_ON_THE_16TH = [
+    {"role": "user", "content": "How warm was room 2.02 on 16 December 2026 at 2 pm?"},
+    {"role": "assistant", "content": "24.8 °C at 2026‑12‑16 14:00."},
+    {"role": "user", "content": "And the day before?"},
+    {"role": "assistant", "content": "25.0 °C at 2026‑12‑15 14:00."},
+]
+_WEEK_OF_IT = "from Monday 14 December 2026 to Sunday 20 December 2026"
+_TODAY = date(2026, 12, 30)
+
+
+@pytest.mark.parametrize(
+    "question, says, full",
+    [
+        ("Show me a chart of its temperature that whole week",
+         "Show me a chart of room 2.02's temperature for that whole week.",
+         f"Show me a chart of room 2.02's temperature {_WEEK_OF_IT}."),
+        # Not read by the model: the words as typed, with the dates.
+        ("How warm was it that week?", "", f"How warm was it {_WEEK_OF_IT}?"),
+        ("And over that month?", "How warm was room 2.02 over that month?",
+         "How warm was room 2.02 in December 2026?"),
+        # The model has said which week, or another one is meant.
+        ("Show me that week", "Show me the week of 14 December", "Show me the week of 14 December"),
+        ("and the week after that week before?", "and that week before?", "and that week before?"),
+        ("How warm was it last week?", "How warm was room 2.02 last week?",
+         "How warm was room 2.02 last week?"),
+    ],
+)  # fmt: skip
+def test_that_week_is_the_one_the_conversation_is_about(question, says, full):
+    """It was drawn of the last seven days."""
+    assert in_full.that_span(question, says, _ON_THE_16TH, _TODAY) == full
+
+
+def test_what_the_person_named_comes_before_what_the_answer_did():
+    asked = {"role": "user", "content": "Which day in the week of 2 Nov was the busiest?"}
+    said = {"role": "assistant", "content": "Tuesday 3 November; the quietest since 20 October."}
+    full = in_full.that_span("How warm was it that week?", "", [asked, said], _TODAY)
+    assert full == "How warm was it from Monday 2 November 2026 to Sunday 8 November 2026?"
+    # Days of two weeks, and nothing to choose by.
+    alone = [{"role": "user", "content": "Which day was the busiest?"}, said]
+    assert in_full.that_span("How warm was it that week?", "", alone, _TODAY) == ""
+
+
+def test_a_day_without_a_year_is_the_nearest_one():
+    assert in_full._days_in("on 2 January", _TODAY) == [date(2027, 1, 2)]
+    assert in_full._days_in("Nov 3rd and 2026-12-01", _TODAY) == [
+        date(2026, 11, 3),
+        date(2026, 12, 1),
+    ]
+    assert in_full._days_in("31 June, room 2.12, 3 maybe 4", _TODAY) == []
+
+
+@pytest.mark.parametrize(
+    "question, told",
+    [
+        ("How warm was it from Monday 14 December 2026 to Sunday 20 December 2026?", ()),
+        ("Was it open on Tuesday the 8th?", ()),
+        ("What was on Friday, December 11?", ()),
+        ("What happened on Friday 11 December 2026 and on Saturday?", ("Saturday",)),
+        ("Is it open Monday at 9?", ("Monday",)),
+        ("Is it open on Monday, 9 am?", ("Monday",)),
+    ],
+)
+def test_a_weekday_with_its_date_is_not_said_to_be_the_nearest_one(question, told):
+    """Told that the Monday before today was the 28th, the model looked up the week of the 28th."""
+    note = question_notes.dates_named(question, datetime(2026, 12, 30, 6, 30))
+    assert [day for day in ("Monday", "Tuesday", "Friday", "Saturday", "Sunday")
+            if f"the {day} before today" in note] == list(told)  # fmt: skip

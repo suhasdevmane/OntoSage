@@ -315,6 +315,10 @@ class PlaceIndex:
         floor = self._resolve_floor(text)
         return floor if floor.linked else space
 
+    def room(self, text: str) -> Optional[str]:
+        """The one space a short name means ("1.01" for "Room 1.01"), or None."""
+        return self._resolve_space(str(text or "").strip()).target or None
+
     def _resolve_space(self, text: str) -> LinkOutcome:
         head = label_head(text)
         in_head = list(_DOTTED_ID_RE.finditer(head))

@@ -20,7 +20,7 @@ logger = get_logger(__name__)
 
 _INPUT_DIR = Path("/app/input")
 _DEBOUNCE_SECONDS = 3  # Wait this long after last change before ingesting
-_WATCHED_SUFFIXES = {".pdf", ".dwg"}
+_WATCHED_SUFFIXES = {".pdf", ".dwg", ".dxf"}
 
 
 async def watch_forever(
@@ -28,11 +28,10 @@ async def watch_forever(
     registry=None,
 ) -> None:
     """
-    Watch input_dir for .pdf and .dwg file additions / modifications and reingest.
+    Watch input_dir for drawings (.pdf, .dwg, .dxf) that are added, changed or taken away.
 
-    When a PDF changes  → re-run PDF pipeline for that file, then re-merge with DWG.
-    When a DWG changes  → re-run DWG pipeline for that file, then re-merge with PDF.
-    Both use the FloorPlanRegistry so the merged manifest is always up-to-date.
+    The floor a drawing shows is read again from all its drawings, by the FloorPlanRegistry, so
+    that the plan of a floor is always the joined one.
 
     Runs forever as a background task.  Logs errors and continues — never
     raises so it doesn't take down the application.
@@ -74,50 +73,16 @@ async def watch_forever(
         pending.pop(str(path), None)
         try:
             logger.info(f"[watcher] Detected change: {path.name} — re-ingesting via registry …")
-            suffix = path.suffix.lower()
-
-            # Imports available to both PDF and DWG branches
-            from orchestrator.services.dwg_pipeline import get_dwg_pipeline
-            from orchestrator.services.floor_plan_pipeline import get_floor_plan_pipeline
-
-            if suffix == ".pdf":
-                # Re-run PDF pipeline for this file only
-                pdf_manifest = await get_floor_plan_pipeline().ingest_file(path)
-                if pdf_manifest:
-                    # Attempt merge with any existing DWG manifest for same floor
-                    dwg_manifest = get_dwg_pipeline().load_manifest(
-                        pdf_manifest.building_id, pdf_manifest.floor
-                    )
-                    merged = registry._merge(dwg_manifest, pdf_manifest)
-                    if merged:
-                        await registry._write_manifest(merged)
-                    logger.info(
-                        f"[watcher] Re-ingested {path.name} → "
-                        f"{len(pdf_manifest.spaces)} spaces, "
-                        f"schema={merged.schema_version if merged else '?'}"
-                    )
-                else:
-                    logger.debug(f"[watcher] {path.name} skipped (not a floor-plan PDF)")
-
-            elif suffix == ".dwg":
-                # Re-run DWG pipeline for this file only
-                dwg_manifest = await get_dwg_pipeline().ingest_file(path)
-                if dwg_manifest:
-                    # Attempt merge with any existing PDF manifest for same floor
-                    pdf_manifest = get_floor_plan_pipeline().load_manifest(
-                        dwg_manifest.building_id, dwg_manifest.floor
-                    )
-                    merged = registry._merge(dwg_manifest, pdf_manifest)
-                    if merged:
-                        await registry._write_manifest(merged)
-                    logger.info(
-                        f"[watcher] Re-ingested {path.name} → "
-                        f"{len(dwg_manifest.spaces)} spaces, "
-                        f"schema={merged.schema_version if merged else '?'}"
-                    )
-                else:
-                    logger.debug(f"[watcher] {path.name} skipped (not a floor-plan DWG)")
-
+            if path.exists():
+                plan = await registry.read_floor(path)
+            elif (watch_dir / "building.yaml").exists():
+                plan = await registry.drop_drawing(path)
+            else:
+                return  # the whole folder is gone, so nothing was said about one drawing
+            if plan:
+                logger.info(f"[watcher] {path.name}: floor {plan.floor}, {len(plan.spaces)} spaces")
+            else:
+                logger.debug(f"[watcher] {path.name}: not a drawing of a floor, or none is left")
         except Exception as e:
             logger.error(f"[watcher] Ingest failed for {path.name}: {e}", exc_info=True)
 

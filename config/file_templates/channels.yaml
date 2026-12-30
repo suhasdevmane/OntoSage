@@ -1,0 +1,12 @@
+# Where alerts are sent. The service's own log always has them.
+#
+# webhook: posted to a web address of yours, such as a chat channel or a help desk.
+# A password or token is never written here: auth_header_env gives the name of a line in the
+# settings (.env) that holds it.
+
+channels:
+  - id: help_desk
+    type: webhook
+    enabled: false
+    url: "https://example.org/notify"
+    # auth_header_env: HELP_DESK_TOKEN

@@ -2525,7 +2525,17 @@ def lookups_known(
                     },
                 )
             ]
-    inside = _WHAT_IS_IN_IT_RE.search(question or "") or _WHAT_IS_IN_IT_RE.search(full or "")
+    inside = next(
+        filter(
+            None,
+            (
+                r.search(q or "")
+                for r in (_WHAT_IS_IN_IT_RE, _MACHINES_IN_RE)
+                for q in (question, full)
+            ),
+        ),
+        None,
+    )
     if inside and inside.group("room"):
         return [("find_places", {"text": inside.group("room")})]
     of_the_hours = _the_same_on_other_days(question, earlier)
@@ -3163,6 +3173,16 @@ def _wants_advice(lane: str, question: str) -> bool:
 _WHAT_IS_IN_IT_RE = re.compile(
     r"^\W*what(?:['\u2019]?s|\s+is|\s+are|\s+does|\s+do\s+we\s+have)\s+(?:there\s+)?(?:in(?:side)?\s+)?"
     r"(?P<room>(?:room\s+)?\d+[.\-]\d+\w?)(?:\s+(?:have|contain|got)(?:\s+in(?:side)?(?:\s+it)?)?)?\W*$",
+    re.IGNORECASE,
+)
+#: "What equipment is in the plant room?", "which machines serve room 2.02?": the room's own entry
+#: names them. Of the whole building it is a count or a list, which other lookups give.
+_MACHINES_IN_RE = re.compile(
+    r"\b(?:what|which)\s+(?:equipment|machin(?:es?|ery)|plant|appliances?|devices?)\s+(?:"
+    r"(?:(?:is|are|stands?|sits?|do\s+(?:we|you)\s+have)\s+)(?:there\s+|installed\s+|located\s+|kept\s+)?"
+    r"in(?:side)?|serves?|feeds?|supplies|supply)\s+"
+    r"(?!(?:the\s+|this\s+|our\s+)?(?:building|here|it|them|use|service|stock|need|operation)\b)(?:the\s+)?"
+    r"(?P<room>[^\W_][^?!,;]{1,48}?)\W*$",
     re.IGNORECASE,
 )
 _SINCE_THEN = r"\b(?:today|yesterday|week|month|year|winter|summer|since|20\d\d)\b"

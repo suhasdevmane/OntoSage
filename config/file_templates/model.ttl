@@ -1,0 +1,25 @@
+# A small model that shows everything OntoSage reads. Change the names and add your own.
+# The Model from tables page makes a file like this from a list of rooms and a list of sensors.
+
+@prefix bldg:  <{NAMESPACE}> .
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix ref:   <https://brickschema.org/schema/Brick/ref#> .
+@prefix unit:  <http://qudt.org/vocab/unit/> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ontosage: <http://ontosage.org/capabilities#> .
+@prefix hbco:  <http://ontosage.org/hbco#> .
+
+# The building, its floors and its rooms. People ask by the label, so write it as they say it.
+bldg:building a brick:Building ; rdfs:label "{NAME}" .
+bldg:floor1 a brick:Floor ; rdfs:label "Floor 1" ; brick:isPartOf bldg:building .
+bldg:room101 a brick:Conference_Room ; rdfs:label "Room 101" ; brick:isPartOf bldg:floor1 ;
+    brick:area [ brick:value 32.5 ; brick:hasUnit unit:M2 ] ;
+    hbco:roomCapacity 12 .
+
+# A sensor in a room: what it measures (its class), where it is, its unit, and its readings.
+bldg:room101_co2 a brick:CO2_Level_Sensor ; rdfs:label "Room 101 CO2" ;
+    brick:isPointOf bldg:room101 ;
+    brick:hasUnit unit:PPM ;
+    ref:hasExternalReference [ a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "the-id-in-your-database" ;
+        ref:storedAt bldg:readings ] .

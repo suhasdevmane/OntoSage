@@ -1376,8 +1376,18 @@ class LLMManager:
 
         else:  # ollama (local)
             full_prompt = f"System: {effective_system}\n\nUser: {prompt}"
-            response = await active.ainvoke(full_prompt, **extra)
-            return response
+            # A caller names the effort as the hosted services do; Ollama's own word is `think`,
+            # and its client raises on the other one.
+            if "reasoning_effort" in extra:
+                extra.setdefault("think", extra.pop("reasoning_effort"))
+                extra.pop("reasoning_effort", None)
+            try:
+                return await active.ainvoke(full_prompt, **extra)
+            except Exception as exc:
+                if "think" not in extra or "does not support thinking" not in str(exc):
+                    raise
+                extra.pop("think")
+                return await active.ainvoke(full_prompt, **extra)
 
     def _structured_provider_kwargs(
         self, schema: Dict[str, Any], schema_name: str

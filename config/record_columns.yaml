@@ -1,0 +1,210 @@
+# What to write in the columns of the registers: the words beside each column on the console's
+# Records page, in its Excel forms and in the reference on the documentation site.
+#
+# A column whose content is clear from its kind (a date, a number, a room, a list of choices) needs
+# no line. "kind.column" is for one register only and wins over everything else.
+
+columns:
+  # In many registers
+  note: Anything else that somebody should know.
+  owner: Who is responsible for it, as a role and not a person's name.
+  owner_role: Who is responsible for it, as a role and not a person's name.
+  accountable_role: Who answers for it, as a role and not a person's name.
+  code: A short name of your own for this row, used once. HVAC-014, for example.
+  ref: The number it has in your own system, used once.
+  reference: The number it has in your own system, used once.
+  name: What people call it.
+  title: What it is called.
+  kind: What sort it is, in a word or two.
+  type: What sort it is, in a word or two.
+  scope: What it covers.
+  category: The group it belongs to, such as Heating or Cleaning.
+  authority: Whose decision or rule it is.
+  function: What it does, in one line.
+  system: The system it is part of, such as Heating or Access control.
+  task: What is to be done.
+  frequency: How often, such as Weekly or Every 6 months.
+  asset: The equipment, by its name in the building's model.
+  provider: The company or team that does it.
+  supplier: The company it comes from.
+  unit: What it is counted in, such as each, m or kWh.
+  currency: GBP, EUR, USD.
+  evidence_ref: Where the proof is, such as a certificate number or a file name.
+  contractor: The company that does the work.
+  standard: The rule or standard it follows, such as BS 5839-1.
+  hazard: What could cause harm.
+  event: The name of the event.
+  starts: When it starts, as 2027-03-31T18:00.
+  ends: When it ends, as 2027-03-31T20:00.
+  companion: Whether a visitor may bring somebody, and how many.
+  access_note: What a visitor with a disability should know about getting there.
+  criticality: How much depends on it, such as High, Medium or Low.
+  shift: The time of day it belongs to, such as Morning or Night.
+  opening: The door or gate, by its name.
+  entrance: Which entrance to use.
+  route: The name of the route.
+  vertical_route: The stair or lift that is used.
+  subject: What it is about.
+  description: What it is, in one line.
+  period: The time it is for, such as 2026-27 or March 2027.
+
+  # Access and doors
+  group: The group of people the permission is for.
+  role_template: The role in the access control system that gives it.
+  inherits_from: The group whose permissions this one takes over.
+  time_profile: The hours in which it works, such as Weekdays 07:00-19:00.
+  override: Who can open it at other times, and how.
+  approval_route: Who has to agree before somebody gets it.
+  lift: The lift the route uses, by its name.
+  assistance_contact: Whom to ask for help on the way, as a role or a desk.
+  surveyed_by: Who walked it and wrote this down, as a role.
+  power_loss_state: What the door does without power, such as Unlocked or Stays locked.
+  hold_open: What holds it open, if anything does.
+  release: What lets it go or opens it in an alarm.
+  commanded_by: The system that controls it.
+
+  # Approvals and handover
+  approval: What was approved.
+  subject_kind: What sort of thing that is, such as a design, a budget or a change.
+  approved_by_role: Who approved it, as a role.
+  evidence_type: What the proof is, such as minutes, a letter or a certificate.
+  conditions: What has to be kept to for the approval to hold.
+  document_kind: What sort of document it is, such as a manual, a drawing or a certificate.
+  issued_by: The company or team that wrote it.
+
+  # Equipment
+  design_duty: What it was designed to deliver, with its unit, such as 2.4 m3/s.
+  commissioned_duty: What it delivered when it was handed over, with its unit.
+  observed_duty: What it delivers now, with its unit.
+  duty_evidence: Where these figures come from, such as a commissioning sheet.
+  isolation_point: Where it is switched or shut off.
+  downstream: What stops when it stops.
+  tag_drawings: Its name on the drawings.
+  tag_bms: Its name in the building management system.
+  tag_maintenance: Its name in the maintenance system.
+  parent_asset: The equipment it is a part of.
+  engineering_system: The system it is part of, such as Ventilation or Cold water.
+  replaceability: How hard it is to replace, and how long that takes.
+  value_band: What it is worth, roughly, such as 10-50k.
+  services_in_void: Pipes, ducts and cables hidden around it.
+  component: The piece of equipment in the room, such as Projector or Microphone.
+  supports_format: What it can be used for, such as hybrid meetings or recording.
+  open_defect: What is wrong with it now, if anything is.
+  surveyor: Who looked at it, as a role or a company.
+  asset_code: The equipment's number in your own system.
+  trade: Who does this kind of work, such as Electrician or Plumber.
+  priority: How urgent it is, in the words your team uses.
+
+  # What the building does, and how it is run
+  how_it_works: What happens, in a sentence or two, as you would tell a visitor.
+  acts_when: What sets it off, such as a time, a reading or an alarm.
+  controlled_by: The system or the person that decides.
+  limit: What it cannot do, or up to where it works.
+  asked_as: The words people use when they ask about it.
+  operational_period: When it is staffed or running.
+  primary_system: What is used normally.
+  fallback: What is used when that fails.
+  activation_criterion: When to go over to the fallback.
+  occupied_setpoint: The temperature that is aimed at while people are in, with its unit.
+  unoccupied_setpoint: The temperature that is aimed at while it is empty, with its unit.
+  operating_window: The hours it runs, such as Mon-Fri 06:00-19:00.
+  seasonal_changeover: When it goes from heating to cooling and back.
+  approved_exception: Where or when something else was agreed.
+  provision: What keeps things going, such as a generator or a second line.
+  service: What has to keep going.
+  depends_on: What it cannot do without.
+  alternative_location: Where people go instead.
+  alternative_path: The other way to do it.
+  alternative_capacity: How much of the normal work that can take.
+  state: Its state now, such as In place or Out of use.
+
+  # People and teams
+  requirement: The training or certificate that is needed.
+  applies_to_role: Who needs it, as a role.
+  coverage_hours: When somebody is there, such as Mon-Fri 08:00-17:00.
+  request_channel: How to ask them, such as a form, a phone number or an address.
+  out_of_hours: Whom to ask at other times.
+  escalates_to: Who takes over when they cannot solve it.
+  contact_email: The team's address, not a person's.
+  contact_phone: The team's number, not a person's.
+  primary_need: What this group mostly wants to know.
+  served_by: The team that looks after them.
+  accountable_for: What this group decides or answers for.
+  access_tier: How much this group may see, in the words of your access rules.
+  presence: When this group is in the building.
+  data_needs: The information this group asks for.
+  booked_by_role: Who booked it, as a role and not a person's name.
+
+  # Getting around and rooms
+  from_floor: The floor it starts on.
+  to_floor: The floor it ends on.
+  zone: The part of the building.
+  power: Sockets and where they are.
+  network: Wired and wireless network, and what it is like.
+  daylight: How much daylight there is.
+  noise: How loud it usually is.
+  access: Who may use it, and whether it has to be booked.
+  busiest: When it is full, such as Tue-Thu 10:00-15:00.
+  quietest: When it is empty.
+  ready_by: The time it has to be done by.
+  checkpoint: The place on the round, by its name.
+  circuit: The round it belongs to.
+  qualification: What the person on the round has to have.
+  exception: What was found out of order.
+
+  # Safety
+  condition: When it applies.
+  control: What is done to keep people safe.
+  regime: The rules it falls under, such as COSHH or LOLER.
+  summary: What happened, in one line and without names.
+  severity: How bad it was.
+  potential_severity: How bad it could have been.
+  immediate_action: What was done at once.
+  investigation_finding: What the cause was found to be.
+  actions_outstanding: What still has to be done.
+  reported_by_role: Who reported it, as a role and not a person's name.
+  assessor_role: Who assessed it, as a role.
+  permit: The number of the permit.
+
+  # Events and teaching
+  activity: What takes place.
+  doors_open: When people can come in, as 2027-03-31T17:30.
+  check_in_from: From when tickets are checked, as 2027-03-31T17:30.
+  previous_venue: Where it was going to be, if it was moved.
+  module: The course and its code.
+  weekday: The day of the week.
+  starts_at: The time it starts, as 09:00.
+  ends_at: The time it ends, as 10:50.
+  session_kind: What sort of class it is, such as Lecture or Lab.
+
+  # Money, energy and waste
+  line: The name of the budget line.
+  cost_centre: The code it is booked to.
+  variance_cause: Why more or less was spent than planned.
+  measure: What was changed.
+  area: What it was changed on, such as Lighting or Heating.
+  measured_how: How the saving was worked out.
+  metric: What is measured, such as Electricity per m2.
+  baseline_period: The time the target is compared with, such as 2019-20.
+  utility: Electricity, gas, water or heat.
+  item: What it is.
+  used_for: What it is needed for.
+  point: The name of the bin or collection point.
+  station: The group of bins it stands in.
+  stream: What goes in, such as Mixed recycling or Food.
+  stream_label: The words on the bin.
+  stream_record: The stream's name in the waste returns.
+  aperture: The shape of the opening, such as Round or Slot.
+  service_period: When it is emptied.
+  month: The month, as 2027-03.
+  treatment: What is done with it, such as Recycled or Energy recovery.
+  weighing: How the weight is known, such as Weighed or Estimated.
+
+  # One register only
+  compliance_check.ref: A number of your own for this row, used once. One row for each time a check is due.
+  compliance_check.check: What is checked, such as Weekly fire alarm test.
+  compliance_check.responsible_role: Who has to see that it is done, as a role and not a person's name.
+  compliance_check.due_on: The day it is due, as 2027-03-31.
+  compliance_check.completed_on: The day it was done, as 2027-03-31. Empty until then.
+  work_order.asset_name: The equipment or the room the job is on, by its name in the building's model.
+  workspace_profile.hours: When it can be used, such as Mon-Fri 08:00-20:00.

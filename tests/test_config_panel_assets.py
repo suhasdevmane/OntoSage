@@ -63,9 +63,10 @@ def test_contextual_apply_notice():
     # a single contextual notice (only shown after a change), with copy/restart + close
     assert 'id="apply-notice"' in html and 'id="apply-close"' in html
     assert "data-restart" in html and "data-copy" in html
-    # shown only on recreate-needing changes; auto-vanishes; closable
+    # shown only on changes that wait for something, until it is done or put away: one that went
+    # by itself after two minutes left a saved change unused and nobody told
     assert "showRecreateNotice" in js and "hideNotice" in js
-    assert "_noticeTimer" in js  # auto-vanish timer
+    assert "_noticeTimer" not in js
 
 
 def test_capabilities_catalog_valid_and_complete():

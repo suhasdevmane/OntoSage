@@ -48,6 +48,9 @@ def test_what_only_the_question_names_is_not_told_as_here():
         # Words that say which one, and no kind of thing.
         ("Where is the nearest charger?", "The nearest charger is on the parking level."),
         ("What is the current ventilation?", "The current ventilation is as set."),
+        ("What was the warmest room at two?", "The warmest room was the lobby, at 24.9."),
+        ("Which is the busiest desk?", "The busiest desk is at the entrance."),
+        ("Is there a quieter lobby?", "The quieter lobby is upstairs."),
         # One word that is no thing, in the middle of what is said.
         ("How are the goals tracked?", "The desk tracks the goals by the hour."),
         # A way of putting it, and no thing by itself.

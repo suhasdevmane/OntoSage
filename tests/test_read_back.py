@@ -170,10 +170,10 @@ def test_the_console_reads_the_report_from_an_admin_only_address():
     main = (root / "orchestrator" / "main.py").read_text(encoding="utf-8")
     route = main.split('"/api/v1/admin/onboarding/read-back"', 1)[1][:400]
     assert 'require_permission("system:admin")' in route
-    assert "read_back_report()" in route
-    page = root / "config-panel" / "html" / "app.js"
+    assert "read_back_report" in route
+    page = root / "config-panel" / "html" / "building.js"
     if page.exists():
-        assert "/api/v1/admin/onboarding/read-back" in page.read_text(encoding="utf-8")
+        assert "onboarding/status?part=read_back" in page.read_text(encoding="utf-8")
 
 
 def test_a_unit_in_the_sensors_name_is_not_called_an_assumed_one():

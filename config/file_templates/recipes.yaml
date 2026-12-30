@@ -1,0 +1,24 @@
+# The limits readings are judged by in this building.
+#
+# Only write what differs from the usual limits. Each entry has the name of the usual one, and
+# replaces it. The usual ones are listed on the Files page of the documentation.
+
+recipes:
+  co2_threshold:
+    kind: threshold
+    description: CO2 in rooms, by this building's own limits.
+    params:
+      co2_ppm_comfort_max: 800
+      co2_ppm_alert: 1000
+      co2_ppm_critical: 1500
+      unit: ppm
+    brick_class: brick:CO2_Level_Sensor
+
+  noise_threshold:
+    kind: threshold
+    description: Noise in rooms, by this building's own limits.
+    params:
+      noise_db_acceptable: 45
+      noise_db_loud: 65
+      unit: dBA
+    brick_class: brick:Sound_Sensor

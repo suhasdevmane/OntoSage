@@ -684,6 +684,11 @@ def test_the_evidence_record_is_restated_for_an_accepted_answer():
     assert [s["source_id"] for s in record["sources"]] == ["store:wide_db"]
     assert record["source_tier"] == "measurement"
     assert "after the first attempt did not answer" in record["analysis_method"]
+    assert len(record["looked_up"]) == 1 and "Room 7.31" in record["looked_up"][0]
+    from orchestrator.services.answer_provenance import render
+
+    assert f"**Looked up:** {record['looked_up'][0]}" in render(record, inline=True)
+    assert "Looked up" not in render(first)  # a lane that made no lookups names none
     assert first["status"] == "not_assessable"  # the first record is not edited in place
 
 
@@ -745,6 +750,49 @@ def test_what_is_returned_with_the_answer_holds_no_rows():
     assert "steps" not in shown and "claim_binding" not in shown and "text" not in shown
     assert shown["accepted"] is True and shown["binding"]["unbound_figures"] == 0
     assert "report" not in shown["binding"]
+
+
+DAILY = {
+    "tool": "read_over_time",
+    "status": tb.OK,
+    "arguments": {"start": "2026-12-14", "end": "2026-12-20"},
+    "result": {
+        "status": tb.OK,
+        "unit": "kWh",
+        "buckets": [
+            {"start": f"2026-12-{day}", "value": 192.0 if day > 18 else 415.7}
+            for day in range(14, 21)
+        ],
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "192.0 kWh on 19 and 20 Dec.",
+        "192.0 kWh on 19\u201320 December.",
+        "192.0 kWh on 19 \u2013 20 Dec 2026.",
+        "192.0 kWh at the weekend (19/20 Dec).",
+        "From 19 to 20 December it was 192.0 kWh.",
+        "On Sat 19 and Sunday the 20th it was 192.0 kWh.",
+    ],
+)
+def test_days_a_lookup_gave_may_be_named_as_a_range(said):
+    """ "19\u201320 December" was sent back twice for a 19 that no lookup gave."""
+    assert sa.bind(said, [DAILY], "Show me the daily electricity use")["unbound"] == []
+
+
+@pytest.mark.parametrize(
+    "said, loose",
+    [
+        ("192.0 kWh on 22\u201323 December.", ["22", "23"]),
+        ("On Sat 18 it was 192.0 kWh.", ["18"]),  # the 18th was a Friday
+        ("It was 19 \u00b0C.", ["19 \u00b0C"]),
+    ],
+)
+def test_days_no_lookup_gave_are_still_figures(said, loose):
+    assert sa.bind(said, [DAILY], "Show me the daily electricity use")["unbound"] == loose
 
 
 # --- wiring --------------------------------------------------------------------------------------

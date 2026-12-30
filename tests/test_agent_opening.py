@@ -123,6 +123,40 @@ def test_a_closure_goes_before_the_hours_it_overrides():
     assert "Recorded opening hours" not in asyncio.run(closures.said(at))
 
 
+def test_the_usual_hours_are_still_told_to_who_asks_for_them_in_a_closure():
+    """ "When does the building open on Monday?", in the Christmas closure: "not recorded"."""
+    during = TTL + f'b:Tower o:openingHours "{WEEKDAYS}" .\n'
+    at = box(ttl=during, now=datetime(2026, 8, 12, 9, 0))  # the shutdown lasts until the 17th
+
+    def told(question):
+        return asyncio.run(closures.said(at, question=question))
+
+    on = told("When does the building open on Wednesday 2026-08-19?")
+    assert "Wednesday 2026-08-19: open 06:30 to 20:00." in on and "outside that closure" in on
+    assert "(today)" not in told("When are you open?") and WEEKDAYS in told("When are you open?")
+    # The day it ends on is told with the closure, from the hour at which it ends.
+    monday = told("When does the building open on Monday?")
+    assert "Monday 2026-08-17 is then open 07:00 to 20:00" in monday
+    assert "Monday 2026-08-17: open" not in monday
+    assert "Recorded opening hours" not in told("Which rooms are free this afternoon?")
+
+
+@pytest.mark.parametrize("text", ["opening hours", "Opening times", "hours", "building open"])
+def test_the_hours_kept_on_the_building_are_found_as_a_topic(text):
+    got = call(box(ttl=STATED), "find_facility_or_topic", text=text)
+    assert (got["status"], got["facts"][0]["answer"]) == (tb.OK, WEEKDAYS)
+
+
+def test_a_fact_of_the_building_is_found_by_its_own_words_only():
+    ttl = OPEN_TTL + 'b:Tower o:yearBuilt "1974" ; o:openingHours "Mon-Fri 08:00-18:00" .\n'
+    got = call(box(ttl=ttl), "find_facility_or_topic", text="year the building was built")
+    assert got["status"] == tb.NOTHING_MATCHED or got["facts"][0]["answer"] == "1974"
+    got = call(box(ttl=ttl), "find_facility_or_topic", text="year built")
+    assert [f["answer"] for f in got["facts"]] == ["1974"]
+    assert call(box(ttl=ttl), "find_facility_or_topic", text="sauna")["status"] != tb.OK
+    assert call(box(ttl=ttl), "find_facility_or_topic", text="open space")["status"] != tb.OK
+
+
 def test_the_model_is_told_whether_the_hours_have_it_open_now():
     note = asyncio.run(closures.said(box(ttl=STATED, now=SUNDAY)))
     assert "Monday to Friday 06:30 to 20:00; Saturday 09:00 to 13:00; Sunday closed" in note

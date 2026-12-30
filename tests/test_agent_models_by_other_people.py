@@ -53,7 +53,7 @@ v:dat a brick:Discharge_Air_Temperature_Sensor ; rdfs:label "AH DAT" ; ref:hasEx
 v:fan a brick:Fan_Speed_Status ; rdfs:label "AH fan speed" ; ref:hasExternalReference [ ref:hasTimeseriesId "u-fan" ] .
 v:rtu a brick:Rooftop_Unit ; rdfs:label "Packaged cooler" ; rec:locatedIn v:l2 ; brick:ratedPowerInput [ brick:value 32 ; brick:hasUnit unit:W ] .
 v:mainmeter a brick:Building_Electrical_Meter ; rdfs:label "Incomer" .
-v:l1meter a brick:Electrical_Meter ; rdfs:label "Garden storey board" ; brick:meters v:l1 .
+v:l1meter a brick:Electrical_Meter ; rdfs:label "Garden storey board" ; brick:meters v:l1 ; brick:hasLocation v:cook .
 v:l1kwh a brick:Energy_Sensor ; brick:isPointOf v:l1meter ; brick:hasUnit unit:KiloW-HR ; ref:hasExternalReference [ ref:hasTimeseriesId "u-l1" ] .
 v:l2meter a brick:Electrical_Meter ; brick:meters v:l2 ; brick:hasPoint v:l2kw .
 v:l2kw a brick:Electric_Power_Sensor ; brick:hasUnit unit:KiloW ; ref:hasExternalReference [ ref:hasTimeseriesId "u-l2" ] .
@@ -194,6 +194,14 @@ def test_a_meter_counts_for_the_floor_it_meters(ask):
     assert (read["status"], read["unit"]) == (tb.OK, "kW")
 
 
+def test_a_meter_does_not_measure_the_room_it_stands_in(ask):
+    # A new building's main meter stood in its plant room, and "how much electricity did the
+    # building use in November?" was the average of the plant room's readings: 53,468 kWh, the
+    # counter's own figure, where 10,458 had been used.
+    assert "average_of_rooms" not in ask("read_now", place="floor 1", quantity="electricity")
+    assert ask("read_now", place="Scullery", quantity="electricity")["status"] != tb.OK
+
+
 def test_a_sensor_in_no_place_at_all_is_the_buildings(ask, book):
     read = ask("read_now", place="the building", quantity="chilled water supply temperature")
     assert read["status"] == tb.OK and "CHW" in read["sensor"]
@@ -330,3 +338,46 @@ v:t2 a brick:Zone_Air_Temperature_Sensor ; rdfs:label "Attic temperature south" 
     specs = asyncio.run(box._specs("attic temperature"))
     assert [s.name for s in specs] == ["temperature"]
     assert not asyncio.run(box._more_than_is_measured("attic temperature"))
+
+
+def test_a_room_says_which_equipment_stands_in_it(ask):
+    """It said none was listed: the model says it of the machines, and not of the room."""
+    room = ask("find_places", text="scullery")["places"][0]
+    assert room["equipment_in_it"] == ["Garden storey board", "Wall box 7"]
+    assert "equipment_that_serves_it" not in room
+    # Equipment without one stored reading stands there all the same.
+    assert ask("find_places", text="Upper storey")["places"][0]["equipment_in_it"] == [
+        "Packaged cooler"
+    ]
+
+
+def test_a_room_says_which_equipment_serves_it(ask):
+    assert ask("find_places", text="Room1071")["places"][0]["equipment_that_serves_it"] == [
+        "VAV 1071"
+    ]
+
+
+def test_a_room_given_as_the_floor_is_that_room(ask):
+    """'Equipment' on the floor 'Plant room' was refused, or answered with four of the eight."""
+    for text in ("equipment", ""):
+        got = ask("find_places", text=text, floor="Scullery")
+        assert [p["name"] for p in got["places"]] == ["Scullery"], text
+
+
+def test_a_kind_of_machine_is_every_machine_of_it_with_or_without_readings():
+    """Two air handling units, one without a stored reading: the rooms of one were given as all."""
+    from rdflib import Graph
+
+    g = Graph()
+    g.parse(data=TTL, format="turtle")
+    g.update(
+        "PREFIX v: <http://example.net/villa#> PREFIX brick: <https://brickschema.org/schema/Brick#> "
+        "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> INSERT DATA { "
+        "v:ahu a brick:Air_Handling_Unit ; rdfs:label 'AHU 1' . "
+        "v:ahu2 a brick:Air_Handling_Unit ; rdfs:label 'AHU 2' ; brick:feeds v:l1, v:l2 }"
+    )
+    book = asyncio.run(cat.Catalogue.load(runner(g), NS))
+    first = [book.places[NS + "ahu"]]
+    assert [p.local for p in book.others_of_the_kind("air handling unit", first)] == ["ahu2"]
+    assert not book.others_of_the_kind("AHU 1", first)  # one machine, by its own name
+    assert not book.others_of_the_kind("scullery", [book.places[NS + "cook"]])

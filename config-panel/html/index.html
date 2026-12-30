@@ -19,20 +19,33 @@
             <div class="brand-sub">Admin Console</div>
           </div>
         </div>
-        <nav class="nav" id="nav">
-          <button class="nav-item active" data-tab="overview"><span>◈</span> Overview</button>
-          <button class="nav-item" data-tab="sources"><span>◧</span> Data Sources</button>
-          <button class="nav-item" data-tab="ask"><span>✦</span> Ask (test)</button>
-          <button class="nav-item" data-tab="ai"><span>⚛</span> AI &amp; Models</button>
-          <button class="nav-item" data-tab="services"><span>◇</span> Services</button>
-          <button class="nav-item" data-tab="integrations"><span>⇄</span> Integrations</button>
-          <button class="nav-item" data-tab="settings"><span>⚙</span> Settings (.env)</button>
-          <button class="nav-item" data-tab="databases"><span>⛁</span> Databases</button>
-          <button class="nav-item" data-tab="ontology"><span>◆</span> Ontology</button>
-          <button class="nav-item" data-tab="users"><span>◐</span> Users &amp; Access</button>
-          <button class="nav-item" data-tab="health"><span>♥</span> Health</button>
-          <button class="nav-item" data-tab="audit"><span>≡</span> Audit</button>
-          <button class="nav-item" data-tab="guide"><span>?</span> Guide</button>
+        <button id="menu-btn" class="btn ghost small" aria-expanded="false" aria-controls="nav">☰ Pages</button>
+        <nav class="nav" id="nav" aria-label="Pages">
+          <button class="nav-item active" data-tab="overview"><span aria-hidden="true">◈</span> Overview</button>
+          <button class="nav-item" data-tab="start"><span aria-hidden="true">▸</span> Get started</button>
+          <div class="nav-group">Building</div>
+          <button class="nav-item" data-tab="files"><span aria-hidden="true">▤</span> Files</button>
+          <button class="nav-item" data-tab="model"><span aria-hidden="true">▦</span> Model from lists</button>
+          <button class="nav-item" data-tab="records"><span aria-hidden="true">☰</span> Records</button>
+          <button class="nav-item" data-tab="readings"><span aria-hidden="true">∿</span> Readings</button>
+          <button class="nav-item" data-tab="opening"><span aria-hidden="true">◷</span> Opening hours</button>
+          <button class="nav-item" data-tab="access"><span aria-hidden="true">⊘</span> Access rules</button>
+          <button class="nav-item" data-tab="ontology"><span aria-hidden="true">◆</span> Ontology</button>
+          <div class="nav-group">Data</div>
+          <button class="nav-item" data-tab="databases"><span aria-hidden="true">⛁</span> Databases</button>
+          <button class="nav-item" data-tab="integrations"><span aria-hidden="true">⇄</span> Integrations</button>
+          <button class="nav-item" data-tab="sources"><span aria-hidden="true">◧</span> Demonstration</button>
+          <div class="nav-group">People</div>
+          <button class="nav-item" data-tab="ask"><span aria-hidden="true">✦</span> Ask (test)</button>
+          <button class="nav-item" data-tab="people"><span aria-hidden="true">✉</span> Questions &amp; reports</button>
+          <button class="nav-item" data-tab="users"><span aria-hidden="true">◐</span> Users &amp; Access</button>
+          <div class="nav-group">System</div>
+          <button class="nav-item" data-tab="ai"><span aria-hidden="true">⚛</span> AI &amp; Models</button>
+          <button class="nav-item" data-tab="settings"><span aria-hidden="true">⚙</span> Settings (.env)</button>
+          <button class="nav-item" data-tab="services"><span aria-hidden="true">◇</span> Services</button>
+          <button class="nav-item" data-tab="health"><span aria-hidden="true">♥</span> Health</button>
+          <button class="nav-item" data-tab="audit"><span aria-hidden="true">≡</span> Audit</button>
+          <button class="nav-item" data-tab="guide"><span aria-hidden="true">?</span> Guide</button>
         </nav>
         <div class="sidebar-foot">
           <div class="who" id="who">read-only</div>
@@ -50,16 +63,15 @@
           <div class="head-right">
             <button id="theme-btn" class="btn ghost small" title="Toggle light / dark theme">◐ Theme</button>
             <button id="help-btn" class="btn ghost small" title="How to use this console">? Help</button>
-            <span class="pill" id="feature-pill">checking…</span>
           </div>
         </header>
 
         <!-- Contextual notification: only shown after a change that needs action. -->
         <div class="apply-notice" id="apply-notice" hidden>
           <span id="apply-notice-msg"></span>
-          <code>docker compose up -d orchestrator</code>
-          <button class="btn small" data-copy>Copy</button>
-          <button class="btn small" data-restart title="Restarts the service & reloads code (does not re-read .env)">↻ Restart service</button>
+          <code id="apply-cmd" hidden>docker compose up -d</code>
+          <button class="btn small" data-copy hidden>Copy</button>
+          <button class="btn small" data-restart title="Restarts the service, which reads the saved settings and files">↻ Restart service</button>
           <span class="restart-status" id="apply-status"></span>
           <button class="x" id="apply-close" title="Dismiss">✕</button>
         </div>
@@ -68,19 +80,146 @@
         <section class="tab" id="tab-overview">
           <div class="overview-grid" id="overview-grid"><p class="hint">Loading…</p></div>
           <div class="overview-cta">
-            <button class="btn small primary" data-wizard>Connect data →</button>
+            <button class="btn small primary" data-goto="start">Get started →</button>
             <button class="btn small" data-goto="ask">Try a question →</button>
-            <button class="btn small ghost" data-goto="sources">Manage data sources</button>
-            <button class="btn small ghost" data-goto="ai">AI &amp; Models</button>
+            <button class="btn small ghost" data-goto="files">Files of the building</button>
+            <button class="btn small ghost" data-wizard>Connect a database</button>
             <button class="btn small ghost" data-goto="guide">How to use this console</button>
           </div>
+        </section>
+
+        <!-- Tab: Get started (steps, identity, what can be answered, what to put right, another building) -->
+        <section class="tab" id="tab-start" hidden>
+          <div id="start-llm" aria-live="polite"></div>
+          <div id="start-steps" aria-live="polite"></div>
+
+          <div class="section-head gap"><h2>Name and identity</h2>
+            <div class="head-actions"><span class="restart-status" id="bldg-status"></span>
+              <button id="bldg-save" class="btn small primary">Save</button></div></div>
+          <p class="hint big">The namespace is the web address at the start of every name in the model. It has to
+            be the one after <code>@prefix bldg:</code> in your Brick files. Set it before the model is added; it
+            applies after a restart.</p>
+          <div class="form-grid" id="bldg-identity">
+            <label>Building ID <input id="bldg-id" disabled title="Set via BUILDING_ID / building.yaml" /></label>
+            <label>Name <input id="bldg-name" placeholder="e.g. Riverside HQ" /></label>
+            <label class="wide-field">Ontology namespace <input id="bldg-ns"
+              placeholder="e.g. http://example.org/riverside#" /></label>
+            <label>Prefix <input id="bldg-prefix" placeholder="bldg" /></label>
+          </div>
+
+          <div class="section-head gap"><h2>What it can answer now</h2></div>
+          <div id="start-able"></div>
+
+          <div class="section-head gap"><h2>What to put right in the model</h2></div>
+          <div id="start-fix"></div>
+
+          <div class="section-head gap"><h2>Start another building</h2>
+            <button class="btn small ghost" data-b="files-zip">Download this building's folder</button></div>
+          <p class="hint big">OntoSage serves one building at a time. A new one starts with four commands on the
+            computer that runs it. Everything after that is done here.</p>
+          <form class="panel" id="nb-form">
+            <div class="form-grid">
+              <label>Short name <input id="nb-id" placeholder="riverside" /></label>
+              <label>What people call it <input id="nb-name" placeholder="Riverside House" /></label>
+              <label>Timezone <input id="nb-zone" list="zone-list" placeholder="Europe/London" /></label>
+              <label>Namespace, if you have a Brick file <input id="nb-ns" placeholder="http://example.org/riverside#" /></label>
+            </div>
+            <button type="submit" class="btn small primary">Show the commands</button>
+            <div id="nb-out" aria-live="polite"></div>
+          </form>
+          <datalist id="zone-list"></datalist>
+        </section>
+
+        <!-- Tab: Files (every per-building file) -->
+        <section class="tab" id="tab-files" hidden>
+          <div class="drop" id="files-drop">
+            <div><b>Drop files here</b>, or <button class="btn small primary" data-b="files-pick">Choose files</button>
+              <p class="hint">Models (.ttl), floor plans (.pdf .dwg .dxf), documents (.md .txt .pdf), settings (.yaml),
+                or a .zip of them. Each goes to its place by its name, and is checked before it is used.</p></div>
+            <label class="inline">Floor, for a plan whose name does not say it <input id="files-floor" type="number" min="-5" max="200" /></label>
+          </div>
+          <input type="file" id="files-input" multiple hidden aria-label="Files to send" />
+          <div id="files-out" aria-live="polite"></div>
+          <div class="section-head"><h2>Files of this building</h2><div class="head-actions">
+            <input id="files-filter" class="filter" placeholder="find a file…" aria-label="Find a file" />
+            <button class="btn small ghost" data-b="files-zip">Download all as .zip</button></div></div>
+          <div id="files-body"></div>
+          <div id="plans" hidden>
+            <div class="section-head"><h2>What the drawings say</h2><div class="head-actions">
+              <button class="btn small ghost" data-b="plans-read">Read them again</button></div></div>
+            <p class="hint">A room has to have the same name on the drawing and in the model; then its area, its neighbours and its sensors belong together.</p>
+            <div id="plans-body"></div>
+          </div>
+        </section>
+
+        <!-- Tab: Model from lists -->
+        <section class="tab" id="tab-model" hidden>
+          <p class="hint big">OntoSage reads a building from a Brick file. If you have one, send it on
+            <button class="link" data-goto="files">Files</button>. If you have none, fill in three lists: the rooms, the
+            equipment and the sensors. The model is made from them.</p>
+          <div class="panel"><ol class="how">
+              <li>Get the form, with the rows you sent before. <button class="btn small" data-b="model-form">Download the Excel form</button></li>
+              <li>Fill it in. One row for each room, piece of equipment and sensor.</li>
+              <li>Send it, as one Excel file or as three CSV files named rooms, equipment and sensors.</li></ol>
+            <div class="sendline"><input type="file" id="model-files" multiple accept=".xlsx,.csv" aria-label="The filled-in lists" />
+              <button class="btn small ghost" data-b="model-check">Check</button><button class="btn small primary" data-b="model-save">Save</button></div>
+            <div id="model-out" aria-live="polite"></div></div>
+          <div id="model-body"></div>
+        </section>
+
+        <!-- Tab: Records -->
+        <section class="tab" id="tab-records" hidden>
+          <div id="records-tools"><p class="hint big">A register is one kind of record, one row for each. Fill it in as a
+            spreadsheet; questions about it are then answered from its rows. Manuals and policies go in as documents, on
+            <button class="link" data-goto="files">Files</button>.</p>
+            <input id="records-filter" class="filter" placeholder="find a kind of record…" aria-label="Find a kind of record" /></div>
+          <div id="records-body"></div>
+        </section>
+
+        <!-- Tab: Readings -->
+        <section class="tab" id="tab-readings" hidden>
+          <p class="hint big">Send exports from the building management system or a logger: one column for each sensor, or
+            one row for each reading. They are read first and nothing is loaded until you say so. For readings that keep
+            coming, connect their database on <button class="link" data-goto="databases">Databases</button>.</p>
+          <div id="readings-known"></div>
+          <div class="panel"><div class="form-grid">
+              <label>Exports <input type="file" id="rd-files" multiple accept=".csv,.tsv,.txt,.xlsx" /></label>
+              <label>Timezone of the times in them <input id="rd-zone" list="zone-list" /></label>
+              <label>Dates such as 03/04 <select id="rd-dates"><option value="">Work it out</option><option value="day-first">The day comes first</option><option value="month-first">The month comes first</option></select></label></div>
+            <button class="btn small primary" data-b="rd-send">Read the exports</button></div>
+          <div id="rd-out" aria-live="polite"></div>
+          <datalist id="sensor-list"></datalist>
+        </section>
+
+        <!-- Tab: Opening hours -->
+        <section class="tab" id="tab-opening" hidden><div id="opening-body"></div></section>
+
+        <!-- Tab: Access rules -->
+        <section class="tab" id="tab-access" hidden>
+          <div class="section-head"><h2>Rules</h2><button class="btn small" data-b="rule-new">+ Add a rule</button></div>
+          <div id="access-body"></div>
+        </section>
+
+        <!-- Tab: Questions & reports -->
+        <section class="tab" id="tab-people" hidden>
+          <div class="section-head"><h2>Questions without an answer</h2>
+            <label class="inline">In the last <select id="un-days" class="filter"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option><option value="365">year</option></select></label></div>
+          <p class="hint big">What people asked and did not get is the best guide to what to add next. Who asked is not shown.</p>
+          <div id="unanswered-body"></div>
+          <div class="section-head gap"><h2>Reports</h2>
+            <div class="head-actions"><label class="inline">Sent by <select id="rep-by" class="filter"><option value="people">People</option><option value="rules">Alert rules</option></select></label>
+            <label class="inline">Status <select id="rep-status" class="filter"><option value="OPEN">Open</option><option value="ACKNOWLEDGED">Acknowledged</option><option value="IN_PROGRESS">In progress</option><option value="RESOLVED">Resolved</option><option value="CLOSED">Closed</option><option value="REJECTED">Rejected</option><option value="">All</option></select></label></div></div>
+          <p class="hint big">Faults, complaints, safety matters and ideas that people sent in the chat, and the alerts that
+            this building's rules raised.</p>
+          <div id="reports-body"></div>
         </section>
 
         <!-- Tab: Data Sources -->
         <section class="tab" id="tab-sources" hidden>
           <div class="section-head">
-            <h2>Synthetic data sources</h2>
+            <h2>Demonstration sources</h2>
             <div class="head-actions">
+              <span class="pill" id="feature-pill">checking…</span>
               <button id="enable-all" class="btn small">Enable all</button>
               <button id="reset-demo" class="btn small ghost" title="Disable every source + flush cache — a clean slate for a repeatable demo">Reset (clean slate)</button>
               <button id="add-src" class="btn small">+ Add source</button>
@@ -109,10 +248,10 @@
         <section class="tab" id="tab-ask" hidden>
           <div class="section-head">
             <h2>Ask a question</h2>
-            <span class="hint">Runs the real pipeline — see the answer, which systems produced it, and how it routed.</span>
+            <span class="hint">The same answer people get in the chat, with the sources under it.</span>
           </div>
           <div class="ask-box">
-            <input id="ask-input" placeholder="e.g. What is the noise level on floor 5?" />
+            <input id="ask-input" placeholder="Ask anything about the building" />
             <button class="btn primary" id="ask-send">Ask</button>
           </div>
           <div class="ask-suggestions" id="ask-suggestions"></div>
@@ -125,31 +264,28 @@
             <h2>AI &amp; Models</h2>
             <button id="ai-refresh" class="btn ghost small">↻ Refresh</button>
           </div>
-          <p class="hint big">Choose the LLM provider and model, and the embedding backend. Changes are
-            written to <code>.env</code> and apply after an orchestrator <b>recreate</b> — the provider is
-            validated and its clients are built at boot, so there is no live hot-swap. Requires
-            <code>system:admin</code>.</p>
+          <p class="hint big">Which language model answers, and which model is used to search documents by
+            meaning. A change applies after a <b>restart</b>, which this page offers once it is saved.</p>
           <div id="ai-body" class="ai-body"><p class="hint">Sign in as admin to view.</p></div>
         </section>
 
         <!-- Tab: Integrations (feeds + notification channels) -->
         <!-- Tab: Services — launcher for attached admin tools (GraphDB, Grafana, Adminer…) -->
         <section class="tab" id="tab-services" hidden>
-          <p class="hint big">Attached tools for viewing and managing OntoSage's data, graph, and
-            dashboards. <b>Open</b> launches each service's own web UI in a new tab. Status is
-            probed live from inside the stack. <span class="src-badge sim">optional</span> tools
-            aren't running yet — enable them in <code>docker-compose.yml</code>. Requires
-            <code>system:admin</code>.</p>
+          <p class="hint big">The tools that run beside OntoSage. <b>Open</b> shows a tool's own page in a new
+            tab. OntoSage works without the <span class="src-badge sim">optional</span> ones; to run
+            one, add it to <code>docker-compose.yml</code>.</p>
           <div class="section-head" style="margin-top:8px"><h2>Services</h2>
             <button id="services-refresh" class="btn ghost small">↻ Refresh</button></div>
           <div id="services-grid"><p class="hint">Sign in as admin to view.</p></div>
         </section>
 
         <section class="tab" id="tab-integrations" hidden>
-          <p class="hint big">Live external data feeds and notification channels. These are configured in
-            <code>input/feeds.yaml</code> and <code>input/channels.yaml</code> (edited there to preserve
-            their inline docs); this view shows what's active and lets you <b>test-send</b> a channel.
-            Requires <code>system:admin</code>.</p>
+          <p class="hint big">Data that OntoSage fetches from outside, such as the weather, and the places it
+            sends alerts to. Both are set in two files, <code>feeds.yaml</code> and
+            <code>channels.yaml</code>, which you can edit on
+            <button class="link" data-goto="files">Files</button>. This page shows which are on, and
+            sends a test message to a channel.</p>
           <div class="section-head" style="margin-top:8px"><h2>Live data feeds</h2>
             <button id="int-refresh" class="btn ghost small">↻ Refresh</button></div>
           <div id="feeds-list" class="int-list"><p class="hint">Sign in as admin to view.</p></div>
@@ -164,7 +300,7 @@
             <div class="section-head"><h2>Config backup &amp; restore</h2></div>
             <p class="hint big">Download a portable snapshot of console-managed config (data sources,
               DB connections, role access, toggle-state). <b>Secrets (.env) are never included.</b>
-              Restore validates every file and writes it back; a recreate applies registry reloads.</p>
+              Restore validates every file and writes it back; a restart applies it.</p>
             <div class="backup-actions">
               <button id="backup-download" class="btn small primary">⭳ Download backup</button>
               <input type="file" id="restore-file" accept="application/json,.json" hidden />
@@ -180,10 +316,10 @@
               <button id="env-save" class="btn small primary">Save changes</button>
             </div>
           </div>
-          <p class="hint big">The root <code>.env</code> is the backend source of truth.
-            Secrets are masked (<code id="mask-hint">••••</code>) — leave them untouched to keep
-            the current value, or type a new one to overwrite. Env is read at boot, so saved
-            changes apply after an orchestrator restart. Requires <code>system:admin</code>.</p>
+          <p class="hint big">Every setting, as it stands in the file <code>.env</code>. Most buildings never
+            need this page: the other pages set what they need. Secrets are shown as
+            <code id="mask-hint">••••</code>; leave one as it is to keep it, or type a new one.
+            Saved changes apply after a restart, and the console says when one needs more than that.</p>
           <div class="env-table" id="env-table"></div>
           <div class="add-row">
             <input id="new-env-key" placeholder="NEW_KEY" />
@@ -204,14 +340,13 @@
               <button id="add-db" class="btn small">+ Add connection</button>
             </div>
           </div>
-          <p class="hint big">A sensor's UUID → <code>ref:storedAt bldg:&lt;key&gt;</code> selects the
-            connection used to fetch its time-series. Credentials are stored in <code>.env</code>;
-            the connection entry lives in <code>database_registry.custom.yaml</code> (your curated
-            registry is never rewritten). Applies after a restart.</p>
-          <p class="legend-note"><span class="src-badge real">real</span> = a source this building
-            declares as measured data &nbsp; <span class="src-badge sim">synthetic</span> =
-            tables generated for this demo. <b>All time-series values are demo/simulated data</b> —
-            the badge reflects the origin of the data <em>source</em>, not that any readings are live.</p>
+          <p class="hint big">Where the readings are kept. Each sensor in the model names one of these
+            and is read from there; in a Brick file that is <code>ref:storedAt bldg:&lt;key&gt;</code>. A
+            connection added here is used at once. Its password is kept in <code>.env</code>, and
+            <code>database_registry.yaml</code> stays as you wrote it.</p>
+          <p class="legend-note"><span class="src-badge real">real</span> measured in the building
+            &nbsp; <span class="src-badge sim">synthetic</span> made up, for a demonstration. The
+            building's own files say which.</p>
           <div id="db-list" class="db-list"></div>
         </section>
 
@@ -219,8 +354,9 @@
         <section class="tab" id="tab-users" hidden>
           <div class="section-head"><h2>User accounts</h2>
             <button id="add-user" class="btn small">+ Add user</button></div>
-          <p class="hint big">Create accounts and assign a role. A user's role determines
-            their permissions and which data sources they may query (set below).</p>
+          <p class="hint big">Everybody who uses the console or the chat has one account, made here. The
+            person signs in to the chat with the email and the same password. Their role decides
+            what they may see and do, and which data sources answer them (set below).</p>
           <div id="users-list" class="users-list"></div>
 
           <div class="section-head" style="margin-top:26px"><h2>Role → data-source access</h2>
@@ -260,84 +396,51 @@
                their data must connect. This shows how many are actually answerable. -->
           <p class="hint" id="onto-coverage" style="margin:0 0 16px" hidden></p>
 
-          <!-- Building identity — the per-building ontology PREREQUISITE (namespace + prefix) -->
-          <div class="section-head">
-            <h2>Building identity</h2>
-            <div class="head-actions">
-              <span class="restart-status" id="bldg-status"></span>
-              <button id="bldg-save" class="btn small primary">Save</button>
-            </div>
-          </div>
-          <p class="hint big">The <code>bldg:</code> prefix in every TTL is only a <em>label</em> — the
-            <b>namespace</b> it binds to is what makes triples belong to <em>this</em> building, and it
-            lives in <code>input/building.yaml</code>. For a new building, set this <b>first</b>, before
-            loading triples; it must match the <code>@prefix</code> declared in your TTLs. Edited here as
-            an alternative to hand-editing the file — read at boot, so it <b>applies after a restart</b>.
-            Requires <code>system:admin</code>.</p>
-          <div class="form-grid" id="bldg-identity">
-            <label>Building ID <input id="bldg-id" disabled title="Set via BUILDING_ID / building.yaml" /></label>
-            <label>Name <input id="bldg-name" placeholder="e.g. Riverside HQ" /></label>
-            <label class="wide-field">Ontology namespace <input id="bldg-ns"
-              placeholder="e.g. http://example.org/riverside#" /></label>
-            <label>Prefix <input id="bldg-prefix" placeholder="bldg" /></label>
-          </div>
-
-          <!-- What the lookups found in the building's files, and what to put right in them -->
-          <div class="section-head" style="margin-top:26px">
-            <h2>What was read in this building's files</h2>
-            <div class="head-actions">
-              <button id="read-back" class="btn small">Read</button>
-            </div>
-          </div>
-          <p class="hint big">Which floors, rooms and sensors were found in the loaded model, and what
-            to put right, worst first. The same report is printed by
-            <code>python scripts/read_back.py input</code> before anything is started.</p>
-          <div id="read-back-out"></div>
-
           <!-- Semantic search index status + manual rebuild -->
           <div class="section-head" style="margin-top:26px">
-            <h2>Semantic search index</h2>
+            <h2>Search by meaning</h2>
             <div class="head-actions">
               <button id="sim-rebuild" class="btn small">Rebuild now</button>
               <button id="sim-refresh" class="btn ghost small">↻ Refresh</button>
             </div>
           </div>
-          <p class="hint big">Lets OntoSage find sensors by meaning (semantic RAG). It rebuilds
-            automatically when you add sensors or upload TTL (debounced) — watch here for when the
-            newly-added data becomes searchable. Exact name/type questions work immediately.</p>
+          <p class="hint big">Finds a sensor when a question names it in other words. It is made again by
+            itself soon after the model changes; until then, questions that use the name or the kind of
+            a sensor already work.</p>
           <p class="hint" id="sim-state">Sign in as admin to view.</p>
 
           <!-- Building capabilities (guided add) -->
           <div class="section-head">
-            <h2>Building capabilities</h2>
+            <h2>Amenities and written answers</h2>
             <div class="head-actions">
               <span class="hint" id="cap-count"></span>
-              <button id="add-cap" class="btn small">+ Add capability</button>
+              <button id="add-cap" class="btn small">+ Add one</button>
               <button id="refresh-cap" class="btn ghost small">↻ Refresh</button>
             </div>
           </div>
-          <p class="hint big">Amenities and services answered live in plain English (prayer room, lift,
-            café, showers…). Added as <code>ontosage:Amenity</code> triples and saved to
-            <code>input/&lt;bldg&gt;_capabilities.ttl</code> (a backup goes to <code>input/.trash/</code>),
-            so they persist across restarts — no Turtle, no code. Requires <code>system:admin</code>.</p>
+          <p class="hint big">What the building offers (a prayer room, a lift, a café, showers) and answers you
+            have written yourself, with the words people use to ask for them. They are kept in the
+            building's own files and the version before a change is kept too.</p>
           <div id="cap-list" class="db-list"></div>
 
           <!-- Named graphs -->
           <div class="section-head" style="margin-top:26px">
-            <h2>Named graphs</h2>
+            <h2>Loaded model files</h2>
             <button id="refresh-graphs" class="btn ghost small">↻ Refresh</button>
           </div>
-          <p class="hint big">Every <code>input/*.ttl</code> loads into a named graph on startup. Dropping
-            a file graph (<code>urn:ontosage:ttl:&lt;file&gt;</code>) moves its <code>input/</code> file to
-            <code>.trash/</code> so the drop survives a restart.</p>
+          <p class="hint big">What of this building is loaded, file by file. Taking one out here also moves
+            its file to <code>.trash/</code>, from where <button class="link" data-goto="files">Files</button>
+            can put it back.</p>
           <div id="graph-list" class="db-list"></div>
+          <div id="graph-shared"></div>
 
           <!-- Upload TTL + SPARQL browser -->
           <div class="onto-split">
             <div class="onto-col">
-              <div class="section-head" style="margin-top:26px"><h2>Upload TTL</h2></div>
-              <p class="hint">Paste Turtle. A <code>urn:ontosage:ttl:&lt;file&gt;</code> graph also persists
-                it to <code>input/&lt;file&gt;</code> (survives restart); other graphs are GraphDB-only.</p>
+              <div class="section-head" style="margin-top:26px"><h2>Add Turtle by hand</h2></div>
+              <p class="hint">For people who write Brick. A graph named <code>urn:ontosage:ttl:&lt;file&gt;</code>
+                is also saved as that file of the building and is loaded again at each start; any other
+                name is kept in the graph database only.</p>
               <label class="onto-lbl">Named graph
                 <input id="onto-graph" value="urn:ontosage:ttl:my_extension.ttl" />
               </label>
@@ -345,8 +448,8 @@
               <div class="onto-actions">
                 <button id="onto-validate" class="btn small ghost">Validate</button>
                 <button id="onto-upload" class="btn small primary">Upload</button>
-                <span class="restart-status" id="onto-upload-status"></span>
               </div>
+              <p class="onto-said" id="onto-said" role="status" hidden></p>
             </div>
             <div class="onto-col">
               <div class="section-head" style="margin-top:26px"><h2>SPARQL browser</h2></div>
@@ -359,108 +462,67 @@
             </div>
           </div>
 
-          <!-- Knowledge files: documents + floor plans (pure-GUI onboarding) -->
-          <div class="onto-split">
-            <div class="onto-col">
-              <div class="section-head" style="margin-top:26px"><h2>Documents</h2></div>
-              <p class="hint">Policies, manuals, contacts (<code>.md</code> / <code>.txt</code> / <code>.pdf</code>)
-                → the document KB, which answers off-ontology questions ("what's the wifi policy?").
-                Saved to <code>input/documents/</code> and re-indexed automatically.</p>
-              <input id="doc-file" type="file" accept=".md,.txt,.pdf" />
-              <div class="onto-actions">
-                <button id="doc-upload" class="btn small primary">Upload document</button>
-                <span class="restart-status" id="doc-upload-status"></span>
-              </div>
-              <div id="doc-list" class="db-list" style="margin-top:12px"></div>
-            </div>
-            <div class="onto-col">
-              <div class="section-head" style="margin-top:26px"><h2>Floor plans</h2></div>
-              <p class="hint">A PDF or DWG per floor → spatial / floor queries and geometry. Stored as
-                <code>&lt;label&gt; floor &lt;N&gt;.&lt;ext&gt;</code> and ingested into the manifest registry.</p>
-              <label class="onto-lbl">Floor number
-                <input id="fp-floor" type="number" min="0" value="0" />
-              </label>
-              <label class="onto-lbl">Label <span class="hint">(optional — defaults to the active building id)</span>
-                <input id="fp-label" placeholder="leave blank for BUILDING_ID" />
-              </label>
-              <input id="fp-file" type="file" accept=".pdf,.dwg" />
-              <div class="onto-actions">
-                <button id="fp-upload" class="btn small primary">Upload floor plan</button>
-                <span class="restart-status" id="fp-upload-status"></span>
-              </div>
-              <div id="fp-list" class="db-list" style="margin-top:12px"></div>
-            </div>
-          </div>
         </section>
 
         <!-- Tab: Guide -->
         <section class="tab" id="tab-guide" hidden>
           <div class="guide">
-            <p class="hint big">This console controls what OntoSage can answer and how. Here is the mental
-              model and the common flows.</p>
+            <p class="hint big">This console is where a building is set up and looked after. People ask their questions in the
+              chat, on port 3000.</p>
 
             <div class="guide-card">
-              <h3>The core idea — a data source has two halves</h3>
-              <p>OntoSage answers by (1) finding a sensor + its UUID + where it's stored in the
-                <b>ontology</b> (SPARQL against GraphDB), then (2) fetching that sensor's time-series from a
-                <b>database</b>. A question is only answerable when <em>both</em> halves exist — which is why
-                enabling a synthetic source writes Brick triples <em>and</em> database rows.</p>
+              <h3>How an answer is made</h3>
+              <p>OntoSage looks up the room, the sensor or the record in the building's <b>model</b>. The model says where that
+                sensor's <b>readings</b> are kept, and the value is read from there. So a question about a sensor needs both:
+                the sensor in the model, and its readings in a store. Questions about contracts, checks or policies are answered
+                from the building's <b>records</b> and <b>documents</b>. When something is not there, the answer says so.</p>
             </div>
 
             <div class="guide-card">
-              <h3>Tabs at a glance</h3>
+              <h3>Setting up a building</h3>
+              <ol class="guide-list">
+                <li><button class="link" data-goto="start">Get started</button>: give its name and namespace, and see what is still missing.</li>
+                <li><button class="link" data-goto="files">Files</button>: send the Brick model (.ttl) if you have one.
+                  If you have none, fill in the three lists on <button class="link" data-goto="model">Model from lists</button>.</li>
+                <li><button class="link" data-goto="readings">Readings</button>: send exports of the readings, or connect the
+                  database that holds them on <button class="link" data-goto="databases">Databases</button>.</li>
+                <li><button class="link" data-goto="records">Records</button>: fill in the registers that matter to you as spreadsheets.
+                  Manuals, policies and a drawing of each floor go in on <button class="link" data-goto="files">Files</button>.</li>
+                <li><button class="link" data-goto="opening">Opening hours</button>, <button class="link" data-goto="access">Access rules</button>
+                  and <button class="link" data-goto="users">Users</button>.</li>
+                <li><button class="link" data-goto="ask">Ask</button> a few questions, and look at the sources under each answer.</li>
+              </ol>
+            </div>
+
+            <div class="guide-card">
+              <h3>Looking after it</h3>
               <ul class="guide-list">
-                <li><b>Overview</b> — system state: provider, enabled sources, health.</li>
-                <li><b>Data Sources</b> — toggle synthetic sources. Off = related questions are politely
-                  declined ("enable X to unlock"). <b>Regenerate</b> writes fresh synthetic data;
-                  <b>Reset (clean slate)</b> switches everything off for a repeatable demo.</li>
-                <li><b>Ask (test)</b> — ask a question and see the answer, the <b>provenance chips</b> (which
-                  systems produced it), and the routed intent. Use it to prove a toggle worked.</li>
-                <li><b>AI &amp; Models</b> — pick the LLM provider/model and embedding backend.</li>
-                <li><b>Settings (.env)</b> — raw backend environment (secrets masked).</li>
-                <li><b>Databases</b> — connect external databases and register their sensors.</li>
-                <li><b>Users &amp; Access</b> — accounts, roles, and which sources each role may query.</li>
-                <li><b>Health</b> — live status of every dependency.</li>
+                <li><button class="link" data-goto="people">Questions &amp; reports</button> lists what people asked and did not get, with the page
+                  where it can be added, and the faults they reported.</li>
+                <li>Every file is checked before it is used. One that cannot be used is refused, with the reason.</li>
+                <li>The version before is always kept. Open a file on <button class="link" data-goto="files">Files</button> to put an earlier one back;
+                  a removed file is under <b>Taken away</b>.</li>
+                <li>Models, records, documents, drawings and opening hours count at once. Settings and building.yaml count after a
+                  <b>restart</b>, which the console offers when it is needed.</li>
               </ul>
             </div>
 
             <div class="guide-card">
-              <h3>Demo flow — unlock a capability in four steps</h3>
-              <ol class="guide-list">
-                <li>On <b>Ask</b>, ask "what is the noise level on floor 5?" — it's declined (source off).</li>
-                <li>On <b>Data Sources</b>, find <b>Acoustic / Noise Sensing</b>, click <b>Regenerate</b>,
-                  then toggle it <b>on</b>.</li>
-                <li>Back on <b>Ask</b>, ask again — now a real answer with an "Acoustic Sensing System"
-                  provenance chip.</li>
-                <li>Finish with <b>Reset (clean slate)</b> to switch everything off.</li>
-              </ol>
+              <h3>The other pages</h3>
+              <ul class="guide-list">
+                <li><b>Ontology</b>: add an amenity or a service, see the loaded graphs, and look into the model with SPARQL.</li>
+                <li><b>Integrations</b>: the outside data and the ways to send an alert, with a test for each.</li>
+                <li><b>Demonstration</b>: made-up sensors for a demonstration. Leave them off for a building with sensors of its own.</li>
+                <li><b>AI &amp; Models</b>: which language model answers. A new embedding model needs the documents indexed again.</li>
+                <li><b>Settings (.env)</b>: every setting. Passwords are masked.</li>
+                <li><b>Services</b>, <b>Health</b>, <b>Audit</b>: the parts of the system, how they are, and who changed what.</li>
+              </ul>
             </div>
 
             <div class="guide-card">
-              <h3>Connect an external database — two steps</h3>
-              <ol class="guide-list">
-                <li><b>Add connection</b> (Databases tab) — host + credentials, stored in <code>.env</code>.</li>
-                <li><b>Register sensors</b> — describe the DB's sensors (points form, CSV, or Brick TTL) so
-                  SPARQL can find them. Each sensor's real UUID + <code>ref:storedAt bldg:&lt;key&gt;</code>
-                  routes its queries to this DB. Applies immediately (cache flushed).</li>
-              </ol>
-            </div>
-
-            <div class="guide-card">
-              <h3>Switching the AI model</h3>
-              <p>On <b>AI &amp; Models</b>, pick a provider (local Ollama / a hosted OpenAI-compatible
-                gateway / Ollama Cloud / OpenAI) and a model. For local Ollama or the hosted gateway, click
-                <b>Fetch installed</b> / <b>Fetch served</b> to list the models it actually has. Save writes
-                <code>.env</code>; then <b>recreate</b> the orchestrator to apply it (clients are built at
-                boot). Switching the <b>embedding</b> provider changes the vector dimension (shown beside
-                each option) and invalidates the existing Qdrant index — you must re-index.</p>
-            </div>
-
-            <div class="guide-card">
-              <h3>Roles &amp; access</h3>
-              <p>On <b>Users &amp; Access</b>, each role can be limited to specific data sources. A role left
-                unconfigured is unrestricted (opt-in control). <code>admin</code> always has full access.
-                Changes apply immediately.</p>
+              <h3>More to read</h3>
+              <p>The <a href="https://suhasdevmane.github.io/docs/" target="_blank" rel="noopener">documentation</a> has a page for
+                each of these steps, what every file may contain, and how to use the chat.</p>
             </div>
           </div>
         </section>
@@ -468,10 +530,31 @@
     </div>
 
     <!-- Modals -->
+    <div class="modal-backdrop" id="file-modal" hidden>
+      <div class="modal xwide" role="dialog" aria-labelledby="file-name">
+        <h3 class="mono" id="file-name"></h3>
+        <p class="hint" id="file-gives"></p>
+        <textarea id="file-text" class="ttl-area tall" spellcheck="false" aria-label="The text of the file"></textarea>
+        <div id="file-out" aria-live="polite"></div>
+        <div class="sendline" id="file-olds"></div>
+        <div class="modal-actions"><button class="btn ghost" data-close>Close</button>
+          <button class="btn" data-b="file-check">Check</button><button class="btn primary" data-b="file-save">Save</button></div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="rule-modal" hidden>
+      <div class="modal wide" role="dialog" aria-label="Access rule">
+        <h3>Access rule</h3>
+        <div class="form-grid" id="rule-fields"></div>
+        <p class="err" id="rule-err" hidden></p>
+        <div class="modal-actions"><button class="btn ghost" data-close>Cancel</button><button class="btn primary" data-b="rule-save">Save</button></div>
+      </div>
+    </div>
+
     <div class="modal-backdrop" id="login-modal" hidden>
       <div class="modal">
         <h3>Sign in</h3>
-        <p class="hint">Sign in with an <b>admin</b> account. Username or email both work — the same credentials as the chat interface. Non-admin accounts can use chat on port 3000.</p>
+        <p class="hint">Sign in with an <b>admin</b> account of OntoSage. The first one is <code>admin</code>; its password is the value of <code>ADMIN_PASSWORD</code> in the file <code>.env</code>, in OntoSage's folder.</p>
         <label>Username <input id="u" autocomplete="username" /></label>
         <label>Password
           <span class="pw-wrap">
@@ -561,6 +644,9 @@
           <label>Database <input id="db-name" /></label>
           <label>Table <input id="db-table" placeholder="where the readings are" /></label>
           <label>Its columns, if named otherwise <input id="db-cols" placeholder="sensor id, time, value" /></label>
+          <label>The readings in it
+            <select id="db-nature"><option value="real">were measured in the building</option><option value="synthetic">are made up, for a demonstration</option><option value="">not stated</option></select>
+          </label>
         </div>
         <div class="modal-actions">
           <span class="restart-status" id="db-test-status"></span>
@@ -646,10 +732,13 @@
               <label>Database <input id="wiz-ndb" /></label>
               <label>Table <input id="wiz-ntable" placeholder="where the readings are" /></label>
               <label>Its columns, if named otherwise <input id="wiz-ncols" placeholder="sensor id, time, value" /></label>
+              <label>The readings in it
+                <select id="wiz-nnature"><option value="real">were measured in the building</option><option value="synthetic">are made up, for a demonstration</option><option value="">not stated</option></select>
+              </label>
             </div>
-            <p class="hint">Credentials are written to <code>.env</code>; a new connection needs an
-              orchestrator <b>recreate</b> before its data can be read (Step 3). Describing its
-              sensors (Step 2) writes triples and takes effect immediately.</p>
+            <p class="hint">Credentials are written to <code>.env</code>; a new connection is used at
+              once. If it cannot be, the console offers a restart. Describing its sensors (Step 2) takes
+              effect immediately.</p>
           </div>
           <div class="modal-actions">
             <button class="btn ghost" data-close>Cancel</button>
@@ -703,8 +792,8 @@
             <button type="button" class="pw-eye" data-pw-toggle="pw-new"
                     aria-label="Show password" title="Show / hide password"></button>
           </span>
-          <span class="hint pw-hint">12+ characters. Takes effect immediately — no restart. Any
-            active sessions for this user are signed out.</span>
+          <span class="hint pw-hint">12+ characters. It works at once, in the console and in the chat, and the person is
+            signed out of the console.</span>
         </label>
         <div class="modal-actions">
           <button class="btn ghost" data-close>Cancel</button>
@@ -727,15 +816,16 @@
         </label>
         <label>Role
           <select id="nu-role">
-            <option value="readonly">readonly</option>
-            <option value="occupant">occupant</option>
-            <option value="operator">operator</option>
-            <option value="analyst">analyst</option>
-            <option value="facility_manager">facility_manager</option>
-            <option value="admin">admin</option>
+            <option value="readonly">Read only</option>
+            <option value="occupant">Occupant</option>
+            <option value="operator">Operator</option>
+            <option value="analyst">Analyst</option>
+            <option value="facility_manager">Facility manager</option>
+            <option value="admin">Admin</option>
           </select>
         </label>
-        <label>Email (optional) <input id="nu-email" /></label>
+        <label>Email <input id="nu-email" type="email" autocomplete="off" />
+          <span class="hint pw-hint">The address this person signs in to the chat with. Without it the account is for this console only.</span></label>
         <div class="modal-actions"><button class="btn ghost" data-close>Cancel</button>
           <button class="btn primary" id="do-user">Create</button></div>
         <p class="err" id="user-err" hidden></p>
@@ -744,27 +834,26 @@
 
     <div class="modal-backdrop" id="cap-modal" hidden>
       <div class="modal wide">
-        <h3>Add capability</h3>
-        <p class="hint">Describe a building amenity in plain terms. Saved as
-          <code>ontosage:Amenity</code> triples in <code>input/&lt;bldg&gt;_capabilities.ttl</code>
-          and answerable immediately — no Turtle, no restart.</p>
+        <h3 id="cap-title">Add an amenity or a written answer</h3>
+        <p class="hint">Describe it in plain words. It can be asked about as soon as it is saved.</p>
         <!-- Core fields (always shown). The rest are rendered dynamically from the OCBV schema
              (input/ontosage_schema.ttl) for the selected Type — only the datatype properties whose
              rdfs:domain applies to that type appear. Add a property to the schema → it shows here. -->
         <div class="form-grid">
-          <label>Type <select id="cap-type"></select></label>
-          <label>ID <input id="cap-id" placeholder="PrayerRoom_104" /></label>
-          <label class="wide-field">Label <input id="cap-label" placeholder="Multi-faith prayer &amp; reflection room" /></label>
+          <label>What it is <select id="cap-type"></select></label>
+          <label>Code <input id="cap-id" placeholder="made from the name" /></label>
+          <label class="wide-field">Name <input id="cap-label" placeholder="Prayer and reflection room" /></label>
         </div>
-        <p class="hint" style="margin:10px 0 4px">Fields for this type (from the OCBV schema):</p>
-        <div class="form-grid" id="cap-dynamic"></div>
+        <div class="form-grid" id="cap-dynamic" style="margin-top:12px"></div>
+        <p class="hint" id="cap-more" hidden></p>
         <div class="modal-actions"><button class="btn ghost" data-close>Cancel</button>
-          <button class="btn primary" id="do-cap">Add capability</button></div>
+          <button class="btn primary" id="do-cap">Save</button></div>
         <p class="err" id="cap-err" hidden></p>
       </div>
     </div>
 
     <div id="toast" class="toast" hidden></div>
     <script src="app.js"></script>
+    <script src="building.js"></script>
   </body>
 </html>

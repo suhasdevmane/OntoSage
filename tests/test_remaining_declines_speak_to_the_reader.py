@@ -149,7 +149,7 @@ class TestComplianceRegister:
     async def test_an_admin_is_told_how_to_load_one(self):
         text = await self._answer(for_admin=True)
         assert "No compliance register is held" in text
-        assert "ComplianceCheck triples" in text and "admin portal" in text
+        assert "An administrator adds the checks" in text and "Records page" in text
 
     @pytest.mark.parametrize("role", UNKNOWN_ROLES)
     async def test_an_unknown_role_gets_the_plain_decline(self, role):

@@ -1,10 +1,13 @@
 # Adding a Data Source to OntoSage
 
-**The canonical rule:** `input/` holds metadata/config only. Sensor time-series **live in a
-database** and are referenced from the ontology via
-`ref:hasExternalReference → ref:TimeseriesReference (ref:hasTimeseriesId + ref:storedAt)`.
-Readings that you have only as exported files are loaded into a database once, with
-`scripts/load_readings.py` (Step 3).
+> **In the browser:** **Readings** loads exported files and **Databases** connects a database that holds
+> readings, without writing any of what follows: see
+> [Add the readings](https://suhasdevmane.github.io/docs/new-building/#4-add-the-readings).
+
+**The rule:** `input/` holds what is known *about* the building. Readings live in a database, and the
+model names them with `ref:hasExternalReference → ref:TimeseriesReference (ref:hasTimeseriesId +
+ref:storedAt)`. Readings that you have only as exported files are loaded into a database once, on the
+**Readings** page or with `scripts/load_readings.py` (Step 3).
 
 ---
 
@@ -18,14 +21,14 @@ A genuinely LIVE external feed? (weather API, a system that pushes JSON/CSV on a
 │  └─ YES → input/feeds.yaml as a rest_poll feed. (csv_drop is deprecated for sensor data.)
 │
 A document, policy, or FAQ?
-│  └─ YES → input/documents/ (drop a .md/.txt/.pdf, restart; no other steps).
+│  └─ YES → input/documents/ (console: Files. By hand: drop a .md/.txt/.pdf there and restart).
 │
 A static building fact or equipment capability?
 │  └─ YES → an ontosage:Amenity / KnowledgeTopic TRIPLE
-│           (Admin ▸ Capabilities, or input/<id>_capabilities.ttl).
+│           (console: Ontology ▸ Amenities and written answers, or input/<id>_capabilities.ttl).
 │
 A rate schedule / tariff / one-off event?
-   └─ config/recipes.yaml (rates) or input/documents/ (events) — NOT a fake sensor.
+   └─ a register (input/documents/tariff_register.md, public_event_register.md; console: Records) — NOT a fake sensor.
 ```
 
 ---

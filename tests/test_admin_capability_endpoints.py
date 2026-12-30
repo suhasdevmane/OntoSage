@@ -193,6 +193,66 @@ async def test_create_capability_bad_type_rejected():
 
 
 # ---------------------------------------------------------------------------
+# An entry in use is changed on purpose only, and keeps what the form cannot show
+# ---------------------------------------------------------------------------
+
+LOST = {"id": "LostProperty", "type": "InformationTopic", "label": "Lost property"}
+
+
+async def test_a_code_in_use_is_not_written_over_by_a_new_entry():
+    written = AsyncMock(return_value={"ok": True, "file": "f"})
+    with patch(
+        "orchestrator.services.capability_admin._is_there", new=AsyncMock(return_value=True)
+    ), patch("orchestrator.services.input_ttl_store.upsert_amenity", new=written):
+        refused = (await _request("POST", "/api/v1/admin/capabilities", body=LOST)).json()
+        written.assert_not_called()
+        changed = await _request(
+            "POST", "/api/v1/admin/capabilities", body={**LOST, "replace": True}
+        )
+    assert refused["success"] is False and "Change" in refused["error"]
+    assert changed.json()["success"] is True
+    written.assert_called_once()
+
+
+async def test_an_entry_is_read_and_changed_in_the_file_that_holds_it(tmp_path, monkeypatch):
+    from orchestrator.services import capability_admin as admin
+    from orchestrator.services import input_ttl_store as store
+
+    ns = admin.building_namespace("b")
+    by_hand = tmp_path / "b_topics.ttl"
+    by_hand.write_text(
+        f"@prefix bldg: <{ns}> .\n@prefix ontosage: <http://ontosage.org/capabilities#> .\n"
+        "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n"
+        "bldg:LostProperty a ontosage:InformationTopic, ontosage:KnowledgeTopic ;\n"
+        '    rdfs:label "Lost property"@en ; ontosage:layTerms "lost, umbrella" ;\n'
+        '    ontosage:answerText "At reception." ; ontosage:documentRef "house_rules" .\n',
+        encoding="utf-8",
+    )
+    caps = tmp_path / "b_capabilities.ttl"
+    monkeypatch.setattr(store, "capabilities_path", lambda b: caps)
+    monkeypatch.setattr(store, "writable_input_dir", lambda: tmp_path)
+    monkeypatch.setattr(store, "_sync_file_to_graph", AsyncMock(return_value={"ok": True}))
+    monkeypatch.setattr(admin, "_is_there", AsyncMock(return_value=True))
+    gone = patch(
+        "orchestrator.services.ontology_manager.delete_subject",
+        new=AsyncMock(return_value={"ok": True}),
+    )
+
+    held = await admin.one_amenity("b", "LostProperty")
+    assert (held["type"], held["lay_terms"]) == ("InformationTopic", "lost, umbrella")
+    assert held["answer_text"] == "At reception." and held["more"] == ["documentRef"]
+    assert await admin.one_amenity("b", "NoSuchThing") is None
+
+    with gone:
+        saved = await admin.create_amenity(
+            "b", {**held, "answer_text": "At the front desk.", "replace": True}
+        )
+    assert saved["ok"] is True and not caps.exists()  # no second copy in another file
+    again = await admin.one_amenity("b", "LostProperty")
+    assert again["answer_text"] == "At the front desk." and again["more"] == ["documentRef"]
+
+
+# ---------------------------------------------------------------------------
 # DELETE /api/v1/admin/capabilities/{local_name}
 # ---------------------------------------------------------------------------
 

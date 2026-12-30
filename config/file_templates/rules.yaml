@@ -1,0 +1,24 @@
+# What is watched, and what is said when a limit is crossed.
+#
+# concept:       an everyday word ("stuffy", "humidity"); or sensor_uuid: with one sensor's id
+# scope:         all = every sensor of that kind; first_reporting = one of them
+# floor, space:  only that floor or room; leave them out for the whole building
+# duration_min:  how long the limit has to be crossed before anyone is told
+# enabled:       set it to true when the rule is as you want it
+#
+# A rule is told at most once in 30 minutes for each sensor. Who is told is in channels.yaml.
+
+rules:
+  - id: co2_too_high
+    name: CO2 too high in a room
+    enabled: false
+    trigger:
+      concept: "stuffy"
+      scope: all
+      op: ">"
+      threshold: 1200
+      duration_min: 15
+    action:
+      type: notify
+      severity: warning
+      message: "CO2 is {value:.0f} ppm. It has been above {threshold:.0f} ppm for {duration_min} minutes."

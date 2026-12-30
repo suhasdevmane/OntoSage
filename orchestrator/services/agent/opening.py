@@ -16,7 +16,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from shared.utils import get_logger
 
@@ -245,16 +245,22 @@ def _whole_name(day: str) -> str:
     return next(d.lower() for d in DAYS if d.lower().startswith(day[:3].lower()))
 
 
-def at_the_time_asked(hours: Hours, question: str, now: datetime) -> List[str]:
+def at_the_time_asked(
+    hours: Hours,
+    question: str,
+    now: datetime,
+    but_not: Callable[[datetime], bool] = lambda d: False,
+) -> List[str]:
     """A sentence for each day a question is about, with the moment when it names one.
 
     "What about Tuesday evening at 9pm?" was told that the building is closed on Sunday.
+    ``but_not`` leaves out the days that something else decides, a closure for one.
     """
     if hours.week is None:
         return []
     clocks = {_minutes(c) for c in _AT_RE.findall(question or "")} - {None}
     out = []
-    for day in days_asked(question, now):
+    for day in [d for d in days_asked(question, now) if not but_not(d)]:
         of_day = hours.week[day.weekday()]
         spans = " and ".join(span_in_words(s) for s in of_day)
         is_today = day.date() == now.date()

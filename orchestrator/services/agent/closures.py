@@ -253,6 +253,36 @@ async def _hours_now(tools: Any, here: str, question: str = "") -> str:
     )
 
 
+#: A question about the hours, asked while a closure lasts.
+_ABOUT_THE_HOURS_RE = re.compile(
+    r"\b(?:(?:re-?)?open(?:s|ing)?|clos(?:e|es|ing)|shut|hours|get\s+in|let\s+in)\b", re.IGNORECASE
+)
+
+
+async def _hours_beside(
+    tools: Any, here: str, question: str, whole: Sequence[Dict[str, Any]]
+) -> str:
+    """The recorded week, and the day asked about when no closure covers it, while one lasts.
+
+    "When does the building open on Monday?", asked in the Christmas closure, was told that no
+    opening hours are recorded: they were left out for as long as the building was closed.
+    """
+    hours = await opening.of_the_building(tools)
+    if hours.week is None or not _ABOUT_THE_HOURS_RE.search(question or ""):
+        return ""
+
+    def _covered(day: datetime) -> bool:
+        # The day it ends on is told with the closure itself, from the hour it ends.
+        return any(c["from"][:10] <= f"{day:%Y-%m-%d}" <= c["to"][:10] for c in whole)
+
+    now = datetime.fromisoformat(here.replace(" ", "T"))
+    of_the_day = opening.at_the_time_asked(hours, question, now, _covered)
+    return (
+        f'Recorded opening hours, outside that closure: "{hours.text}", which is '
+        f"{opening.in_words(hours.week)}. " + " ".join(of_the_day)
+    ).strip()
+
+
 async def _open_after(tools: Any, closure: Dict[str, Any]) -> str:
     """The hours of the day a closure of the building ends on, by the recorded week.
 
@@ -342,7 +372,10 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
             "days in general: answer it from the recorded opening hours first. That the building is "
             f"closed now, until {until}, is said last, in one short sentence."
         ).strip()
-    hours = "" if shut_now else await _hours_now(tools, here, question)
+    if shut_now:
+        hours = await _hours_beside(tools, here, question, [c for c in found if c["_whole"]])
+    else:
+        hours = await _hours_now(tools, here, question)
     if not found:
         return hours
     later = first_day_open(question, [c for c in found if c["_whole"]], here)

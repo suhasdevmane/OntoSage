@@ -17,6 +17,7 @@ Public API:
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -25,6 +26,10 @@ from shared.models import FloorPlanManifest, Space
 from shared.utils import get_logger
 
 logger = get_logger(__name__)
+
+
+#: "<building> floor <N>.pdf|dwg|dxf": a file by any other name is not a drawing of a floor.
+_DRAWING = re.compile(r"^(?P<building>.+?)\s+floor\s+(?P<floor>\d+)\.(?:pdf|dwg|dxf)$", re.I)
 
 
 def _norm_label(label: str) -> str:
@@ -110,6 +115,8 @@ class FloorPlanRegistry:
             llm_extract_enabled=llm_extract_enabled,
         )
         self._manifest_dir = manifest_dir or Path("/app/floor_plans")
+        # The console and the folder watcher can both be told of the same new drawing.
+        self._reading = asyncio.Lock()
 
     # ── Lifecycle ──────────────────────────────────────────────────────────────
 
@@ -155,6 +162,133 @@ class FloorPlanRegistry:
             f"({dwg_count} DWG-enriched)"
         )
         return merged
+
+    def _drawings_of_the_same_floor(self, path: Path) -> List[Path]:
+        """Every drawing in the folder that shows the floor this one shows, .dxf after .dwg."""
+        named = _DRAWING.match(path.name)
+        if named is None or not path.parent.is_dir():
+            return []
+        this = (named["building"].lower(), int(named["floor"]))
+        found = [(p, _DRAWING.match(p.name)) for p in sorted(path.parent.iterdir())]
+        return [p for p, m in found if m and (m["building"].lower(), int(m["floor"])) == this]
+
+    async def read_floor(self, path: Path, afresh: bool = False) -> Optional[FloorPlanManifest]:
+        """Read every drawing of the floor this file shows, and write that floor's one plan.
+
+        One file read alone is half a plan. A drawing sent through the console was read by its own
+        pipeline and nothing joined it to the floor's other drawing until the next start, and the
+        rooms of a floor first drawn as a PDF never got the names the building's model gives them.
+
+        A drawing that has not changed is not measured again, unless ``afresh`` asks for it.
+        """
+        async with self._reading:
+            dwg = pdf = None
+            if afresh:
+                self._forget_readings(path)
+            for drawing in self._drawings_of_the_same_floor(path):
+                if drawing.suffix.lower() == ".pdf":
+                    pdf = await self._pdf_pipeline.ingest_file(drawing) or pdf
+                else:
+                    dwg = await self._dwg_pipeline.ingest_file(drawing) or dwg
+            plan = self._merge(dwg, pdf)
+            if plan:
+                await self.link_unlinked_spaces(plan)
+                await self._write_manifest(plan)
+            return plan
+
+    def _forget_readings(self, path: Path) -> None:
+        """Take away what each drawing of this floor was read as, so that it is read once more."""
+        from orchestrator.services.floor_plan_pipeline import _slugify
+
+        for drawing in self._drawings_of_the_same_floor(path):
+            named = _DRAWING.match(drawing.name)
+            assert named is not None  # nosec B101 - only drawings are listed
+            held = self._manifest_dir / _slugify(named["building"])
+            kind = drawing.suffix.lower().lstrip(".")
+            (held / f"floor_{int(named['floor'])}.{kind}_manifest.json").unlink(missing_ok=True)
+
+    async def match_rooms(self) -> int:
+        """Match the rooms of every floor to the model as it is now; the number of floors changed.
+
+        The matching was done when a drawing was read, and never again: the rooms of a building
+        whose drawings came before its model were known to no sensor until the next start.
+        """
+        rooms = {
+            b.get("zone", {}).get("value", "")
+            for b in await self._pdf_pipeline.rooms_of_the_model()
+        }
+        if not rooms:
+            return 0
+        changed = 0
+        async with self._reading:
+            for building, floor in self.list_manifests():
+                plan = self.load_manifest(building, floor)
+                if plan is None:
+                    continue
+                before = [s.ontology_iri for s in plan.spaces]
+                for space in plan.spaces:
+                    if space.ontology_iri not in rooms:
+                        space.ontology_iri = None
+                await self.link_unlinked_spaces(plan)
+                if [s.ontology_iri for s in plan.spaces] != before:
+                    await self._write_manifest(plan)
+                    changed += 1
+        if changed:
+            logger.info(f"[registry] rooms matched to the changed model on {changed} floor(s)")
+        return changed
+
+    async def drop_drawing(self, path: Path) -> Optional[FloorPlanManifest]:
+        """Forget what was read from a drawing that is gone; the floor's other drawings stay."""
+        from orchestrator.services.floor_plan_pipeline import _slugify
+
+        named = _DRAWING.match(path.name)
+        if named is None:
+            return None
+        building, floor = _slugify(named["building"]), int(named["floor"])
+        held, suffix = self._manifest_dir / building, path.suffix.lower().lstrip(".")
+        gone = [held / f"floor_{floor}.manifest.json"]
+        if suffix == "pdf":
+            gone += [held / f"floor_{floor}.png", held / f"floor_{floor}_thumb.png"]
+        gone.append(held / f"floor_{floor}.{suffix}_manifest.json")
+        for one in gone:
+            one.unlink(missing_ok=True)
+        await self._forget_spaces(building, floor)
+        logger.info(f"[registry] {path.name} is gone; floor {floor} of {building} is read again")
+        return await self.read_floor(path)
+
+    async def _forget_spaces(self, building: str, floor: int) -> None:
+        """Take a floor's rooms out of the search index and the cache (best effort)."""
+        try:
+            from qdrant_client.models import FieldCondition, Filter, FilterSelector, MatchValue
+
+            client = await self._pdf_pipeline._get_qdrant_client()
+            if client:
+                of_floor = Filter(
+                    must=[
+                        FieldCondition(key="building_id", match=MatchValue(value=building)),
+                        FieldCondition(key="floor", match=MatchValue(value=floor)),
+                    ]
+                )
+                await client.delete(
+                    collection_name="floor_plans", points_selector=FilterSelector(filter=of_floor)
+                )
+            import redis.asyncio as aioredis
+
+            from shared.config import settings
+
+            redis = aioredis.from_url(f"redis://{settings.REDIS_HOST}:{settings.REDIS_PORT}")
+            await redis.delete(f"floor_plan:manifest:{building}:{floor}")
+            await redis.aclose()
+        except Exception as e:
+            logger.warning(f"[registry] rooms of floor {floor} not taken out of the index: {e}")
+
+    def owns(self, name: str) -> bool:
+        """Whether the building named in a drawing's file name is the building that is running."""
+        from orchestrator.services.floor_plan_pipeline import _slugify
+        from shared.config import settings
+
+        mine = {c.lower() for c in self._identity_candidates(settings.BUILDING_ID)}
+        return _slugify(name) in mine
 
     async def link_unlinked_spaces(self, manifest: FloorPlanManifest) -> None:
         """Resolve ontology IRIs for the MERGED space set.

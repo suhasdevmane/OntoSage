@@ -31,7 +31,7 @@ SOURCES = SimpleNamespace(
 
 
 def series(store, cls):
-    return SimpleNamespace(store=store, classes=(cls,), label="")
+    return SimpleNamespace(store=store, classes=(cls,), label="", at=())
 
 
 PEOPLE = series("occupancy_data", "Occupancy_Count_Sensor")

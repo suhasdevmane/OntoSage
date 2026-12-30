@@ -340,8 +340,8 @@ async def read_back(
 def _no_hours(text: str) -> Dict[str, Any]:
     """What to do about opening hours that are not recorded, or not understood."""
     do = (
-        "write them on the building in the model, days and then times, for example "
-        'ontosage:openingHours "Mon-Fri 07:00-19:00; Sat 09:00-13:00"'
+        "set them on the Opening hours page of the console, days and then times. In the model it is "
+        'ontosage:openingHours "Mon-Fri 07:00-19:00; Sat 09:00-13:00" on the building'
     )
     if text:
         return _finding(NARROWS, f'the opening hours are not understood: "{text[:120]}"', do)

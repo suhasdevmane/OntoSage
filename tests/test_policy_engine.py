@@ -307,3 +307,16 @@ def test_tier_parser():
     assert _parse_tiers("15:5,60:60,10080:3600") == [(15.0, 5.0), (60.0, 60.0), (10080.0, 3600.0)]
     assert _parse_tiers("0:1") == [(0.0, 1.0)]
     assert _parse_tiers("garbage") == []
+
+
+def test_the_rule_for_everyone_covers_roles_without_one_of_their_own():
+    """The console offers a rule for everyone; it was kept and never looked at."""
+    engine = _engine()
+    assert engine.evaluate("visitor").decision == "deny"
+    engine._policies = _policies() + [
+        Policy(iri=f"{NS}p_all", role="*", tiers=[(0.0, 1.0)], min_sensors=2)
+    ]
+    assert engine.evaluate("visitor", n_sensors=5).decision == "allow"
+    assert engine.evaluate("visitor", n_sensors=1).decision == "restrict"
+    assert engine.evaluate("admin", n_sensors=1).policy_iri == f"{NS}p_admin"
+    assert engine.evaluate("visitor", inference_class="individual_presence").decision == "deny"

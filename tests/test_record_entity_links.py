@@ -367,7 +367,7 @@ def test_every_shipped_location_column_declares_its_link():
             want = _TEXT_TO_LINK.get(spec.predicate, "")
             assert spec.link == want, f"{path.name}:{column} ({spec.predicate}) link={spec.link!r}"
             declared += bool(want)
-    assert declared == 30, declared
+    assert declared == 31, declared
 
 
 def test_the_schema_declares_every_link_with_no_domain():

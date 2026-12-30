@@ -69,7 +69,7 @@ SERVICE_CATALOG: List[Dict[str, Any]] = [
         "desc": "Generated artifacts — charts, exports, reports",
         "category": "Data & Graph",
         "icon": "📁",
-        "port": 8081,
+        "port": 8080,
         "path": "/",
         "probe": "http://file-server:80/",
     },

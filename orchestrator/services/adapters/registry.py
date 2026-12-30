@@ -46,6 +46,10 @@ logger = get_logger(__name__)
 #: How long a store that could not be opened is left before it is tried again.
 _TRY_AGAIN_S = 60.0
 
+#: Stores of something other than readings. The default store never stands in for one of these: it
+#: has no such table, so "this building keeps no such records" became a failed query.
+_HOLDS_NO_READINGS = frozenset({"events_data"})
+
 # Paths where database_registry.yaml can live (Docker vs local dev).  Phase 9
 # moved the canonical home under `input/` so all mutable config sits in one
 # place; the legacy `config/` paths are still searched for backward compat.
@@ -550,6 +554,8 @@ class AdapterRegistry:
         adapter = self._adapters.get(key)
         if adapter is None:
             self._try_again(key)
+            if key in _HOLDS_NO_READINGS:
+                return None
             # A named storedAt key that resolves to something else is a WIRING error, and the
             # fallback hides it in the worst possible way. Measured (V6-T26): plant points
             # declared `ref:storedAt bldg:plant_data`, the key was absent from building.yaml's

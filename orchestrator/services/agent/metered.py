@@ -8,13 +8,19 @@ A temperature is averaged. A meter's readings are ADDED, and how depends on what
 
     energy, volume      each reading is the amount of its own interval, so they are summed
     power, flow         each reading is a rate, so it is multiplied by the time it held
-    a running total     the counter only climbs, so the amount is the last reading less the first
+    a running total     the counter only climbs, so the amount is where it stood at the end of the
+                        period less where it stood at its start
 
 The first two rules are the aggregate lane's (``aggregate_lane._answer_energy`` and
 ``_answer_power_energy``), so the loop and the lane give one total. The third is for buildings
 whose meters export the counter itself, which many do: its sum would be thousands of times the
 amount used. A unit does not say which of the two an energy series is, so the readings are asked:
 a counter does not go down (``climbs``).
+
+Where a counter stood at the edge of a period is seldom one of the period's own readings. The
+last one less the first left out what was used after the last: 4 kWh of a month, but one part in
+forty-eight of a day of half hours, half of an hour, and all of a period with a single reading.
+The readings on both sides of an edge give it (``beyond``).
 
 Building-agnostic: only units are read here.
 """
@@ -25,7 +31,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Dict, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import one_sentence
 
@@ -47,6 +53,11 @@ _VOLUME_OF = {"gal/min": "gal", "cfm": "ft³"}
 LONGEST_SPACING_H = 1.5
 #: Slices a series must hold before "it never goes down" says it is a counter.
 SLICES_TO_JUDGE = 24
+#: The same for slices of a day: a meter that somebody reads once a day, a week or a month.
+DAYS_TO_JUDGE = 10
+#: The reading after a period says where a counter stood at its end when it is no further from
+#: the last one than this many times the usual spacing.
+NEAR_ENOUGH = 1.5
 
 
 @dataclass(frozen=True)
@@ -68,11 +79,74 @@ def kind_of(unit: str) -> str:
     return kind if kind in AMOUNTS | RATES else ""
 
 
-def climbs(means: Sequence[float]) -> bool:
+def climbs(means: Sequence[float], enough: int = SLICES_TO_JUDGE) -> bool:
     """Whether consecutive slices of a series are those of a running total."""
-    if len(means) < SLICES_TO_JUDGE or means[-1] <= means[0]:
+    if len(means) < enough or means[-1] <= means[0]:
         return False
-    return all(b >= a for a, b in zip(means, means[1:]))
+    return not goes_down(means)
+
+
+def goes_down(means: Sequence[float]) -> bool:
+    """Whether a series falls anywhere, which a running total does not."""
+    return any(b < a for a, b in zip(means, means[1:]))
+
+
+@dataclass(frozen=True)
+class Beyond:
+    """What a counter rose between a period's edges and its first and last reading."""
+
+    before: float
+    after: float
+    #: The part of the period that the readings and the two rises stand for.
+    since: datetime
+    until: datetime
+
+
+#: A reading beside a period: when it was taken and what it read.
+Beside = Optional[Tuple[datetime, float]]
+
+
+def beyond(stat: Any, earlier: Beside, later: Beside, start: datetime, end: datetime) -> Beyond:
+    """The two rises, each a share of the step between the readings on both sides of an edge.
+
+    A step longer than usual is left out: the meter did not send, and when it was used is not
+    known.
+    """
+    steps = [stat.first - earlier[0]] if earlier else []
+    steps += [later[0] - stat.last] if later else []
+    usual = (stat.last - stat.first) / (stat.n - 1) if stat.n > 1 else min(steps, default=None)
+    before = after = 0.0
+    since, until = stat.first, stat.last
+    if earlier and start < stat.first and earlier[1] <= stat.low:
+        step = stat.first - earlier[0]
+        if step <= NEAR_ENOUGH * usual:
+            before, since = (stat.low - earlier[1]) * ((stat.first - start) / step), start
+    if later and end > stat.last and later[1] >= stat.high:
+        step = later[0] - stat.last
+        if step <= NEAR_ENOUGH * usual:
+            share = min(1.0, (end - stat.last) / step)
+            after, until = (later[1] - stat.high) * share, end
+    return Beyond(before, after, since, until)
+
+
+def in_each_slice(buckets: Sequence[Any], after: float = 0.0) -> List[Any]:
+    """A counter's slices as what was counted in each, shaped like those of an amount.
+
+    A slice ends where the next one begins, so its amount is the next one's first reading less
+    its own. Before a gap, only what its own readings show is counted.
+    """
+    out = []
+    for b, following in zip(buckets, [*buckets[1:], None]):
+        if b.low is None or b.high is None:
+            return []
+        if following is None:
+            rose = b.high + after - b.low
+        elif following.index == b.index + 1:
+            rose = following.low - b.low
+        else:
+            rose = b.high - b.low
+        out.append(type(b)(b.index, b.n, rose / b.n))
+    return out
 
 
 #: Words that ask how fast, and not how much: "the electric power on Sunday" is in kilowatts.
@@ -103,11 +177,13 @@ def one_reading(unit: str, each_s: float) -> Optional[Tuple[float, str]]:
     return (each_s * per_s / one, volume) if per_s is not None and one else None
 
 
-def used(stat: Any, unit: str, window_s: float, counter: bool = False) -> Optional[Used]:
+def used(
+    stat: Any, unit: str, window_s: float, counter: bool = False, edges: Optional[Beyond] = None
+) -> Optional[Used]:
     """What a point's readings amount to over a window, or None when that cannot be said.
 
     ``stat`` is ``readings.Stat``: the count, the sum, the lowest, the highest and when the first
-    and the last reading were taken.
+    and the last reading were taken. ``edges`` is what a counter rose beside them.
     """
     kind = kind_of(unit)
     if not kind or not stat.n:
@@ -119,7 +195,15 @@ def used(stat: Any, unit: str, window_s: float, counter: bool = False) -> Option
     if counter:
         if kind not in AMOUNTS:
             return None
-        return Used(stat.high - stat.low, unit, "the running total's rise over the period", covered)
+        amount = stat.high - stat.low
+        if edges:
+            amount += edges.before + edges.after
+            known_s = (edges.until - edges.since).total_seconds()
+            if known_s > 0 and window_s > 0:
+                covered = max(covered, min(1.0, known_s / window_s))
+        if not covered:
+            return None  # one reading, and none beside it: how much it rose is not known
+        return Used(amount, unit, "the running total's rise over the period", covered)
     if kind in AMOUNTS:
         return Used(stat.total, unit, "each reading is the amount of its own interval", covered)
     if stat.n < 2 or not 0 < each_s <= LONGEST_SPACING_H * 3600:
@@ -258,7 +342,7 @@ async def priced(
                 "standing_charge_included": round(got["standing"], 2) if whole_building else 0,
                 "note": "excludes VAT",
             }
-            if amount.covered < 0.95:
+            if 0 < amount.covered < 0.95:
                 # Told to give the cost of a day as well, the model divided by itself, and a
                 # month's bill was refused for a figure no lookup returned (BUG-2142).
                 a_day = got["energy_cost"] / amount.covered / days

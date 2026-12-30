@@ -179,9 +179,13 @@ class PolicyEngine:
         unrestricted, 'public' is tiered, 'any' cross-space carries the
         k-floors). Callers that cannot PROVE a narrower scope must use the
         default 'any' — the conservative cross-space policy.
+
+        A role without a rule of its own has the one for everyone ('*'), if there is one. The
+        console offers such a rule, and it was never looked at.
         """
         assert self._policies is not None, "PolicyEngine.load() before evaluate()"
-        named = [p for p in self._policies if p.role == role and p.inference_class is None]
+        rules = [p for p in self._policies if p.inference_class is None]
+        named = [p for p in rules if p.role == role] or [p for p in rules if p.role == "*"]
         if not named:
             return None
         for p in named:

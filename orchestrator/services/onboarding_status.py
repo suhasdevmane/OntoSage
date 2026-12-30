@@ -47,6 +47,20 @@ DOC_EXTS = frozenset({".md", ".txt", ".pdf"})
 FLOOR_PLAN_EXTS = frozenset({".pdf", ".dwg", ".dxf"})
 
 
+#: What to do about a missing step, in the words of the console's pages.
+_ADD_MODEL = "Send a Brick file on Files, or fill in the lists on Model from lists."
+_ADD_READINGS = (
+    "Send exports on Readings, or connect the database that holds them on Databases. A sensor's "
+    "id in the model has to be the id it has there."
+)
+_ADD_PLANS = "Send a PDF, DWG or DXF of each floor on Files, with the floor in the file's name."
+
+
+def _many(n: int, one: str, more: str = "") -> str:
+    """'1 room', '2 rooms'."""
+    return f"{n:,} {one if n == 1 else more or one + 's'}"
+
+
 def _step(
     key: str,
     label: str,
@@ -107,14 +121,13 @@ async def _ontology_step() -> Dict[str, Any]:
     from orchestrator.services.ontology_manager import run_sparql_select
 
     ns = (getattr(settings, "BUILDING_NAMESPACE", "") or "").strip()
-    # Same shape the coverage audit uses to find spaces — subclass closure over
-    # brick:Room, scoped to this building's namespace — so this screen and the
-    # deliberation lane cannot disagree about how many spaces the building has.
+    # Every kind of space, and not only brick:Room: a lobby or a cafe is no Room in Brick, and a
+    # list of 18 rooms was answered with "16 rooms in the model".
     query = (
         "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#> "
         "PREFIX brick: <https://brickschema.org/schema/Brick#> "
         "SELECT (COUNT(DISTINCT ?space) AS ?spaces) WHERE { "
-        "  ?space a ?cls . ?cls rdfs:subClassOf* brick:Room . "
+        "  ?space a ?cls . ?cls rdfs:subClassOf* brick:Space . "
         f'  FILTER(STRSTARTS(STR(?space), "{ns}")) '
         "}"
     )
@@ -130,17 +143,21 @@ async def _ontology_step() -> Dict[str, Any]:
             "ontology",
             "Ontology (TTL)",
             False,
-            f"graph unreachable ({type(exc).__name__}: {exc})",
+            f"the knowledge graph did not answer ({type(exc).__name__}: {exc})",
             blocking=True,
-            hint="Upload the building's Brick/BACnet TTL on the Ontology tab.",
+            hint=_ADD_MODEL,
         )
     return _step(
         "ontology",
         "Ontology (TTL)",
         spaces > 0,
-        f"{spaces} space(s) in this building's namespace",
+        (
+            f"{_many(spaces, 'room or other space', 'rooms and other spaces')} in the model"
+            if spaces
+            else "the model has no rooms yet"
+        ),
         blocking=True,
-        hint="Upload the building's Brick/BACnet TTL on the Ontology tab.",
+        hint=_ADD_MODEL,
     )
 
 
@@ -164,9 +181,9 @@ async def _timeseries_step(answerability: Optional[Dict[str, Any]] = None) -> Di
             "timeseries",
             "Sensor data",
             False,
-            "no datasource registered",
+            "no database is connected",
             blocking=False,
-            hint="Register the time-series database on the Databases tab.",
+            hint=_ADD_READINGS,
         )
     # CAVEAT-233: "has rows" and "is still reporting" are different facts about the same
     # sensor, and the first one alone reads as a claim about the second. Historical-only is a
@@ -175,19 +192,31 @@ async def _timeseries_step(answerability: Optional[Dict[str, Any]] = None) -> Di
     reporting = (answerability or {}).get("total_reporting")
     window = int((answerability or {}).get("reporting_window_h") or 24)
     if not declared:
-        detail = f"{len(dbs)} datasource(s); the ontology declares no sensors yet"
+        detail = "the model has no sensors yet"
     else:
-        detail = f"{len(dbs)} datasource(s); {with_data} of {declared} declared sensor(s) have rows"
+        detail = f"{with_data:,} of {_many(declared, 'sensor')} in the model have readings"
         if reporting is not None:
-            detail += f", {reporting} reporting in the last {window} h"
+            detail += f", {reporting:,} of them in the last {window} hours"
     return _step(
         "timeseries",
         "Sensor data",
         declared > 0 and with_data > 0,
         detail,
         blocking=False,
-        hint="Register the database and link sensors with ref:hasTimeseriesId + ref:storedAt.",
+        hint=_ADD_READINGS,
     )
+
+
+def _empty_forms() -> List[str]:
+    """Documents that are a form nobody has filled in; a new building starts with one."""
+    from orchestrator.services import register_tables
+
+    try:
+        held = register_tables.listing()
+    except Exception as exc:
+        logger.warning(f"[onboarding] registers could not be read: {type(exc).__name__}: {exc}")
+        return []
+    return [r["document"] for r in held if r["document"] and r["to_fill_in"] and not r["rows"]]
 
 
 def _documents_step() -> Dict[str, Any]:
@@ -197,13 +226,18 @@ def _documents_step() -> Dict[str, Any]:
         if d.is_dir()
         else []
     )
+    empty = [n for n in _empty_forms() if any(p.name == n for p in files)] if files else []
+    held = len(files) - len(empty)
+    detail = _many(held, "document") if held else "no documents yet"
+    if empty:
+        detail += f"; {', '.join(empty)} is a form that waits to be filled in"
     return _step(
         "documents",
         "Documents",
-        bool(files),
-        f"{len(files)} document(s) available for prose answers",
+        held > 0,
+        detail,
         blocking=False,
-        hint="Upload policies or manuals so the building can answer from its own text.",
+        hint="Fill in a register on Records, or send policies and manuals on Files.",
     )
 
 
@@ -235,23 +269,24 @@ def _floor_plans_step() -> Dict[str, Any]:
             "Floor plans",
             False,
             f"unavailable: {exc}",
-            hint="Upload floor-plan PDF/DWG files named '<building> floor <N>.pdf'.",
+            hint=_ADD_PLANS,
         )
     if not pairs:
         return _step(
             "floor_plans",
             "Floor plans",
             False,
-            "no floor plans ingested",
-            hint="Upload floor-plan PDF/DWG files named '<building> floor <N>.pdf'.",
+            "no drawings yet",
+            hint=_ADD_PLANS,
         )
     rate = (linked / total * 100) if total else 0.0
     return _step(
         "floor_plans",
         "Floor plans",
         total > 0,
-        f"{len(pairs)} floor(s), {linked}/{total} space(s) linked to the ontology ({rate:.0f}%)",
-        hint="Upload floor-plan PDF/DWG files named '<building> floor <N>.pdf'.",
+        f"{_many(len(pairs), 'floor')}, {linked:,} of {_many(total, 'room')} found in the model "
+        f"({rate:.0f}%)",
+        hint=_ADD_PLANS,
     )
 
 
@@ -272,14 +307,45 @@ async def collect_status(answerability: Optional[Dict[str, Any]] = None) -> Dict
     blocking_done = all(s["done"] for s in steps if s["blocking"])
     return {
         "building_id": getattr(settings, "BUILDING_ID", ""),
+        "name": getattr(settings, "BUILDING_NAME", "") or "",
         "can_answer": blocking_done,
         "complete": all(s["done"] for s in steps),
         "steps_done": sum(1 for s in steps if s["done"]),
         "steps_total": len(steps),
         "steps": steps,
-        "capabilities": await _capability_report(),
-        "read_back": await read_back_report(),
     }
+
+
+async def later_steps(accounts: int) -> Dict[str, str]:
+    """What is there of the things to do once a building answers; nothing said for what is not."""
+    out: Dict[str, str] = {}
+    try:
+        from orchestrator.services import opening_admin
+        from orchestrator.services.agent import catalogue
+        from orchestrator.services.deliberation.live import sparql_exec
+
+        book = await catalogue.current(sparql_exec, settings.BUILDING_NAMESPACE)
+        said = opening_admin.read(opening_admin.whole_of(book))
+        if said["hours"]:
+            out["opening"] = f"the usual week is set, {_many(len(said['closures']), 'closure')}"
+    except Exception as exc:
+        logger.warning(f"[onboarding-status] opening hours not read: {exc}")
+    try:
+        from orchestrator.services.policy_admin import list_policies
+
+        rules = len(await list_policies(settings.BUILDING_ID))
+        if rules:
+            out["access"] = _many(rules, "rule")
+    except Exception as exc:
+        logger.warning(f"[onboarding-status] rules not read: {exc}")
+    if accounts > 1:
+        out["users"] = _many(accounts, "account")
+    return out
+
+
+async def abilities() -> Dict[str, Any]:
+    """What the building can be asked with what it has, and what each other ability waits for."""
+    return {"capabilities": await _capability_report()}
 
 
 async def read_back_report() -> Dict[str, Any]:

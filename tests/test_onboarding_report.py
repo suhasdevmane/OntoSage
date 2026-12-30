@@ -40,11 +40,13 @@ def _by_name(statuses):
 def test_empty_building_locks_everything_with_reasons():
     st = _by_name(build_unlock_report(_facts()))
     assert all(s.state == LOCKED for s in st.values())
-    assert "ref:hasTimeseriesId" in st["readings"].missing[0]
-    assert "events_data" in st["bookings"].missing[0]
-    assert "ComplianceCheck" in st["compliance_register"].missing[0]
-    assert "adjacency" in st["wayfinding"].missing[0]
-    assert "AccessPolicy" in st["privacy_policies"].missing[0]
+    # each names the console's page where it is put right
+    assert "Model from lists" in st["readings"].missing[0]
+    assert "Readings" in st["readings"].missing[0]
+    assert "Records" in st["bookings"].missing[0] and "events" in st["bookings"].missing[0]
+    assert "Records" in st["compliance_register"].missing[0]
+    assert ".dxf" in st["wayfinding"].missing[0]
+    assert "Access rules" in st["privacy_policies"].missing[0]
     # every locked capability must say what to do, never just "not configured"
     assert all(s.missing for s in st.values())
 
@@ -70,7 +72,7 @@ def test_s1_only_building_unlocks_readings_but_not_predict_or_detect():
 def test_history_thresholds_are_graded_not_binary():
     partial = _by_name(build_unlock_report(_facts(backed_points=10, spaces=5, history_days=3)))
     assert partial["predict"].state == PARTIAL
-    assert "seasonal" in partial["predict"].why
+    assert "week" in partial["predict"].missing[0]
     mature = _by_name(
         build_unlock_report(
             _facts(
@@ -110,7 +112,54 @@ def test_events_store_granularity_per_event_type():
 def test_registered_but_empty_events_store_is_partial():
     st = _by_name(build_unlock_report(_facts(events_source_registered=True, events_rows=0)))
     assert st["bookings"].state == PARTIAL
-    assert "rows in the events table" in st["bookings"].missing[0]
+    assert "'booking' events" in st["bookings"].missing[0]
+
+
+def test_a_register_of_work_orders_is_as_good_as_the_events_store():
+    # Five work orders sent through the console's Records page answered "how many open work
+    # orders are there?" while this list said there were none (30 December 2026).
+    for source in (False, True):
+        st = _by_name(
+            build_unlock_report(_facts(events_source_registered=source, records={"WorkOrder": 5}))
+        )
+        assert st["workorders"].state == UNLOCKED
+        assert st["workorders"].why == "5 work orders in the register"
+        assert st["bookings"].state != UNLOCKED
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        {},
+        {"backed_points": 1, "spaces": 1, "history_days": 0.4, "modalities_with_data": ["co2"]},
+        {"backed_points": 9, "spaces": 3, "history_days": 5, "events_source_registered": True},
+        {
+            "backed_points": 90,
+            "spaces": 30,
+            "history_days": 50,
+            "modalities_with_data": [
+                "co2",
+                "temperature",
+                "humidity",
+                "occupancy",
+                "pm25",
+                "noise",
+            ],
+            "events_source_registered": True,
+            "events_rows": 3,
+            "event_types": ["access"],
+            "compliance_checks": 1,
+            "adjacency_edges": 4,
+            "access_policies": 2,
+        },
+    ],
+)
+def test_it_is_written_for_the_person_who_runs_the_building(facts):
+    said = " ".join(
+        " ".join([s.why, *s.missing]) for s in build_unlock_report(_facts(**facts))
+    ).lower()
+    for word in ("ontosage:", "triple", "backed point", "(s)", "(ies)", "scripts/", "adjacency"):
+        assert word not in said, word
 
 
 def test_fully_connected_building_unlocks_everything():

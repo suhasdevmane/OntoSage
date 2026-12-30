@@ -233,6 +233,7 @@ python scripts/ontosage_qa_suite.py --ids RI05,VZ01 --convos CONV5   # targeted 
 ```
 
 ### Onboard / swap a building
+Everything after the first two commands is done in the console (`http://127.0.0.1:3001`, **Get started**).
 ```bash
 python scripts/new_building.py --help      # a new building's folder, .env.<id> and compose file, from config/building_template/
 python scripts/read_back.py <folder>      # what is read in its files, and what cannot be used (nothing has to run)
@@ -438,6 +439,14 @@ First `Read` target for a task — go straight to the symbol (line numbers drift
 | What the building does and does not do (`ontosage:BuildingFunction`) | `ontology/record_documents/building_function.yaml`; `documents/building_function_register.md`; `services/agent/registers.py` · `in_this_building` |
 | Unseen question sets, two versions graded blind | `scripts/keyed_bench/fresh.py` · `draw`, `ask`, `pack`, `tally`; scores in `tasks/SCORES.csv` |
 | When the generated building is empty (opening hours, closures) | `services/building_calendar.py` · `refresh_calendar`; `mysql-dummy-publish-dev/sensor_signal.py` · `shut`; `scripts/empty_while_closed.py` |
+| The console's building pages (files, model from lists, records, readings, opening hours, access, people) | `orchestrator/admin_building.py` · `router`; `services/building_files.py` · `save`, `check`, `unpack`; `config/building_files.yaml` (what every file is for); page `config-panel/html/building.js` |
+| A model from three lists; a register as a spreadsheet; an export of readings | `services/model_tables.py`; `services/register_tables.py`, `config/record_columns.yaml`; `services/readings_load.py`, `readings_admin.py` |
+| Meters that count up | `services/agent/running_total.py` |
+| Questions that got no answer, for the manager | `services/unanswered.py` · `outcome_of`, `questions` |
+| One account for the console and the chat | `services/openwebui_sync.py`; the chat's own requests: `services/chat_chores.py` |
+| Slow looks of the console, shared for a minute | `services/shared_looks.py` · `looks`; forgotten in `main._after_graph_change` |
+| Settings saved in the console, read at the start | `shared/saved_settings.py` |
+| The site's reference pages of files and registers | `scripts/files_reference.py --to ../OntoSage-docs.github.io/_docs` |
 | What a served model is shown of a tool | `services/agent/spelled_out.py` · `spelled_out`; `llm_manager.py` · `_tool_request` |
 | Second attempt by tool calls (`SECOND_ATTEMPT_ENABLED`) | `services/agent/second_attempt.py` · `wanted`, `run`, `decide`; `toolbox.py`; `loop.py`; `llm_manager.py` · `generate_with_tools` |
 | Two periods in one question | `services/comparison_windows.py` · `resolve_pair`, `clock_pair`; `comparison_lane.py` · `try_compare` |

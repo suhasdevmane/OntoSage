@@ -118,3 +118,39 @@ def test_every_lookup_has_its_words():
 
     offered = {t["function"]["name"] for t in loop.tools_offered()} | {toolbox.SEARCH}
     assert offered <= set(lp._DOING)
+    assert offered <= set(lp._READ)
+
+
+@pytest.mark.parametrize(
+    "tool, arguments, said",
+    [
+        (
+            "read_over_time",
+            {
+                "place": "Room 7.31",
+                "quantity": "air_temperature",
+                "start": "2026-03-02T00:00",
+                "end": "2026-03-08T23:59",
+            },
+            "air temperature in Room 7.31, step by step, 2 Mar 2026 to 8 Mar 2026",
+        ),
+        ("query_records", {"register": "WorkOrder"}, "the work order records"),
+        (
+            "read_period",
+            {"quantity": "co2", "start": "2026-03-02T00:00", "end": "2026-03-02T23:59"},
+            "CO2, 2 Mar 2026",
+        ),
+        ("what_changed", {"since": "2026-03-02"}, "what has changed, from 2 Mar 2026"),
+        (
+            "query_records",
+            {"register": "Visit", "date_to": "2026-03-02"},
+            "the visit records, up to 2 Mar 2026",
+        ),
+        ("read_period", {"quantity": "co2", "start": "yesterday"}, "CO2"),
+        ("read_now", {}, ""),
+        ("something_new", {"a": 1}, ""),
+        ("about_this_building", None, "the facts of the building"),
+    ],
+)
+def test_a_finished_lookup_is_named_by_what_it_read(tool, arguments, said):
+    assert lp.was_read(tool, arguments) == said

@@ -24,6 +24,8 @@ import io
 import re
 from typing import Dict, List, Optional, Tuple
 
+from orchestrator.services.store_names import SENSOR_ID
+
 # ---------------------------------------------------------------------------
 # Standard prefix block — injected at the top of every generated TTL block
 # ---------------------------------------------------------------------------

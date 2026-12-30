@@ -236,9 +236,14 @@ class RulesEngine:
     # ── Loading ───────────────────────────────────────────────────────────────
 
     def load(self) -> int:
-        """Load rules.yaml for the building. Returns number of enabled rules."""
+        """Load rules.yaml for the building. Returns number of enabled rules.
+
+        Called again after the file has changed: the rules it held before are replaced, and people's
+        own are taken up again at the next round.
+        """
         yaml_path = self._find_yaml()
         if yaml_path is None:
+            self._rules, self._personal = [], set()
             logger.info(f"[rules_engine] no rules.yaml for '{self._building_id}' — engine idle")
             return 0
 
@@ -248,7 +253,8 @@ class RulesEngine:
             logger.warning(f"[rules_engine] could not parse {yaml_path}: {e}")
             return 0
 
-        rule_defs = data.get("rules", [])
+        rule_defs = data.get("rules") or []
+        self._rules, self._personal = [], set()
         loaded = 0
         for entry in rule_defs:
             try:

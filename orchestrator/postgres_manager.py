@@ -138,6 +138,9 @@ class PostgresManager:
                 ALTER TABLE turn_memory ADD COLUMN IF NOT EXISTS evidence JSONB;
             """
             )
+            # The kind of answer the turn gave (answer_kind.py), for the console's list of
+            # questions that got none (services/unanswered.py). NULL for every older row.
+            await conn.execute("ALTER TABLE turn_memory ADD COLUMN IF NOT EXISTS outcome JSONB;")
             await conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_turn_memory_conv

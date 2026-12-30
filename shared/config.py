@@ -11,6 +11,8 @@ from typing import Any, List, Literal, Optional
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
 
+from shared import saved_settings
+
 try:
     import yaml
 
@@ -618,10 +620,10 @@ class Settings(BaseSettings):
     OPENWEBUI_ADMIN_EMAIL: str = Field(
         default="",
         description=(
-            "Email of an Open WebUI ADMIN account. When set together with "
-            "OPENWEBUI_ADMIN_PASSWORD, creating an OntoSage account also creates the matching "
-            "Open WebUI account. Empty = no sync. Create the admin in Open WebUI first; it is "
-            "not created by this system."
+            "Email of the Open WebUI ADMIN account. With OPENWEBUI_ADMIN_PASSWORD, Open WebUI "
+            "makes this account at its first start, and an account created, given a password or "
+            "deleted in the console is treated the same in Open WebUI. Empty = no sync, and the "
+            "first person to sign up in the chat becomes its admin."
         ),
     )
     OPENWEBUI_ADMIN_PASSWORD: str = Field(
@@ -1455,6 +1457,10 @@ class Settings(BaseSettings):
             if os.getenv("OPENAI_MODEL"):
                 self.OPENAI_MODEL = os.getenv("OPENAI_MODEL")
 
+
+# Settings changed in the console since this container was made: read from .env again, so that a
+# restart is enough to apply them (shared/saved_settings.py).
+_changed_in_console = saved_settings.apply()
 
 # Global settings instance
 settings = Settings()

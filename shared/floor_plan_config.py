@@ -41,6 +41,9 @@ _DEFAULT_ZONE_PATTERN = r"\b(\d+)\.(\d{2})\b"
 
 # AIA/NCS layer naming conventions → semantic role
 _DEFAULT_LAYER_MAP: Dict[str, str] = {
+    # Plain names, for drawings that do not follow the standard
+    r"(?i)^ROOM[_ -]?(BOUND|OUTLINE|AREA|POLY)|^ROOMS?$": "room_boundary",
+    r"(?i)^ROOM[_ -]?(NAME|NUM|NO\b|TAG|LABEL|ID\b|TEXT)": "room_label",
     r"(?i)A[_-]?AREA": "room_boundary",
     r"(?i)A[_-]?ROOM": "room_boundary",
     r"(?i)A[_-]?SPAC": "room_boundary",
@@ -207,9 +210,11 @@ class BuildingConfig(BaseModel):
 
     def merged_layer_map(self) -> Dict[str, str]:
         """Return the combined AIA/NCS defaults + any building-specific overrides."""
-        combined = dict(_DEFAULT_LAYER_MAP)
-        combined.update(self.layer_map)
-        return combined
+        # The first pattern that fits a layer decides, so the building's own come first.
+        return {
+            **self.layer_map,
+            **{k: v for k, v in _DEFAULT_LAYER_MAP.items() if k not in self.layer_map},
+        }
 
     @classmethod
     def from_yaml(cls, yaml_path: Path) -> "BuildingConfig":

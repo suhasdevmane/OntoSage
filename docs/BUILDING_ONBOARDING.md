@@ -1,56 +1,30 @@
 # Building Onboarding Guide
 
-This guide takes a **new building admin** from zero to *asking your building questions in plain English*.
-It reflects the current system: a **flat `input/` folder**, **auto-upload** of your ontology on boot, a
-**GUI admin console**, and RBAC-gated auth. You can do the whole thing from the console (no code) or with
-the CLI — both are covered.
+This guide is for whoever sets up a building and prefers **files and commands**, and for whoever wants
+to know what the console does with them. If you would rather work in the browser, follow
+[Set up a new building](https://suhasdevmane.github.io/docs/new-building/) instead: it has pictures and an example building, and after
+four commands nothing is typed or edited by hand.
 
-> **Two ways to onboard:**
-> **Path A — Admin Console** (`http://localhost:3001`) — recommended, no code, no Turtle by hand.
-> **Path B — Files + CLI** — scriptable / CI. Both write the same `input/` files.
+Both ways write the same files in the same folder, so you can start with one and go on with the other.
 
 ---
 
-## 0. Your building goes where the fixtures are
+## 0. A building has a folder of its own
 
-The repo ships three buildings — `bldg1` (Cardiff University's Abacws), `bldg2` and `bldg3`. **They
-are test fixtures**, included so a fresh clone demonstrates a working system and so portability is
-provable on more than one model. They are not a required part of the product, and nothing in the
-core code knows they exist.
-
-**Your building uses the same three slots.** A building is a trio:
+`bldg1` (Cardiff University's Abacws), `bldg2` and `bldg3` in this repository are examples. Your building
+does not replace one of them: `new_building.py` makes it a folder, an env file with passwords of its own
+and a compose file, and its databases are made under `volumes/<id>/` at the first start. Nothing of
+another building is mixed into it.
 
 ```
-<data folder>            + <env file>  + <compose file>
-input/                     .env          docker-compose.yml     ← the ACTIVE building
+<id>/   + .env.<id> + docker-compose.<id>.yml     ← put away
+input/  + .env      + docker-compose.yml          ← the ACTIVE building
 ```
 
-So bringing your own building is: activate a slot (its folder becomes `input/`), replace the
-fixture's data with yours, set the identity in `.env`, and restart. **No code changes, ever** — if
-you find yourself editing Python to onboard a building, something is wrong and it's worth raising as
-an issue.
-
-### Choose a fresh `BUILDING_ID` — the one decision that bites
-
-Per-building state (GraphDB, Qdrant, Redis, Postgres, Mongo) lives in `volumes/<BUILDING_ID>/`.
-
-* **New id** → brand-new empty stores, a genuinely clean start. **Recommended.**
-* **Reused id (e.g. keeping `bldg1`)** → you inherit that fixture's populated GraphDB. Your triples
-  are *added alongside* Abacws's, so counts, floor lists and "what's in this building" answers mix
-  two buildings. If you deliberately reuse an id, wipe its state first:
-
-```bash
-docker compose down
-rm -rf volumes/bldg1          # or the id you are reusing
-```
-
-### Does `docker-compose.yml` need editing?
-
-Usually **no** — it is building-agnostic and reads everything from `.env`. Edit it only for
-infrastructure reasons: changing published ports, pointing at a containerised database instead of
-`host.docker.internal`, enabling the GPU Ollama profile, or removing the demo `data-publisher`
-service (which fabricates readings and should be **deleted or stopped for a real building with real
-telemetry**).
+`python scripts/use_building.py <id>` renames one set into the other and checks that all the files agree
+about which building they are. The compose file rarely needs a change: it reads everything from `.env`.
+**No program code changes.** If you find yourself editing Python to set up a building, that is a defect
+worth an issue.
 
 ---
 
@@ -82,13 +56,11 @@ Two facts that make everything else simpler:
 
 | Need | Notes |
 |---|---|
-| A building activated | `mv bldg1 input && mv docker-compose.bldg1.yml docker-compose.yml && cp .env1.example .env` — a fresh clone ships every building parked, so nothing runs until you do this ([Quick start](../README.md#1-activate-a-building)) |
-| Docker stack running | `docker compose up -d` after activation |
-| Real secrets in `.env` | The `.envN.example` templates ship every credential as a `CHANGE-ME` placeholder; `STRICT_SECRETS=true` refuses to boot until you replace `SECRET_KEY`, `GRAPHDB_PASSWORD`, `MYSQL_PASSWORD`, `POSTGRES_USER_PASSWORD`, `ADMIN_PASSWORD` |
-| An **admin account** | Set `ADMIN_USERNAME` / `ADMIN_PASSWORD` (12+ chars) in `.env`, or create one via `POST /api/v1/admin/users`. Needed for the console and admin APIs. |
-| Your building's **ontology** | A Turtle (`.ttl`) Brick/BACnet (or REC/223/Haystack/custom) model — see [§4](#4-prepare-your-ontology-ttl) |
-| Your **time-series DB** details | Host, port, credentials, table — for *live* readings (optional if you only want structural Q&A) |
-| Floor plans (optional) | `.pdf` and/or `.dwg` for spatial questions |
+| Docker with Compose v2, and Python 3.9 or later | The scripts need no packages |
+| A language model | Ollama on the same computer with `gpt-oss:20b`, or a key for OpenAI, Ollama Cloud or any service that speaks the OpenAI protocol. Chosen in the console, on **AI & Models** |
+| Your building's **model** | A Turtle (`.ttl`) file in Brick or RealEstateCore (see [§4](#4-prepare-your-ontology-ttl)), or three lists of rooms, equipment and sensors that the console turns into one |
+| Your **readings** | Exports in CSV or Excel, or the address and a read-only account of the database that holds them. Without them, questions about the building itself are still answered |
+| Drawings, documents, registers | Optional. Each makes more questions answerable |
 
 ---
 
@@ -102,12 +74,14 @@ feature — nothing breaks.
 | `building.yaml` | ✅ | Building id, name, **ontology namespace**, `timezone`, actuation block, and `units:` for sensors whose model states none (see below) |
 | `*.ttl` (e.g. `<bldg>_model.ttl`) | ✅ | Your Brick/BACnet model + sensor `ref:` links — **auto-uploaded on boot** |
 | `database_registry.yaml` | ✅ for live data | Maps each `ref:storedAt` key → a real DB connection + adapter |
-| `ontosage_schema.ttl` | ✅ (shipped) | The **OCBV** conversational vocabulary — keep it |
 | `<bldg>_capabilities.ttl` | optional | Amenities / knowledge topics (or author them in the console) |
-| `documents/*.md` | optional | Policy / manual / contact prose → document KB (answers off-ontology questions) |
+| `documents/<kind>_register.md` | optional | One register each: work orders, checks that are due, contracts, bookings and 37 more. Best made in the console, on **Records** |
+| `documents/*.md`, `.txt`, `.pdf` | optional | Policies, manuals, contacts: searched when the model holds no answer |
+| `<bldg>_calendar.json` | optional | Opening hours and closures. Made by the console, on **Opening hours** |
 | `*.dwg` / `*.pdf` | optional | Floor-plan geometry + text → spatial queries |
 | `concepts.ttl` | optional | Per-building lay-term overlay (e.g. your local word for "stuffy") |
-| `feeds.yaml`, `rules.yaml`, `channels.yaml` | optional | Live external feeds, ECA alert rules, notification channels |
+| `feeds.yaml`, `rules.yaml`, `channels.yaml` | optional | Live external feeds, alert rules, where alerts go |
+| `intents.yaml`, `personas/*.yaml` | optional | Per-building intent overlay / persona priors |
 
 **The clock and the units.** Two lines of `building.yaml` decide how every reading is read:
 
@@ -132,7 +106,6 @@ python scripts/read_back.py input
 
 It lists the floors, rooms and sensors it found, what it could not use and why, and any mistake in
 the optional files.
-| `intents.yaml`, `personas/*.yaml` | optional | Per-building intent overlay / persona priors |
 
 > **Sensor readings never go in `input/`.** `input/` is metadata/config only. Readings live in a
 > database and are referenced from the ontology via `ref:hasTimeseriesId` + `ref:storedAt`.
@@ -140,30 +113,20 @@ the optional files.
 > The nested form `input/<building_id>/…` is still supported as a fallback (staging / future
 > multi-building), but **flat is the canonical layout** — put files directly in `input/`.
 
-### Replacing a fixture's files with your own
+### Files that belong to every building
 
-When you take over a fixture slot, three files are **shared schema, not building data** — deleting
-them breaks the vocabulary the system reasons with:
+`new_building.py` puts two shared vocabularies in the folder. Leave them there:
 
-| Keep (ships with OntoSage) | Replace (belongs to the building) |
+| File | What it is |
 |---|---|
-| `Brick_v1.4.ttl` — the Brick ontology | `<your_id>.ttl` — your model |
-| `Brick+extensions.ttl` — Brick extensions | `building.yaml`, `env.building` |
-| `ontosage_schema.ttl` — OCBV vocabulary | `database_registry.yaml` |
-| | `<your_id>_capabilities.ttl`, `documents/`, floor plans, `personas/` |
+| `Brick_v1.4.ttl` | The Brick ontology |
+| `Brick+extensions.ttl` | Extensions of Brick |
 
-A quick way to clear a slot while keeping the schema:
-
-```bash
-cd input
-# remove the fixture's building data, keep the shared vocabulary
-rm -f bldg1_*.ttl equipment_linkage.ttl "Abacws floor"*.pdf "Abacws floor"*.dwg
-rm -rf documents personas
-# then drop in your own model + config
-```
-
-Names are up to you — the TTL auto-uploader picks up **any** `*.ttl` in `input/`, and floor plans
-are matched by the `<label> floor <N>.<ext>` pattern.
+OntoSage's own words (`ontosage_schema.ttl`) come with the program; a copy in the folder does no harm.
+The names of your own files are up to you. Any `.ttl` directly in `input/` is loaded, unless its name says
+it is a shared vocabulary (`brick`, `s223` or `schema` in it, or `rec` as a word of its own), and drawings
+are matched by `<label> floor <N>.<ext>`. Every file that is read is described in
+[Files of a building](https://suhasdevmane.github.io/docs/building-files/).
 
 ---
 
@@ -213,48 +176,24 @@ python -c "from rdflib import Graph; g=Graph(); g.parse('mybuilding.ttl', format
 
 ---
 
-## Path A — Admin Console (recommended, no code)
+## Path A — in the browser
 
-The console at **`http://localhost:3001`** does the whole onboarding in a GUI. Sign in with your admin
-account first (read-only tabs work without it; anything that writes needs `system:admin`).
+Open the console at **`http://localhost:3001`** and sign in with `ADMIN_USERNAME` and `ADMIN_PASSWORD` from
+`.env`. **Get started** lists the steps, says what each still needs, and ticks one when the running system
+shows that it works.
 
-### 5A. Set the building identity
-**Ontology tab → Building identity** — set the **namespace**, **prefix**, and **name**. This writes
-`input/building.yaml`. Do it **first**, before loading triples. Applies after an orchestrator restart.
+| Step | Page | What it writes |
+|---|---|---|
+| The model | **Files** (a `.ttl`), or **Model from lists** (rooms, equipment, sensors in Excel or CSV) | `input/*.ttl` |
+| Readings | **Readings** (exports), or **Databases** (a database that holds them) | rows in the building's own table, or an entry in `database_registry.yaml` |
+| Registers | **Records**: one spreadsheet for each kind | `input/documents/<kind>_register.md` |
+| Documents and drawings | **Files** | `input/documents/`, `input/<label> floor <N>.<ext>` |
+| Opening hours, access, accounts | **Opening hours**, **Access rules**, **Users & Access** | the calendar, access policies, accounts for the console and the chat |
+| Try it | **Ask (test)**, then **Questions & reports** | nothing; the second shows what people asked and did not get |
 
-### 6A. Load your ontology
-**Ontology tab → Upload TTL** — paste your Turtle, **Validate**, then **Upload**. It's stored to
-`input/<file>` (survives restart) and loaded into a named graph. *(Alternatively, drop the `.ttl` into
-`input/` and restart — it auto-uploads; see [§6](#6-load--index-happens-automatically).)*
-
-### 7A. Connect the database + register sensors
-**Databases tab → Guided setup** — a 3-step wizard: connect a database → describe its sensors (points
-form, CSV, or Brick TTL) → verify. Each sensor gets a `ref:storedAt bldg:<key>` triple so its queries
-route to that DB. Credentials are stored in `.env`.
-
-### 8A. (Optional) Author capabilities & watch indexing
-- **Ontology tab → + Add capability** — a schema-driven form (from the [OCBV schema](../input/ontosage_schema.ttl))
-  for amenities / procedures ("prayer room", "how to report a fault"). Saved to
-  `input/<bldg>_capabilities.ttl`, answerable immediately.
-- **Ontology tab → What was read in this building's files** — press **Read** after loading files: the
-  floors, rooms and sensors that were found, and what to put right, the worst first.
-- **Ontology tab → Semantic search index** — shows when newly-added data has finished indexing. It
-  **rebuilds automatically** (debounced) after edits; exact name/type questions work instantly.
-
-### 9A. (Optional) Add documents & floor plans — no host-side file drop
-The **Ontology tab** now uploads these directly from the browser (each writes into the active
-building's `input/` and re-indexes automatically — no restart, no editing files on the host):
-- **Documents** — a `.md` / `.txt` / `.pdf` policy, manual, or contact sheet → the document KB
-  (Qdrant `documents_<bldg>`), answering off-ontology questions ("what's the wifi policy?"). Saved to
-  `input/documents/`. `POST /api/v1/admin/documents/upload`.
-- **Floor plans** — a PDF or DWG per floor → spatial / floor queries and geometry. Stored as
-  `<label> floor <N>.<ext>` (label defaults to the active building id) and ingested into the manifest
-  registry. `POST /api/v1/admin/floor-plans/upload`.
-
-This closes the last host-side gap: **the entire onboarding — identity, TTL, sensors/DB, documents,
-floor plans — is now doable from the Admin Console for any building.**
-
-Then jump to [§9 Verify](#9-verify--the-two-half-test).
+A file is checked before it is kept, and the version it replaces can be brought back. The page with
+pictures is [Set up a new building](https://suhasdevmane.github.io/docs/new-building/); each page of the console is described in
+[Admin console](https://suhasdevmane.github.io/docs/admin-console/). Then jump to [§9 Verify](#9-verify--the-two-half-test).
 
 ---
 
@@ -323,8 +262,7 @@ You do **not** create a GraphDB repository or import RDF by hand. On boot:
   questions work immediately; semantic ones become available once indexing finishes (watch the console's
   *Semantic search index* panel).
 
-**If you ever need to rebuild the index manually,** use the console's **Ontology → Semantic search index
-→ Rebuild now**. ⚠️ **Do not** run the old `similarity:rebuildIndex` SPARQL — it stalls the index. The
+**If you ever need to rebuild the index manually,** use **Rebuild now** on the console's **Ontology** page. ⚠️ **Do not** run the old `similarity:rebuildIndex` SPARQL — it stalls the index. The
 supported rebuild is delete-and-recreate, which the console button does for you.
 
 ---
@@ -370,12 +308,14 @@ A new backend is **a new adapter**, never an edit to the agents.
 
 Every data endpoint is RBAC-gated — there is no unauthenticated data path.
 
-- **Chat UI:** open OpenWebUI at `http://localhost:3000` and sign in.
+- **Chat:** open `http://localhost:3000` and sign in. The first account is `OPENWEBUI_ADMIN_EMAIL`
+  (`admin@ontosage.local`) with the password of the console. Accounts made in the console under **Users &
+  Access** work in both; there is no sign-up.
 - **API (session token):**
   ```bash
   TOKEN=$(curl -s -X POST http://localhost:8000/auth/login \
     -H "Content-Type: application/json" \
-    -d '{"username":"admin@yourorg.com","password":"<password>"}' \
+    -d '{"username":"<ADMIN_USERNAME>","password":"<ADMIN_PASSWORD>"}' \
     | python -c "import sys,json;print(json.load(sys.stdin)['data']['session_token'])")
   curl -s -X POST http://localhost:8000/chat -H "Authorization: Bearer $TOKEN" \
     -H "Content-Type: application/json" \
@@ -468,7 +408,7 @@ at startup — no code changes.
   ```
 
 **Semantic search seems stale / "index not found"**
-- Use **Ontology → Semantic search index → Rebuild now** in the console. **Never** run the
+- Use **Rebuild now** on the **Ontology** page of the console. **Never** run the
   `similarity:rebuildIndex` SPARQL — it hangs the index. The index also self-heals on boot.
 
 **Boot hard-fails**

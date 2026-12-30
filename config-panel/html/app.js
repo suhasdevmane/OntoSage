@@ -36,13 +36,14 @@ async function api(path, opts = {}) {
 function toast(msg, kind = "ok") {
   const t = $("toast");
   t.textContent = msg; t.className = "toast " + kind; t.hidden = false;
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3400);
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), Math.max(3400, String(msg).length * 70));
 }
-const RECREATE_CMD = "docker compose up -d orchestrator";
+const RECREATE_CMD = "docker compose up -d";
 
 // ── Orchestrator restart (self-SIGTERM → Docker restart policy) + live status ──
 // Status is mirrored to every per-tab .restart-status span so whichever tab is
-// visible shows it. NOTE: a restart reloads code; .env changes need a recreate.
+// visible shows it. A restart applies saved settings and files. The few settings that are read
+// by other containers come back from the save as `needs_new_containers`.
 let _restarting = false;
 const _restartBtns = () => [...document.querySelectorAll("[data-restart]")];
 function setRestartStatus(kind, text) {
@@ -53,7 +54,7 @@ function setRestartStatus(kind, text) {
 async function restartOrchestrator() {
   if (_restarting) return;
   if (!state.token) return toast("Sign in as admin first", "err");
-  if (!confirm("Restart the orchestrator now? In-flight requests are dropped; it returns in ~30–60s.\n\nNote: .env changes need the recreate command, not a restart.")) return;
+  if (!confirm("Restart the service now? Questions being answered are dropped. It is back in about two minutes.")) return;
   _restarting = true;
   _restartBtns().forEach((b) => (b.disabled = true));
   setRestartStatus("warn", "restarting…");
@@ -64,16 +65,17 @@ async function pollHealthUntilUp() {
   const started = Date.now();
   const done = () => { _restarting = false; _restartBtns().forEach((b) => (b.disabled = false)); };
   const tick = async () => {
-    if (Date.now() - started > 150000) { setRestartStatus("bad", "timed out — check the container"); done(); return; }
+    if (Date.now() - started > 420000) { setRestartStatus("bad", "timed out — check the container"); done(); return; }
     let healthy = false;
     try {
       const r = await fetch("/health", { cache: "no-store" });
       if (r.ok) { const b = await r.json().catch(() => ({})); const st = (b.data && b.data.status) || b.status; healthy = /healthy/i.test(String(st)); }
     } catch (_) {}
     if (healthy) {
-      setRestartStatus("ok", "healthy ✓"); done(); toast("Orchestrator restarted", "ok");
-      // auto-vanish the notice ~90s after it's healthy again
-      clearTimeout(_noticeTimer); _noticeTimer = setTimeout(hideNotice, 90000);
+      setRestartStatus("ok", "healthy ✓"); done(); toast("Restarted. What was saved is in use.", "ok");
+      if ($("apply-cmd").hidden) hideNotice();
+      else $("apply-notice-msg").textContent = "Restarted. For the settings that other parts read too, run";
+      reloadTab();
       return;
     }
     setRestartStatus("warn", "restarting…");
@@ -83,15 +85,16 @@ async function pollHealthUntilUp() {
 }
 
 // ── Contextual apply notice (only appears after a change that needs action) ──
-let _noticeTimer = null;
-function showRecreateNotice(msg) {
-  $("apply-notice-msg").textContent = msg;
+/** Say that a saved change waits. `outside` names settings that a restart does not reach. */
+function showRecreateNotice(msg, outside) {
+  const more = outside && outside.length;
+  $("apply-notice-msg").textContent = more ? `${msg} Not with a restart: ${outside.join(", ")}. For ${outside.length === 1 ? "that one" : "those"}, run` : msg;
+  $("apply-cmd").hidden = !more;
+  $("apply-notice").querySelector("[data-copy]").hidden = !more;
   $("apply-notice").hidden = false;
   setRestartStatus(null, "");
-  clearTimeout(_noticeTimer);
-  _noticeTimer = setTimeout(hideNotice, 120000); // auto-vanish after 2 min if untouched
 }
-function hideNotice() { clearTimeout(_noticeTimer); $("apply-notice").hidden = true; }
+function hideNotice() { $("apply-notice").hidden = true; }
 
 function setAuthUI() {
   $("who").textContent = state.user ? `signed in · ${state.user}` : "read-only";
@@ -101,21 +104,48 @@ const splitCsv = (s) => (s || "").split(",").map((x) => x.trim()).filter(Boolean
 
 // ── Tabs ─────────────────────────────────────────────────────────────────────
 const TAB_META = {
-  overview: ["Overview", "System state at a glance."],
-  sources: ["Data Sources", "Toggle synthetic sources to unlock question-answering capabilities."],
-  ask: ["Ask (test)", "Ask a question against the live pipeline — see the answer, provenance, and routing."],
-  ai: ["AI & Models", "Choose the LLM provider/model and the embedding backend."],
-  services: ["Services", "Open the attached tools — data browsers, graph, dashboards."],
-  integrations: ["Integrations", "Live data feeds and notification channels."],
-  settings: ["Settings (.env)", "Edit the backend environment. Secrets are masked; changes apply on restart."],
-  databases: ["Databases", "Connections whose credentials are used per-question, routed by sensor UUID."],
-  ontology: ["Ontology", "Add building capabilities as triples, upload TTL, and browse the knowledge graph."],
-  users: ["Users & Access", "Manage accounts and control which data sources each role may query."],
-  health: ["Health", "Live orchestrator status and feature state."],
-  audit: ["Audit", "Recent mutating admin actions — who did what, when, and the outcome."],
+  overview: ["Overview", "The state of the system at a glance."],
+  sources: ["Demonstration", "Made-up sensors that can be switched on to try the system out."],
+  ask: ["Ask (test)", "Ask a question as people would, and see where the answer came from."],
+  ai: ["AI & Models", "Which language model answers, and which one searches documents by meaning."],
+  services: ["Services", "The tools that run beside OntoSage, and whether each one answers."],
+  integrations: ["Integrations", "Data that comes from outside, and where alerts are sent."],
+  settings: ["Settings (.env)", "Every setting of the system. Secrets are masked; changes apply after a restart."],
+  databases: ["Databases", "The databases that hold the readings of the sensors."],
+  ontology: ["Ontology", "Amenities and written answers, the loaded graphs, and a look into the model."],
+  users: ["Users & Access", "Accounts, and which data each role may use."],
+  health: ["Health", "Whether each part of the system is working now."],
+  audit: ["Audit", "What was changed in this console, by whom and when."],
   guide: ["Guide", "How to use this console."],
+  start: ["Get started", "What this building has, what it can answer, and what to do next."],
+  files: ["Files", "Every file of the building: add, change, take away, or put an earlier one back."],
+  model: ["Model from lists", "Rooms, equipment and sensors as three lists, for a building without a Brick file."],
+  records: ["Records", "Contracts, maintenance, bookings and the other registers, as spreadsheets."],
+  readings: ["Readings", "Load exports of sensor readings, and see which sensor each one belongs to."],
+  opening: ["Opening hours", "The normal week, and when the building or a part of it is shut."],
+  access: ["Access rules", "What each role may see, and how many rooms a figure must cover."],
+  people: ["Questions & reports", "What people asked and did not get, and what they reported."],
 };
+// What to load when a page opens. building.js adds the pages about the building.
+const TAB_LOADERS = {};
+let currentTab = "overview";
+const reloadTab = () => switchTab(currentTab);
+/** Open the page named in the address (#files), so that a page can be linked to. */
+function openFromAddress() {
+  const named = location.hash.slice(1);
+  if (TAB_META[named] && named !== currentTab) switchTab(named);
+}
+window.addEventListener("hashchange", openFromAddress);
+// On a narrow screen the list of pages is folded away until it is asked for.
+function openMenu(open) {
+  document.querySelector(".sidebar").classList.toggle("open", open);
+  $("menu-btn").setAttribute("aria-expanded", String(open));
+}
 function switchTab(tab) {
+  if (tab !== currentTab) window.scrollTo(0, 0);
+  currentTab = tab;
+  openMenu(false);
+  if (location.hash.slice(1) !== tab && (location.hash || tab !== "overview")) history.pushState(null, "", "#" + tab);
   document.querySelectorAll(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   document.querySelectorAll(".tab").forEach((s) => (s.hidden = s.id !== "tab-" + tab));
   $("page-title").textContent = TAB_META[tab][0];
@@ -131,6 +161,7 @@ function switchTab(tab) {
   if (tab === "users") { loadUsers(); loadRoleAccess(); }
   if (tab === "health") loadHealth();
   if (tab === "audit") loadAudit();
+  if (TAB_LOADERS[tab]) TAB_LOADERS[tab]();
 }
 
 // ── Data Sources tab ───────────────────────────────────────────────────────────
@@ -167,7 +198,9 @@ function sourceCard(s) {
   return el;
 }
 function renderSources() {
-  const box = $("cards"); box.innerHTML = "";
+  const box = $("cards");
+  box.innerHTML = state.sources.length ? "" : `<p class="hint big">This building has no demonstration sources, and needs none
+    when it has sensors of its own. They are described in <code>datasources.yaml</code>, on Files.</p>`;
   state.sources.forEach((s) => box.appendChild(sourceCard(s)));
   loadProvenance();
   const legend = $("legend-list"); legend.innerHTML = "";
@@ -177,6 +210,7 @@ function renderSources() {
     legend.appendChild(li);
   });
 }
+const NATURE_CHIP = { real: "real", synthetic: "sim", simulated: "sim" };
 async function loadProvenance() {
   const box = $("prov-summary");
   if (!box) return;
@@ -185,6 +219,7 @@ async function loadProvenance() {
     const { body } = await api("/api/v1/admin/provenance");
     if (!body || !body.data) throw new Error(body?.error || "unavailable");
     const { backends, totals, building_nature: bn, building_note: bnote } = body.data;
+    if (!totals.total) { box.innerHTML = '<p class="hint">The model has no sensor with readings yet.</p>'; return; }
     const pct = totals.total ? Math.round((totals.real / totals.total) * 100) : 0;
     // Building-level declaration first: a fixture building's ONTOLOGY and sensors are
     // invented too, which a per-source real/synthetic split cannot convey on its own.
@@ -202,7 +237,7 @@ async function loadProvenance() {
       : "";
     const rows = backends.map((b) => `
       <li class="prov-row">
-        <span class="chip ${b.nature === "real" ? "real" : "sim"}">${b.nature}</span>
+        <span class="chip ${NATURE_CHIP[b.nature] || ""}">${esc(b.nature || "not stated")}</span>
         <span class="prov-key" title="${esc(b.note || "")}">${esc(b.key)}</span>
         <span class="prov-n">${b.sensors.toLocaleString()}</span>
       </li>`).join("");
@@ -212,7 +247,7 @@ async function loadProvenance() {
         <span style="width:${pct}%"></span>
       </div>
       <p class="prov-tot"><b>${totals.real.toLocaleString()}</b> real ·
-        <b>${totals.simulated.toLocaleString()}</b> simulated sensors (${pct}% real)</p>
+        <b>${totals.simulated.toLocaleString()}</b> simulated${totals.not_stated ? ` · <b>${totals.not_stated.toLocaleString()}</b> not stated` : ""} (sensors)</p>
       <ul class="prov-list">${rows}</ul>`;
   } catch (e) {
     box.innerHTML = `<p class="hint">${esc(e.message)}</p>`;
@@ -224,7 +259,7 @@ async function loadSources() {
   try {
     const { body } = await api("/api/v1/datasources");
     const on = body?.data?.enabled;
-    $("feature-pill").textContent = on ? "feature: on" : "feature: OFF";
+    $("feature-pill").textContent = on ? "switching is on" : "switching is off";
     $("feature-pill").className = "pill " + (on ? "on" : "off");
     state.sources = body?.data?.sources || [];
     renderSources();
@@ -422,7 +457,7 @@ async function saveEnv() {
   if (!Object.keys(changes).length) return toast("No changes", "ok");
   try {
     const { body } = await api("/api/v1/admin/env", { method: "PUT", body: JSON.stringify({ changes }) });
-    if (body.success) { toast(`Saved ${body.data.updated.length + body.data.added.length} key(s)`, "ok"); showRecreateNotice(".env saved — a recreate is needed to apply it (env is read only at container start)."); loadEnv(); }
+    if (body.success) { toast(`Saved ${body.data.updated.length + body.data.added.length} key(s)`, "ok"); showRecreateNotice("Saved. Restart the service to apply it.", body.data.needs_new_containers); loadEnv(); }
     else toast(body.error || "save failed", "err");
   } catch (e) { toast(e.message, "err"); }
 }
@@ -458,7 +493,7 @@ async function restoreBackupFile(file) {
       const r = body.data.restored || [];
       st.innerHTML = `<span class="dot ok"></span>restored ${r.length} file(s)`;
       toast(`Restored: ${r.join(", ") || "nothing"}`, "ok");
-      showRecreateNotice("Config restored — recreate the orchestrator to reload registries.");
+      showRecreateNotice("Restored. Restart the service to apply it.");
     } else {
       st.innerHTML = `<span class="dot bad"></span>${esc((body.error || "failed")).slice(0, 90)}`;
       toast(body.error || "restore failed", "err");
@@ -471,7 +506,7 @@ async function addEnvRow() {
   if (!key) return toast("Key required", "err");
   try {
     const { body } = await api("/api/v1/admin/env", { method: "PUT", body: JSON.stringify({ changes: { [key]: val } }) });
-    if (body.success) { $("new-env-key").value = ""; $("new-env-val").value = ""; toast(`Added ${key}`, "ok"); showRecreateNotice(`Added ${key} to .env — a recreate is needed to apply it.`); loadEnv(); }
+    if (body.success) { $("new-env-key").value = ""; $("new-env-val").value = ""; toast(`Added ${key}`, "ok"); showRecreateNotice(`Added ${key}. Restart the service to apply it.`, body.data.needs_new_containers); loadEnv(); }
     else toast(body.error || "failed", "err");
   } catch (e) { toast(e.message, "err"); }
 }
@@ -534,14 +569,15 @@ function renderOntoCoverage(data) {
     : (rep === 0
         ? ` <b>None</b> of those reported in the last ${win} h — the building answers historical questions only.`
         : ` <b>${rep}</b> of those reported in the last ${win} h${rep < wd ? "; the rest answer historical questions only." : "."}`);
-  el.innerHTML = `<span class="dot ${level}"></span><b>Sensor data coverage:</b> ${wd} of ${dec} datasource-linked sensor(s) are answerable (their UUIDs have data) across ${ds} active datasource(s).${fresh} Declaring a sensor as a triple isn't enough — its datasource must hold the readings; use a datasource's <b>Verify</b> to see which are missing data.`;
+  el.innerHTML = `<span class="dot ${level}"></span><b>Readings behind the model:</b> ${wd} of the ${dec} sensors in the model have readings, in ${ds} active database${ds === 1 ? "" : "s"}.${fresh} A sensor without readings is known by name only; <b>Verify</b> on the Databases page shows which ones those are.`;
 }
 function renderDbCards() {
   const shown = dbActiveOnly ? dbCache.filter((d) => d.active) : dbCache;
   const nActive = dbCache.filter((d) => d.active).length;
   if ($("db-counts")) $("db-counts").textContent = `${nActive} active · ${dbCache.length - nActive} dormant`;
   $("db-list").innerHTML = shown.map((d) => {
-    const rows = Object.entries(d.fields || {}).map(([k, v]) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`).join("");
+    const inText = (v) => (v && typeof v === "object" ? Object.entries(v).map(([a, b]) => `${a}: ${b}`).join(", ") : String(v ?? ""));
+    const rows = Object.entries(d.fields || {}).map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(inText(v))}</span></div>`).join("");
     const table = (d.fields || {}).table;
     const actBadge = d.active
       ? '<span class="src-badge act" title="Initialized by this building (building.yaml storage.databases)">active</span>'
@@ -550,13 +586,13 @@ function renderDbCards() {
     // database_registry.yaml (`nature:` + `note:`). The console must not assert which
     // source is real — that differs per building, and hardcoding one building's answer
     // mislabels every other one.
-    const natBadge = d.nature === "real"
-      ? `<span class="src-badge real" title="${esc(d.note || "Real measured data source")}">real</span>`
-      : `<span class="src-badge sim" title="${esc(d.note || "Generated demo data source")}">synthetic</span>`;
+    const natBadge = !d.nature ? "" : d.nature === "real"
+      ? `<span class="src-badge real" title="${esc(d.note || "Measured in the building")}">real</span>`
+      : `<span class="src-badge sim" title="${esc(d.note || "Made up, for a demonstration")}">synthetic</span>`;
     return `<div class="db-card${d.active ? "" : " is-dormant"}">
       <h4>${d.key} <span class="src-badge ${d.source}">${d.source}</span> ${natBadge} ${actBadge}</h4>
       <div class="kv"><span>type</span><span>${d.type}</span></div>${rows}
-      <div class="db-status"><span class="count" data-count-for="${d.key}">sensors: …</span><span class="probe" id="probe-${d.key}"></span><span class="probe" id="verify-${d.key}"></span></div>
+      <div class="db-status"><span class="count" data-count-for="${d.key}"></span><span class="probe" id="probe-${d.key}"></span><span class="probe" id="verify-${d.key}"></span></div>
       <div class="db-actions">
         <button class="btn ghost small" data-test-db="${d.key}">Test</button>
         ${table ? `<button class="btn ghost small" data-data-db="${d.key}" data-table="${table}">Data</button>` : ""}
@@ -576,7 +612,7 @@ function renderDbCards() {
     } catch (_) {}
     shown.forEach((d) => {
       const el = document.querySelector(`[data-count-for="${d.key}"]`);
-      if (el) el.textContent = `sensors: ${counts[d.key] ?? 0} triples`;
+      if (el) el.textContent = counts[d.key] ? `${counts[d.key]} triples added here` : "";
     });
   })();
   applyAnswerability(); // re-apply cached ✓/◐/✗ (a filter toggle rebuilds the cards)
@@ -749,7 +785,7 @@ async function wizStep1Next() {
       key: $("wiz-nkey").value.trim(), type: $("wiz-ntype").value, host: $("wiz-nhost").value.trim(),
       port: $("wiz-nport").value.trim() || usualPort($("wiz-ntype").value), user: $("wiz-nuser").value.trim(),
       password: $("wiz-npass").value, database: $("wiz-ndb").value.trim(),
-      table: $("wiz-ntable").value.trim(), columns: $("wiz-ncols").value.trim(),
+      table: $("wiz-ntable").value.trim(), columns: $("wiz-ncols").value.trim(), nature: $("wiz-nnature").value,
     };
     if (!spec.key || !spec.host) return err("wiz-err-1", "Key and Host are required.");
     if (spec.type === "mysql_narrow" && !spec.table) return err("wiz-err-1", "Name the table with the readings.");
@@ -844,10 +880,11 @@ async function loadDemoDatabase() {
     $("db-name").value = c.database || "";
     $("db-table").value = c.table || "";
     $("db-cols").value = "";
+    $("db-nature").value = "synthetic";
     $("db-err").hidden = true;
     $("db-test-status").innerHTML = "";
     open("db-modal");
-    toast("Prefilled demo connection — Test → Add → Register sensors → recreate", "ok");
+    toast("Prefilled demo connection: test it, add it, then register its sensors", "ok");
   } catch (e) { toast(e.message, "err"); }
 }
 function setSensorMode(mode) {
@@ -893,7 +930,7 @@ async function createDatabase() {
     key: $("db-key").value.trim(), type: $("db-type").value, host: $("db-host").value.trim(),
     port: $("db-port").value.trim() || usualPort($("db-type").value), user: $("db-user").value.trim(),
     password: $("db-pass").value, database: $("db-name").value.trim(),
-    table: $("db-table").value.trim(), columns: $("db-cols").value.trim(),
+    table: $("db-table").value.trim(), columns: $("db-cols").value.trim(), nature: $("db-nature").value,
   };
   if (!spec.key || !spec.host) return err("db-err", "Key and Host are required.");
   if (spec.type === "mysql_narrow" && !spec.table) return err("db-err", "Name the table with the readings.");
@@ -903,9 +940,9 @@ async function createDatabase() {
       closeModals();
       toast(`Added ${spec.key}`, "ok");
       // Add now hot-applies (adapter pool reloaded live). Only fall back to the
-      // recreate prompt if the server reported the hot-apply failed.
+      // restart prompt if the server reported the hot-apply failed.
       if (body.data && body.data.hot_applied === false) {
-        showRecreateNotice(`Connection '${spec.key}' added but not applied live — recreate to load its credentials, then register its sensors.`);
+        showRecreateNotice(`Connection '${spec.key}' is saved and not in use yet. Restart the service, then register its sensors.`);
       } else {
         toast(`'${spec.key}' is live — register its sensors to make it answerable`, "ok");
       }
@@ -923,13 +960,13 @@ async function loadUsers() {
     const { body } = await api("/api/v1/admin/users");
     if (!body || !body.data) throw new Error(body?.error || "No data returned by the server.");
     allRoles = body.data.roles || [];
-    const opts = (sel) => allRoles.map((r) => `<option ${r === sel ? "selected" : ""}>${r}</option>`).join("");
+    const opts = (sel) => allRoles.map((r) => `<option value="${esc(r)}" ${r === sel ? "selected" : ""}>${esc(roleName(r))}</option>`).join("");
     $("users-list").innerHTML = (body.data.users || []).map((u) => `
       <div class="user-row">
-        <div><div class="uname">${u.username}</div><div class="uemail">${u.email || ""}</div></div>
-        <select data-role-for="${u.username}">${opts(u.role)}</select>
+        <div><div class="uname">${esc(u.username)}</div><div class="uemail">${esc(u.email || "")}</div></div>
+        <select data-role-for="${esc(u.username)}" aria-label="Role of ${esc(u.username)}">${opts(u.role)}</select>
         <button class="btn ghost small" data-pw-for="${esc(u.username)}">Password</button>
-        <button class="del" data-del-user="${u.username}">Delete</button>
+        <button class="del" data-del-user="${esc(u.username)}">Delete</button>
       </div>`).join("") || '<p class="hint">No users.</p>';
   } catch (e) {
     $("users-list").innerHTML = `<p class="err">${esc(e.message)}</p>`;
@@ -942,11 +979,17 @@ async function changeRole(username, role) {
     toast(body.success ? `${username} → ${role}` : (body.error || "failed"), body.success ? "ok" : "err");
   } catch (e) { toast(e.message, "err"); }
 }
+// What was done to the account of the same person in the chat, when that needs saying.
+function aboutChat(done, data) {
+  const failed = data?.openwebui_sync?.status === "failed";
+  toast([done, data?.chat].filter(Boolean).join(" "), failed ? "err" : "ok");
+}
 async function deleteUser(username) {
-  if (!confirm(`Delete user "${username}"?`)) return;
+  if (!confirm(`Delete ${username}?\n\nTheir account, what they asked, and their account and chats in the chat are deleted. This cannot be undone.`)) return;
   try {
     const { body } = await api(`/api/v1/admin/users/${encodeURIComponent(username)}`, { method: "DELETE" });
-    toast(body.success ? `deleted ${username}` : (body.error || "failed"), body.success ? "ok" : "err");
+    if (body.success) aboutChat(`Deleted ${username}.`, body.data);
+    else toast(body.error || "failed", "err");
     loadUsers();
   } catch (e) { toast(e.message, "err"); }
 }
@@ -1008,11 +1051,9 @@ async function submitPassword() {
     });
     if (body.success) {
       const n = body.data?.sessions_revoked || 0;
-      toast(
-        `Password updated for ${username}` +
-          (n ? ` · ${n} active session${n > 1 ? "s" : ""} signed out` : "") +
-          " · effective immediately, no restart",
-        "ok"
+      aboutChat(
+        `Password changed for ${username}.` + (n ? ` Signed out in ${n} place${n > 1 ? "s" : ""}.` : ""),
+        body.data
       );
       closeModals();
     } else {
@@ -1028,7 +1069,7 @@ async function createUser() {
   if (!spec.username || !spec.password) return err("user-err", "Username and password required.");
   try {
     const { body } = await api("/api/v1/admin/users", { method: "POST", body: JSON.stringify(spec) });
-    if (body.success) { closeModals(); toast(`Created ${spec.username}`, "ok"); loadUsers(); }
+    if (body.success) { closeModals(); aboutChat(`Created ${spec.username}.`, body.data); loadUsers(); }
     else err("user-err", body.error || "failed");
   } catch (e) { err("user-err", e.message); }
 }
@@ -1095,7 +1136,8 @@ async function loadHealth() {
       const s = typeof v === "object" ? v.status : v;
       const ok = /ok|healthy|up|connected/i.test(String(s));
       const extra = v && Array.isArray(v.backends) ? ` <span class="hint">(${v.backends.length})</span>` : "";
-      cards.push(`<div class="hcard"><div class="name">${esc(k)}</div><div class="val"><span class="dot ${ok ? "ok" : "bad"}"></span>${esc(String(s))}${extra}</div></div>`);
+      const name = v && Array.isArray(v.backends) ? "stores of readings" : k.replace(/_/g, " ");
+      cards.push(`<div class="hcard"><div class="name">${esc(name)}</div><div class="val"><span class="dot ${ok ? "ok" : "bad"}"></span>${esc(String(s))}${extra}</div></div>`);
     }
     $("health-body").innerHTML = cards.join("");
     // Circuit breakers (payload nests them under services.circuit_breakers).
@@ -1126,7 +1168,7 @@ function ovTile(name, val, sub, icon, kind, goto) {
       ` aria-label="${esc(name)}: ${esc(String(val))}. Open ${esc(TAB_META[goto] ? TAB_META[goto][0] : goto)}"`
     : "";
   return `<${tag} class="ov-tile${goto ? " ov-link" : ""}"${attrs}><div class="ov-icon">${icon || ""}</div><div class="ov-meta">
-    <div class="ov-name">${esc(name)}</div><div class="ov-val ${kind || ""}">${esc(String(val))}</div>
+    <div class="ov-name">${esc(name)}</div><div class="ov-val ${kind || ""}${String(val).length > 12 ? " long" : ""}">${esc(String(val))}</div>
     <div class="ov-sub">${esc(sub || "")}</div></div>${goto ? '<span class="ov-go" aria-hidden="true">→</span>' : ""}</${tag}>`;
 }
 async function loadOverview() {
@@ -1136,8 +1178,8 @@ async function loadOverview() {
     const { body } = await api("/api/v1/datasources");
     const srcs = body?.data?.sources || [];
     const on = srcs.filter((s) => s.enabled).length;
-    tiles.push(ovTile("Data sources", `${on}/${srcs.length}`, `enabled · feature ${body?.data?.enabled ? "on" : "OFF"}`, "◧", "", "sources"));
-  } catch (_) { tiles.push(ovTile("Data sources", "—", "unavailable", "◧", "bad", "sources")); }
+    if (srcs.length) tiles.push(ovTile("Demonstration sources", `${on}/${srcs.length}`, "switched on", "◧", "", "sources"));
+  } catch (_) { tiles.push(ovTile("Demonstration sources", "—", "unavailable", "◧", "bad", "sources")); }
   try {
     const r = await fetch("/health", { cache: "no-store" });
     const b = await r.json().catch(() => ({}));
@@ -1172,6 +1214,7 @@ async function loadOverview() {
     tiles.push(ovTile("Session", "read-only", "sign in for AI + user info", "◐", "warn"));
   }
   grid.innerHTML = tiles.join("");
+  overviewOfBuilding(grid); // building.js
 }
 
 // Keep the summary honest: re-read it whenever the Overview becomes visible again
@@ -1183,17 +1226,63 @@ window.addEventListener("focus", () => {
 });
 
 // ── Ask (query tester) tab ───────────────────────────────────────────────────
-const ASK_SUGGESTIONS = [
-  "What is the noise level on floor 5?",
-  "What is the current occupancy on floor 3?",
-  "What is the energy consumption today?",
-  "How many temperature sensors are there?",
-];
-function renderAskSuggestions() {
-  $("ask-suggestions").innerHTML = ASK_SUGGESTIONS.map((q) => `<button class="chip-btn" data-ask-q="${esc(q)}">${esc(q)}</button>`).join("");
+/** Questions this building can answer: the examples of what works here, and two that always do. */
+async function renderAskSuggestions() {
+  const show = (list) => { $("ask-suggestions").innerHTML = list.map((q) => `<button class="chip-btn" data-ask-q="${esc(q)}">${esc(q)}</button>`).join(""); };
+  const always = ["What can you tell me about this building?", "How many rooms are there on each floor?"];
+  show(always);
+  if (!state.token) return;
+  try {
+    const { body } = await api("/api/v1/admin/onboarding/status?part=abilities");
+    const known = (body.data?.capabilities || []).filter((a) => a.state === "unlocked" && a.example_question && !/[<(]/.test(a.example_question));
+    show([...always, ...known.map((a) => a.example_question)].slice(0, 6));
+  } catch (_) { /* the two above stay */ }
+}
+// An answer as the chat shows it: bold, code, links, pictures, lists, tables and the folded
+// "How I know this" panel. Everything is escaped first, so only what is put in here is markup.
+function mdInline(s) {
+  return s
+    .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, '<img src="$2" alt="$1" />')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/`([^`]+)`/g, "<code>$1</code>")
+    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>");
 }
 function mdLite(s) {
-  return esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
+  const out = [], open = [];                       // open: the indents of the lists still open
+  let table = null;
+  const cells = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => mdInline(c.trim()));
+  const endTable = () => {
+    if (!table) return;
+    const [head, ...rows] = table; table = null;
+    const row = (cs, t) => `<tr>${cs.map((c) => `<${t}>${c}</${t}>`).join("")}</tr>`;
+    out.push(`<div class="ask-table"><table>${row(head, "th")}${rows.map((r) => row(r, "td")).join("")}</table></div>`);
+  };
+  const endLists = (to = -1) => { while (open.length && open[open.length - 1] > to) { open.pop(); out.push("</ul>"); } };
+  for (const line of esc(s).split("\n")) {
+    if (/^\s*\|.*\|\s*$/.test(line)) {
+      endLists();
+      if (/^[\s|:-]+$/.test(line)) continue;        // the rule under a table's head
+      (table = table || []).push(cells(line));
+      continue;
+    }
+    endTable();
+    const item = line.match(/^(\s*)(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (item) {
+      const deep = item[1].length;
+      endLists(deep);
+      if (!open.length || open[open.length - 1] < deep) { open.push(deep); out.push("<ul>"); }
+      out.push(`<li>${mdInline(item[2])}</li>`);
+      continue;
+    }
+    endLists();
+    if (/^\s*&lt;details\b.*?&gt;\s*$/.test(line)) out.push("<details open>");
+    else if (/^\s*&lt;\/details&gt;\s*$/.test(line)) out.push("</details>");
+    else if (/&lt;summary&gt;/.test(line)) out.push(`<summary>${line.replace(/&lt;\/?summary&gt;/g, "").trim()}</summary>`);
+    else if (/^#{1,6}\s/.test(line)) out.push(`<p><b>${mdInline(line.replace(/^#+\s*/, ""))}</b></p>`);
+    else if (line.trim()) out.push(`<p>${mdInline(line)}</p>`);
+  }
+  endTable(); endLists();
+  return out.join("");
 }
 async function askQuestion(q) {
   q = (q || $("ask-input").value || "").trim();
@@ -1201,17 +1290,18 @@ async function askQuestion(q) {
   if (!state.token) return toast("Sign in first to ask", "err");
   $("ask-input").value = q;
   const box = $("ask-result");
-  box.innerHTML = '<p class="hint">Thinking… (real pipeline — can take a few seconds)</p>';
+  box.innerHTML = '<p class="hint">Looking it up. This can take from a few seconds to a minute or more, by the model and the computer in use.</p>';
   try {
-    const { body } = await api("/chat", { method: "POST", body: JSON.stringify({ message: q, session_id: "console-ask-" + Date.now() }) });
+    const { status, body } = await api("/chat", { method: "POST", body: JSON.stringify({ message: q, session_id: "console-ask-" + Date.now() }) });
     const d = body.data || {};
-    const resp = d.response || d.message || "(no response)";
+    const resp = d.response || d.message;
+    if (!resp) throw new Error(body.error || (status === 502 || status === 503 ? "OntoSage is starting. Try again in a minute." : "No answer came back in time. Try again, or look at AI & Models to see whether the language model answers."));
     const chips = (d.sources || []).map((s) =>
       `<span class="prov-chip" style="border-color:${s.color || "#888"};color:${s.color || "#888"}">${esc(s.label || s.source_id)}${s.synthetic ? " · sim" : ""}</span>`).join("");
     box.innerHTML = `<div class="ask-answer">${mdLite(resp)}</div>
       <div class="ask-meta">
-        <div class="ask-prov">${chips || '<span class="hint">no provenance tags</span>'}</div>
-        <div class="hint">routed intent: <b>${esc(d.intent || "—")}</b></div>
+        <div class="ask-prov">${chips}</div>
+        <div class="hint">Read as a question of the kind <b>${esc(String(d.intent || "—").replace(/_/g, " "))}</b></div>
       </div>`;
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
@@ -1229,8 +1319,12 @@ async function loadAiConfig() {
   if (!state.token) { $("ai-body").innerHTML = '<p class="hint">Sign in as admin to view.</p>'; return; }
   try {
     const { body } = await api("/api/v1/admin/ai-config");
-    aiCfg = body.data || {};
+    const runs = body.data || {}, saved = runs.saved || {};
+    aiCfg = { ...runs, ...saved };
     renderAiConfig();
+    if (Object.keys(saved).length) {
+      showRecreateNotice(`Saved and waiting for a restart. Until then ${providerLabel(runs.model_provider)} answers.`);
+    }
   } catch (e) { $("ai-body").innerHTML = `<p class="err">${e.message}</p>`; }
 }
 function renderAiConfig() {
@@ -1264,7 +1358,7 @@ function renderAiConfig() {
     </div>
     <div class="ai-save">
       <button class="btn primary" id="ai-save">Save to .env</button>
-      <span class="hint">Applies after an orchestrator recreate.</span>
+      <span class="hint">Applies after a restart.</span>
     </div>`;
   renderProviderFields(c.model_provider);
   document.querySelectorAll('input[name="ai-provider"]').forEach((r) =>
@@ -1361,7 +1455,7 @@ async function saveAiConfig() {
     const { body } = await api("/api/v1/admin/env", { method: "PUT", body: JSON.stringify({ changes }) });
     if (body.success) {
       toast("AI config saved to .env", "ok");
-      showRecreateNotice("AI provider/model saved — recreate the orchestrator to apply (clients are built at boot).");
+      showRecreateNotice("Provider and model saved. Restart the service to apply them.", body.data.needs_new_containers);
     } else toast(body.error || "save failed", "err");
   } catch (e) { toast(e.message, "err"); }
 }
@@ -1443,7 +1537,7 @@ async function loadIntegrations() {
           </div>
           ${f.url ? `<div class="int-url">${esc(f.url)}</div>` : ""}
         </div>`).join("")
-      : '<p class="hint">No feeds configured (input/feeds.yaml).</p>';
+      : '<p class="hint">No feeds. They are set in <code>feeds.yaml</code>, on the Files page.</p>';
 
     const channels = d.channels || [];
     $("channels-list").innerHTML = channels.length
@@ -1530,7 +1624,7 @@ async function login(u, p) {
 function logout() {
   state.token = null; state.user = null;
   localStorage.removeItem("ds_token"); localStorage.removeItem("ds_user");
-  setAuthUI(); loadSources(); loadOverview();
+  setAuthUI(); loadSources(); reloadTab();
 }
 // Open the admin sign-in modal (optionally with a message) and focus the username field.
 function promptLogin(msg) {
@@ -1580,16 +1674,34 @@ const CAP_FIELD_FALLBACK = [
 ];
 // Long free-text fields get a full-width textarea.
 const CAP_LONG_FIELDS = new Set(["note", "answer_text", "steps", "lay_terms"]);
+// The form in a manager's words. A field the schema gains later shows with the schema's own label.
+const CAP_WORDS = {
+  lay_terms: ["Words people use to ask for it, with commas between them", "prayer room, quiet room, where can I pray"],
+  answer_text: ["The answer, as it should be given", "Lost property is kept at reception for four weeks."],
+  steps: ["What to do, step by step, with ; between the steps", "Note the room; Write to the helpdesk"],
+  location: ["Where it is", "Beside the lift on the first floor"],
+  floor: ["Floor", "1"],
+  opening_hours: ["When it is open", "Mon-Fri 09:00-16:30"],
+  note: ["Anything else people should know", "Open to all faiths. Shoes off at the door."],
+  report_to: ["Where to report it", "The reception desk"],
+  contact_email: ["Email address to write to", "reception@example.com"],
+  contact_phone: ["Telephone number to call", ""],
+  info_url: ["Web page with more about it", "https://"],
+  priority: ["How urgent it is", "LOW, MEDIUM, HIGH or URGENT"],
+  category: ["Group, for your own order", ""],
+};
+const CAP_ORDER = Object.keys(CAP_WORDS);
+const CAP_TYPE_WORDS = { InformationTopic: "Information", MaintenanceIssue: "A kind of fault", PotabilityStatement: "Whether water is safe to drink", Procedure: "How to do something", Policy: "House rule or policy", Amenity: "Something else the building offers", Facility: "Other facility" };
+const capTypeName = (t) => CAP_TYPE_WORDS[t] || String(t).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/^(.)(.*)$/, (_, a, b) => a + b.toLowerCase());
+const capCode = (name) => name.normalize("NFKD").replace(/[^A-Za-z0-9]+/g, "_").replace(/^[^A-Za-z]+|_+$/g, "").slice(0, 60);
+let capChanging = "";
 const localName = (uri) => { const s = String(uri || ""); const i = Math.max(s.lastIndexOf("#"), s.lastIndexOf("/")); return i >= 0 ? s.slice(i + 1) : s; };
 const localOk = (s) => /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(s || "");
 
 function loadOntology() {
-  loadBuildingConfig();
   loadSimStatus();
   loadCapabilities();
   loadGraphs();
-  loadDocuments();
-  loadFloorPlanFiles();
   if (answerabilityData) renderOntoCoverage(answerabilityData);
   else if (state.token) loadAnswerability();
 }
@@ -1621,7 +1733,7 @@ async function saveBuildingConfig() {
     });
     if (body.success) {
       setStatus("bldg-status", "ok", "saved ✓");
-      showRecreateNotice("Building namespace/prefix saved to building.yaml — restart the orchestrator to apply it.");
+      showRecreateNotice("Saved in building.yaml. Restart the service to apply it.");
     } else {
       setStatus("bldg-status", "bad", body.error || "save failed");
       toast(body.error || "Save failed", "err");
@@ -1636,11 +1748,11 @@ async function loadSimStatus() {
     const { body } = await api("/api/v1/admin/reindex/similarity-status");
     const d = body.data || {};
     const busy = !d.ready || d.graphdb_building || d.state === "pending" || d.state === "rebuilding";
-    const gs = d.graphdb_status ? ` · GraphDB: ${esc(d.graphdb_status)}` : "";
-    const dot = busy ? '<span class="dot warn"></span>' : '<span class="dot ok"></span>';
+    const behind = !busy && /OUTDATED/i.test(d.graphdb_status || "");
+    const dot = busy || behind ? '<span class="dot warn"></span>' : '<span class="dot ok"></span>';
     $("sim-state").innerHTML = busy
-      ? `${dot}Rebuilding — newly-added sensors/triples will be searchable shortly${gs}.`
-      : `${dot}Up to date — ask OntoSage your questions${gs}.`;
+      ? `${dot}Being made again. What was just added can be found by meaning shortly.`
+      : behind ? `${dot}The model has changed since it was made. It is made again by itself; “Rebuild now” does it at once.` : `${dot}Up to date.`;
     if ($("sim-rebuild")) $("sim-rebuild").disabled = busy;
     if (busy) { clearTimeout(loadSimStatus._t); loadSimStatus._t = setTimeout(loadSimStatus, 3000); }
   } catch (e) { $("sim-state").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
@@ -1652,33 +1764,6 @@ async function rebuildSim() {
     await api("/api/v1/admin/reindex", { method: "POST", body: JSON.stringify({ targets: ["ontology_similarity"] }) });
     toast("Rebuild started", "ok"); loadSimStatus();
   } catch (e) { toast(e.message, "err"); }
-}
-
-// ── What was read in the building's files ───────────────────────────────────────
-const READ_BACK_EFFECT = {
-  stops: "Nothing can be answered", misleads: "Answers may be wrong", narrows: "Fewer questions can be answered",
-};
-async function loadReadBack() {
-  const out = $("read-back-out");
-  if (!state.token) { out.innerHTML = '<p class="hint">Sign in as admin to view.</p>'; return; }
-  const btn = $("read-back");
-  btn.disabled = true;
-  out.innerHTML = '<p class="hint">Reading the model…</p>';
-  try {
-    const { body } = await api("/api/v1/admin/onboarding/read-back");
-    const r = body.data || {};
-    if (r.rooms === undefined) { out.innerHTML = '<p class="err">The model could not be read.</p>'; return; }
-    const rows = (r.to_put_right || []).map((f) => `<tr>
-        <td>${esc(READ_BACK_EFFECT[f.weight] || f.weight)}</td>
-        <td>${esc(f.what)}${f.for_example ? ` <span class="hint">(such as ${esc(f.for_example.join(", "))})</span>` : ""}</td>
-        <td>${esc(f.do)}</td></tr>`).join("");
-    out.innerHTML = `<p><b>${esc(r.building || "No building found")}</b>: ${r.floors} floors, ${r.rooms} rooms
-        (${r.rooms_with_a_reading} with a reading), ${r.equipment} pieces of equipment,
-        ${r.sensors_with_readings} sensors with stored readings and ${r.sensors_without} without.</p>` +
-      (rows ? `<div class="audit-scroll"><table class="audit-table"><thead><tr><th>Effect</th><th>What was found</th><th>What to do</th></tr></thead><tbody>${rows}</tbody></table></div>`
-            : '<p class="hint">Nothing to put right.</p>');
-  } catch (e) { out.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
-  finally { btn.disabled = false; }
 }
 
 async function loadCapabilities() {
@@ -1693,17 +1778,15 @@ async function loadCapabilities() {
     // lay-term or label values arrives twice. Show each subject once.
     const seen = new Set();
     const rows = raw.filter((a) => (seen.has(a.a) ? false : seen.add(a.a)));
-    $("cap-count").textContent = `${rows.length} capabilit${rows.length === 1 ? "y" : "ies"}`;
+    $("cap-count").textContent = `${rows.length} entr${rows.length === 1 ? "y" : "ies"}`;
     $("cap-list").innerHTML = rows.map((a) => {
       return `<div class="db-card">
-        <h4>${esc(a.label || "(no label)")}</h4>
-        <div class="kv"><span>id</span><span>${esc(localName(a.a))}</span></div>
-        ${a.loc ? `<div class="kv"><span>location</span><span>${esc(a.loc)}</span></div>` : ""}
-        ${a.cat ? `<div class="kv"><span>category</span><span>${esc(a.cat)}</span></div>` : ""}
-        ${a.lay ? `<div class="kv"><span>lay terms</span><span>${esc(a.lay)}</span></div>` : ""}
-        <div class="db-actions"><button class="btn small danger" data-del-cap="${esc(localName(a.a))}">Delete</button></div>
+        <h4 title="${esc(localName(a.a))}">${esc(a.label || localName(a.a))}</h4>
+        ${a.loc ? `<div class="kv"><span>where</span><span>${esc(a.loc)}</span></div>` : ""}
+        ${a.lay ? `<div class="kv"><span>asked for as</span><span>${esc(a.lay)}</span></div>` : ""}
+        <div class="db-actions"><button class="btn small" data-edit-cap="${esc(localName(a.a))}">Change</button><button class="btn small danger" data-del-cap="${esc(localName(a.a))}">Delete</button></div>
       </div>`;
-    }).join("") || '<p class="hint">No capabilities yet. Click “+ Add capability”.</p>';
+    }).join("") || '<p class="hint">Nothing yet. Press “+ Add one”.</p>';
   } catch (e) { $("cap-list").innerHTML = `<p class="err">${e.message}</p>`; }
 }
 
@@ -1722,49 +1805,68 @@ function renderCapFields() {
   // Keep what the admin already typed when they switch type.
   const prev = {};
   box.querySelectorAll("[data-cap-field]").forEach((el) => { prev[el.dataset.capField] = el.value; });
-  const fields = (capFormFields.length ? capFormFields : CAP_FIELD_FALLBACK).filter((f) => capDomainApplies(f.domain, type));
+  const at = (f) => { const i = CAP_ORDER.indexOf(f.field); return i < 0 ? 99 : i; };
+  const fields = (capFormFields.length ? capFormFields : CAP_FIELD_FALLBACK).filter((f) => capDomainApplies(f.domain, type)).sort((a, b) => at(a) - at(b));
   box.innerHTML = fields.map((f) => {
     const long = CAP_LONG_FIELDS.has(f.field);
     const val = esc(prev[f.field] || "");
     // skos:example values arrive quoted ("\"Mon-Fri 09:00-16:30\""); a placeholder shows the value.
-    const ph = esc(String(f.help || "").replace(/^\s*["“]+|["”]+\s*$/g, ""));
+    const [says, eg] = CAP_WORDS[f.field] || [f.label || f.field, String(f.help || "").replace(/^\s*["“]+|["”]+\s*$/g, "")];
+    const ph = esc(eg);
     const input = long
       ? `<textarea data-cap-field="${esc(f.field)}" rows="2" placeholder="${ph}">${val}</textarea>`
       : `<input data-cap-field="${esc(f.field)}" placeholder="${ph}" value="${val}" />`;
-    // One span for the caption: .form-grid labels are flex columns, so a bare text node and a
-    // hint span would land on separate lines.
-    return `<label class="${long ? "wide-field" : ""}"><span>${esc(f.label || f.field)} <span class="hint">· ${esc(f.domain || "Capability")}</span></span>${input}</label>`;
-  }).join("") || '<p class="hint">This type has no extra fields.</p>';
+    return `<label class="${long ? "wide-field" : ""}"><span>${esc(says)}</span>${input}</label>`;
+  }).join("");
 }
-function openCapModal() {
+async function openCapModal(name) {
   if (!state.token) return toast("Sign in as admin first", "err");
+  let held = {};
+  if (typeof name === "string") {
+    try {
+      const { body } = await api(`/api/v1/admin/capabilities/${encodeURIComponent(name)}`);
+      if (!body.success) return toast(body.error || "It could not be read", "err");
+      held = body.data;
+    } catch (e) { return toast(e.message, "err"); }
+  }
+  capChanging = held.id || "";
   $("cap-err").hidden = true;
-  $("cap-type").innerHTML = capTypes.map((t) => `<option>${esc(t)}</option>`).join("");
-  $("cap-id").value = "";
-  $("cap-label").value = "";
+  $("cap-title").textContent = capChanging ? `Change “${held.label}”` : "Add an amenity or a written answer";
+  const group = (title, of) => of.length ? `<optgroup label="${title}">${of.map((t) => `<option value="${esc(t)}">${esc(capTypeName(t))}</option>`).join("")}</optgroup>` : "";
+  const known = new Set([...(capTypesByKind.amenity || []), ...(capTypesByKind.knowledge || [])]);
+  const by = (a, b) => capTypeName(a).localeCompare(capTypeName(b));
+  $("cap-type").innerHTML = group("An answer you write", [...(capTypesByKind.knowledge || [])].sort(by)) + group("Something the building has", [...(capTypesByKind.amenity || [])].sort(by)) + group("Other", capTypes.filter((t) => !known.has(t)));
+  if (held.type) $("cap-type").value = held.type;
+  $("cap-id").value = capChanging; $("cap-id").disabled = !!capChanging;
+  $("cap-label").value = held.label || "";
   $("cap-dynamic").innerHTML = "";
   renderCapFields();
+  document.querySelectorAll("#cap-dynamic [data-cap-field]").forEach((el) => { el.value = held[el.dataset.capField] || ""; });
+  $("cap-more").hidden = !(held.more || []).length;
+  $("cap-more").textContent = `Its file also says: ${(held.more || []).join(", ")}. This stays as it is.`;
   open("cap-modal");
 }
 
 async function createCapability() {
-  const payload = { id: $("cap-id").value.trim(), type: $("cap-type").value, label: $("cap-label").value.trim() };
+  const label = $("cap-label").value.trim();
+  if (!label) return err("cap-err", "Give it a name.");
+  const payload = { id: $("cap-id").value.trim() || capCode(label), type: $("cap-type").value, label, replace: !!capChanging };
   // Send only the fields drawn for this type; the server ignores empty ones.
   document.querySelectorAll("#cap-dynamic [data-cap-field]").forEach((el) => {
     const v = el.value.trim();
     if (v) payload[el.dataset.capField] = v;
   });
-  if (!payload.id || !localOk(payload.id)) return err("cap-err", "ID must be a simple local name (letters, digits, _ . -), starting with a letter.");
-  if (!payload.label) return err("cap-err", "Label is required.");
+  if (!localOk(payload.id)) return err("cap-err", "Give it a code that starts with a letter and holds only letters, numbers and _ . -");
+  if (!payload.lay_terms && !confirm("No words to ask for it are given, so only its name will find it. Save it all the same?")) return;
   try {
     const { body } = await api("/api/v1/admin/capabilities", { method: "POST", body: JSON.stringify(payload) });
-    if (!body.success) return err("cap-err", body.error || "Failed to add capability.");
-    closeModals(); toast(`Added capability: ${localName(body.data?.subject)}`, "ok"); loadCapabilities();
+    if (!body.success) return err("cap-err", body.error || "It could not be saved.");
+    closeModals(); toast(`Saved “${label}”. It can be asked about now.`, "ok"); loadCapabilities();
   } catch (e) { err("cap-err", e.message); }
 }
 
 async function deleteCapability(name) {
-  if (!confirm(`Delete capability "${name}"?\n\nRemoved from the building's capability TTL (a backup is saved to input/.trash/ first) and re-synced, so the deletion persists across restarts.`)) return;
+  if (!confirm(`Delete “${name}”?\n\nQuestions about it will no longer be answered from it. The file as it was is kept, and Files can put it back.`)) return;
   try {
     const { body } = await api(`/api/v1/admin/capabilities/${encodeURIComponent(name)}`, { method: "DELETE" });
     toast(body.success ? `Deleted: ${name}` : (body.error || "Delete failed"), body.success ? "ok" : "err");
@@ -1776,52 +1878,68 @@ async function loadGraphs() {
   if (!state.token) { $("graph-list").innerHTML = '<p class="hint">Sign in as admin to view named graphs.</p>'; return; }
   try {
     const { body } = await api("/api/v1/admin/ontology/graphs");
-    const graphs = body.data?.graphs || {};
+    const graphs = body.data?.graphs || {}, ours = new Set(body.data?.comes_with_ontosage || []);
     const entries = Object.entries(graphs).sort((a, b) => b[1] - a[1]);
-    $("graph-list").innerHTML = entries.map(([g, n]) => {
-      const isFile = g.startsWith("urn:ontosage:ttl:");
+    // A register's graph is made from its document: it is changed, or taken out, on Records.
+    const register = (g) => (g.match(/documents\/([^/]+)$/) || [])[1];
+    const card = ([g, n]) => {
+      const name = g.startsWith("urn:ontosage:ttl:") ? g.slice(17) : register(g) || g;
+      const act = ours.has(g) ? "" : register(g)
+        ? '<button class="btn small" data-goto="records">Open Records</button>'
+        : `<button class="btn small danger" data-drop-graph="${esc(g)}">Take out</button>`;
       return `<div class="db-card">
-        <h4 class="onto-guri">${esc(g)}</h4>
-        <div class="kv"><span>triples</span><span>${Number(n).toLocaleString()}</span>${isFile ? '<span class="src-badge custom" title="Backed by an input/ file">file</span>' : ""}</div>
-        <div class="db-actions"><button class="btn small danger" data-drop-graph="${esc(g)}">Drop</button></div>
+        <h4 class="onto-guri" title="${esc(g)}">${esc(name)}</h4>
+        <div class="kv"><span>statements</span><span>${Number(n).toLocaleString()}</span></div>
+        ${act ? `<div class="db-actions">${act}</div>` : ""}
       </div>`;
-    }).join("") || '<p class="hint">No named graphs found (GraphDB empty or unreachable).</p>';
+    };
+    const own = entries.filter(([g]) => !ours.has(g)), shared = entries.filter(([g]) => ours.has(g));
+    $("graph-list").innerHTML = own.map(card).join("") || '<p class="hint">Nothing of this building is loaded yet. Make its model on “Model from lists”, or add a .ttl on Files.</p>';
+    $("graph-shared").innerHTML = shared.length ? `<details><summary>What comes with OntoSage (${shared.length}): Brick and the words every building model is written with</summary><div class="db-list">${shared.map(card).join("")}</div></details>` : "";
   } catch (e) { $("graph-list").innerHTML = `<p class="err">${e.message}</p>`; }
 }
 
 async function dropGraph(uri) {
-  const isFile = uri.startsWith("urn:ontosage:ttl:");
-  const extra = isFile ? "\n\nIts input/ file is moved to input/.trash/ (reversible) so the drop survives a restart." : "\n\nThis removes the triples from GraphDB only.";
-  if (!confirm(`Drop named graph:\n${uri}${extra}`)) return;
+  const isFile = uri.startsWith("urn:ontosage:ttl:"), name = isFile ? uri.slice(17) : uri;
+  const extra = isFile ? "Questions about what only this file says will no longer be answered. The file is kept, and Files can put it back." : "It is kept in no file, so it cannot be put back.";
+  if (!confirm(`Take out ${name}?\n\n${extra}`)) return;
   try {
     const { body } = await api(`/api/v1/admin/ontology/graphs/${encodeURIComponent(uri)}`, { method: "DELETE" });
-    toast(body.data?.dropped ? `Dropped: ${uri}` : (body.error || "Drop failed"), body.data?.dropped ? "ok" : "err");
+    toast(body.data?.dropped ? `Taken out: ${name}` : (body.detail || body.error || "It could not be taken out"), body.data?.dropped ? "ok" : "err");
     loadGraphs();
   } catch (e) { toast(e.message, "err"); }
 }
 
 async function validateOntoTtl() {
-  const ttl = $("onto-ttl").value.trim();
+  const ttl = $("onto-ttl").value.trim(); const graph_uri = $("onto-graph").value.trim();
   if (!ttl) return toast("Paste some Turtle first", "err");
+  ontoSaid("", "Checking…");
   try {
-    const { body } = await api("/api/v1/admin/ontology/validate", { method: "POST", body: JSON.stringify({ ttl }) });
-    if (body.success) toast(`Valid — ${body.data?.triple_count} triples, ${Object.keys(body.data?.prefixes || {}).length} prefixes`, "ok");
-    else toast(body.error || body.data?.error || "Invalid Turtle", "err");
-  } catch (e) { toast(e.message, "err"); }
+    const { body } = await api("/api/v1/admin/ontology/validate", { method: "POST", body: JSON.stringify({ ttl, graph_uri }) });
+    if (body.success) ontoSaid("ok", `This can be uploaded: ${body.data?.triple_count} statements.`);
+    else ontoSaid("bad", body.error || body.data?.error || "This is not Turtle that can be read.");
+  } catch (e) { ontoSaid("bad", e.message); }
+}
+// What a check or an upload said stays on the page: a line number is needed while it is put right.
+function ontoSaid(kind, text) {
+  const el = $("onto-said");
+  el.className = `onto-said ${kind}`; el.textContent = text; el.hidden = !text;
 }
 
 async function uploadOntoTtl() {
   if (!state.token) return toast("Sign in as admin first", "err");
   const ttl = $("onto-ttl").value.trim(); const graph_uri = $("onto-graph").value.trim();
   if (!ttl || !graph_uri) return toast("Named graph and Turtle are both required", "err");
-  setStatus("onto-upload-status", "warn", "uploading…");
+  ontoSaid("", "Uploading…");
   try {
     const { body } = await api("/api/v1/admin/ontology/upload", { method: "POST", body: JSON.stringify({ ttl, graph_uri }) });
     if (body.success) {
-      const persisted = body.data?.persisted ? ` · saved to ${localName(body.data?.file || "")}` : " · GraphDB only";
-      setStatus("onto-upload-status", "ok", "uploaded ✓"); toast(`Uploaded${persisted}`, "ok"); loadGraphs();
-    } else { setStatus("onto-upload-status", "bad", "failed"); toast(body.error || "Upload failed", "err"); }
-  } catch (e) { setStatus("onto-upload-status", "bad", "failed"); toast(e.message, "err"); }
+      const file = localName(body.data?.file || "");
+      ontoSaid("ok", body.data?.persisted ? `Uploaded, and saved as ${file}.`
+        : "Uploaded to the graph database only. No file was written, so it is lost when that database is made anew.");
+      loadGraphs();
+    } else ontoSaid("bad", body.error || "It could not be uploaded.");
+  } catch (e) { ontoSaid("bad", e.message); }
 }
 
 async function runSparql() {
@@ -1848,113 +1966,12 @@ async function apiUpload(path, formData) {
   return { status: res.status, body };
 }
 
-async function loadDocuments() {
-  const box = $("doc-list"); if (!box) return;
-  try {
-    const { body } = await api("/api/v1/admin/documents");
-    const items = body.data?.documents || [];
-    // indexed: true / false / null (index unreadable). A file that is not indexed answers
-    // nothing, so say so instead of listing it like one that does (BUG-1694).
-    const idx = (d) => d.indexed === true
-      ? '<span class="src-badge real" title="Has chunks in the document index — answerable">indexed</span>'
-      : d.indexed === false
-        ? '<span class="src-badge sim" title="No chunks in the document index yet — a PDF with no text layer (scanned) is never indexed">not indexed</span>'
-        : "";
-    box.innerHTML = items.length
-      ? items.map((d) => `<div class="db-row"><span>📄 ${esc(d.filename)}</span>${idx(d)}<span class="hint">${(d.bytes / 1024).toFixed(1)} KB</span><button class="btn tiny ghost" data-del-doc="${esc(d.filename)}">Delete</button></div>`).join("")
-      : '<p class="hint">No documents yet — upload a .md / .txt / .pdf policy or manual.</p>';
-  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
-}
-
-async function uploadDocument() {
-  if (!state.token) return toast("Sign in as admin first", "err");
-  const f = $("doc-file").files[0];
-  if (!f) return toast("Choose a .md / .txt / .pdf file first", "err");
-  setStatus("doc-upload-status", "warn", "uploading…");
-  const fd = new FormData(); fd.append("file", f);
-  try {
-    const { body } = await apiUpload("/api/v1/admin/documents/upload", fd);
-    if (body.success) {
-      setStatus("doc-upload-status", "warn", "uploaded · indexing…");
-      $("doc-file").value = ""; loadDocuments();
-      watchReindexJob(body.data?.reindex_job_id, body.data?.filename);
-    } else { setStatus("doc-upload-status", "bad", "failed"); toast(body.error || "Upload failed", "err"); }
-  } catch (e) { setStatus("doc-upload-status", "bad", "failed"); toast(e.message, "err"); }
-}
-
-// Follow the document reindex job an upload or delete started, and report what it did.
-// The console used to stop at "uploaded", which read as success while every job was failing
-// (BUG-1694). Gives up after ~2 minutes; the list still shows each file's index state.
-async function watchReindexJob(jobId, filename) {
-  if (!jobId) { loadDocuments(); return; }
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 2000));
-    let job;
-    try { job = (await api(`/api/v1/admin/reindex/${encodeURIComponent(jobId)}`)).body?.data || {}; }
-    catch (_) { continue; }
-    if (!job.finished_at) continue;
-    const r = (job.results || {}).documents || {};
-    if (job.status !== "done" || r.error) {
-      setStatus("doc-upload-status", "bad", `indexing failed: ${esc(String(r.error || job.error || "unknown")).slice(0, 80)}`);
-    } else if (filename && (r.indexed_files || []).includes(filename)) {
-      setStatus("doc-upload-status", "ok", `indexed ✓ · ${r.chunks ?? "?"} chunk(s)`);
-      toast(`${filename} is indexed and answerable`, "ok");
-    } else if (filename) {
-      setStatus("doc-upload-status", "warn", "uploaded, but no text was indexed (a scanned PDF has no text layer)");
-    } else {
-      setStatus("doc-upload-status", "ok", "index updated ✓");
-    }
-    loadDocuments();
-    return;
-  }
-  setStatus("doc-upload-status", "warn", "still indexing — refresh later");
-}
-
-async function deleteDocument(name) {
-  if (!confirm(`Delete document "${name}"?`)) return;
-  try {
-    const { body } = await api(`/api/v1/admin/documents/${encodeURIComponent(name)}`, { method: "DELETE" });
-    if (body.success) { toast(`Deleted ${name}`, "ok"); loadDocuments(); watchReindexJob(body.data?.reindex_job_id, null); }
-    else toast(body.error || "Delete failed", "err");
-  } catch (e) { toast(e.message, "err"); }
-}
-
-async function loadFloorPlanFiles() {
-  const box = $("fp-list"); if (!box) return;
-  try {
-    const { body } = await api("/api/v1/admin/floor-plans/files");
-    const items = body.data?.floor_plans || [];
-    box.innerHTML = items.length
-      ? items.map((d) => `<div class="db-row"><span>🗺️ ${esc(d.filename)}</span><span class="hint">${(d.bytes / 1024).toFixed(1)} KB</span></div>`).join("")
-      : '<p class="hint">No floor plans yet — upload a PDF or DWG per floor.</p>';
-  } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
-}
-
-async function uploadFloorPlan() {
-  if (!state.token) return toast("Sign in as admin first", "err");
-  const f = $("fp-file").files[0];
-  const floor = $("fp-floor").value.trim();
-  if (!f) return toast("Choose a PDF / DWG file first", "err");
-  if (floor === "") return toast("Enter the floor number", "err");
-  setStatus("fp-upload-status", "warn", "uploading…");
-  const fd = new FormData(); fd.append("file", f); fd.append("floor", floor);
-  const label = $("fp-label").value.trim(); if (label) fd.append("label", label);
-  try {
-    const { body } = await apiUpload("/api/v1/admin/floor-plans/upload", fd);
-    if (body.success) {
-      const m = body.data?.manifest || {};
-      setStatus("fp-upload-status", "ok", "ingested ✓");
-      toast(`Uploaded ${body.data?.filename}${m.spaces ? ` · ${m.spaces} spaces` : ""}`, "ok");
-      $("fp-file").value = ""; loadFloorPlanFiles();
-    } else { setStatus("fp-upload-status", "bad", "failed"); toast(body.error || "Upload failed", "err"); }
-  } catch (e) { setStatus("fp-upload-status", "bad", "failed"); toast(e.message, "err"); }
-}
-
 function setStatus(id, kind, text) { const el = $(id); if (el) el.innerHTML = kind ? `<span class="dot ${kind}"></span>${text}` : ""; }
 
 function closeModals() { document.querySelectorAll(".modal-backdrop").forEach((m) => (m.hidden = true)); }
 function err(id, msg) { $(id).textContent = msg; $(id).hidden = false; }
 
+$("menu-btn").addEventListener("click", () => openMenu(!document.querySelector(".sidebar").classList.contains("open")));
 $("nav").addEventListener("click", (e) => { const b = e.target.closest(".nav-item"); if (b) switchTab(b.dataset.tab); });
 document.addEventListener("click", (e) => {
   const t = e.target;
@@ -1972,7 +1989,7 @@ document.addEventListener("click", (e) => {
   if (t.dataset.dataDb) showDataPreview(t.dataset.dataDb, t.dataset.table);
   if (t.dataset.delDb) deleteDatabaseConn(t.dataset.delDb);
   if (t.dataset.delCap) deleteCapability(t.dataset.delCap);
-  if (t.dataset.delDoc) deleteDocument(t.dataset.delDoc);
+  if (t.dataset.editCap) openCapModal(t.dataset.editCap);
   if (t.dataset.dropGraph) dropGraph(t.dataset.dropGraph);
   if (t.classList.contains("mode-tab")) setSensorMode(t.dataset.mode);
   // Resolve through ancestors: a tile's clickable area contains child nodes (icon,
@@ -1999,7 +2016,7 @@ document.addEventListener("change", (e) => {
 
 $("login-btn").addEventListener("click", () => { if (state.user) return logout(); $("login-err").hidden = true; open("login-modal"); });
 $("do-login").addEventListener("click", async () => {
-  try { await login($("u").value.trim(), $("p").value); closeModals(); setAuthUI(); toast("Signed in", "ok"); loadSources(); loadOverview(); }
+  try { await login($("u").value.trim(), $("p").value); closeModals(); setAuthUI(); toast("Signed in", "ok"); loadSources(); reloadTab(); }
   catch (e) { err("login-err", e.message); }
 });
 $("refresh-src").addEventListener("click", loadSources);
@@ -2033,12 +2050,9 @@ $("refresh-graphs").addEventListener("click", loadGraphs);
 $("onto-validate").addEventListener("click", validateOntoTtl);
 $("onto-upload").addEventListener("click", uploadOntoTtl);
 $("onto-run").addEventListener("click", runSparql);
-$("doc-upload")?.addEventListener("click", uploadDocument);
-$("fp-upload")?.addEventListener("click", uploadFloorPlan);
 $("bldg-save").addEventListener("click", saveBuildingConfig);
 $("sim-rebuild").addEventListener("click", rebuildSim);
 $("sim-refresh").addEventListener("click", loadSimStatus);
-$("read-back").addEventListener("click", loadReadBack);
 $("refresh-health").addEventListener("click", loadHealth);
 $("health-auto").addEventListener("change", (e) => toggleHealthAuto(e.target.checked));
 $("theme-btn").addEventListener("click", toggleTheme);
@@ -2046,7 +2060,7 @@ $("help-btn").addEventListener("click", () => switchTab("guide"));
 $("add-user").addEventListener("click", () => {
   if (!state.token) return toast("Sign in first", "err");
   $("user-err").hidden = true;
-  $("nu-role").innerHTML = (allRoles.length ? allRoles : ["readonly", "occupant", "operator", "analyst", "facility_manager", "admin"]).map((r) => `<option>${r}</option>`).join("");
+  $("nu-role").innerHTML = (allRoles.length ? allRoles : ["readonly", "occupant", "operator", "analyst", "facility_manager", "admin"]).map((r) => `<option value="${esc(r)}"${r === "occupant" ? " selected" : ""}>${esc(roleName(r))}</option>`).join("");
   open("user-modal");
 });
 $("do-user").addEventListener("click", createUser);
@@ -2072,19 +2086,22 @@ $("wiz-again").addEventListener("click", () => {
 $("wiz-finish").addEventListener("click", () => loadDatabases());
 document.querySelectorAll('input[name="wiz-src"]').forEach((r) => r.addEventListener("change", wizSyncSrc));
 $("apply-close").addEventListener("click", hideNotice);
-// apply-notice buttons (delegated): Copy the recreate command / Restart service
+// apply-notice buttons (delegated): Copy the command / Restart service
 document.addEventListener("click", (e) => {
   const t = e.target;
-  if (t.dataset && t.dataset.copy !== undefined) { navigator.clipboard?.writeText(RECREATE_CMD); toast("Copied recreate command", "ok"); }
+  if (t.dataset && t.dataset.copy !== undefined) { navigator.clipboard?.writeText(RECREATE_CMD); toast("Copied", "ok"); }
   if (t.dataset && t.dataset.restart !== undefined) restartOrchestrator();
 });
 
-closeModals(); // clear any stale / bfcache-restored open modal on first paint
-setAuthUI();
-loadSources();
-renderAskSuggestions();
-loadOverview();
-ensureAdminSession(); // validate the stored session; prompt admin sign-in if absent/expired
+// Once building.js, which adds pages of its own, has run too.
+document.addEventListener("DOMContentLoaded", () => {
+  closeModals(); // clear any stale / bfcache-restored open modal on first paint
+  setAuthUI();
+  loadSources();
+  renderAskSuggestions();
+  if (currentTab === "overview") loadOverview();
+  ensureAdminSession(); // validate the stored session; prompt admin sign-in if absent/expired
+});
 // A page restored from the back/forward cache keeps its old DOM (a modal may be open) and a
 // possibly-expired token — re-sync on show so an operator never lands on a stale modal.
 window.addEventListener("pageshow", (e) => { if (e.persisted) { closeModals(); ensureAdminSession(); } });

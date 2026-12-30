@@ -116,6 +116,16 @@ def test_nothing_that_exists_is_written_over(clone):
     assert mine.read_text(encoding="utf-8").endswith("# mine\n")
 
 
+def test_the_building_in_use_is_not_made_a_second_time(clone, monkeypatch, capsys):
+    new.create(clone, VALUES)
+    use.switch(clone, "millhouse")
+    monkeypatch.setattr(new, "REPO", clone)
+    with pytest.raises(SystemExit):
+        new.main(["millhouse", "--name", "Mill House", "--timezone", "America/New_York"])
+    assert "in use now" in capsys.readouterr().err
+    assert not (clone / "millhouse").exists()
+
+
 def test_the_example_model_is_a_model_with_nothing_to_put_right(clone):
     """What a manager copies from must itself be read in full."""
     import asyncio
@@ -209,15 +219,18 @@ def test_what_a_new_building_is_made_of_is_in_the_repository():
 
 def test_no_password_is_left_at_the_one_everybody_can_read(clone):
     """The system would not start on two of them, and only a container's log said which."""
-    example = {k: v for k, v in use._settings(ROOT / ".env.example").items() if v}
+    example = {k: v for k, v in use.settings_of(ROOT / ".env.example").items() if v}
     (clone / ".env.example").write_text(
         (ROOT / ".env.example").read_text(encoding="utf-8"), encoding="utf-8"
     )
     new.create(clone, VALUES)
-    held = use._settings(clone / ".env.millhouse")
+    held = use.settings_of(clone / ".env.millhouse")
     assert len({held[k] for k in new._OUR_OWN}) == len(new._OUR_OWN)
     assert not [k for k in new._OUR_OWN if len(held[k]) < 24 or held[k] == example.get(k)]
     assert held["ADMIN_USERNAME"] == "admin"
+    # One account opens the console and the chat, whoever opens the chat first.
+    assert held["OPENWEBUI_ADMIN_PASSWORD"] == held["ADMIN_PASSWORD"]
+    assert "@" in held["OPENWEBUI_ADMIN_EMAIL"]
 
 
 def test_what_only_the_buildings_people_know_is_named(clone):
@@ -232,13 +245,69 @@ def test_what_only_the_buildings_people_know_is_named(clone):
     def left():
         return [s.split(",")[0] for s in use.still_to_set(env, folder, clone / ".env.example")]
 
-    assert left() == ["MYSQL_PASSWORD", "HOSTED_LLM_API_KEY"]
-    filled = env.read_text(encoding="utf-8").replace("change-me", "s3cret-of-ours")
-    env.write_text(filled.replace("PROVIDER=hosted", "PROVIDER=local"), encoding="utf-8")
-    assert left() == []
+    assert left() == []  # it starts as it is: its own store, and a model on this computer
+    made = env.read_text(encoding="utf-8")
+    env.write_text(made.replace("PROVIDER=local", "PROVIDER=hosted"), encoding="utf-8")
+    assert left() == ["HOSTED_LLM_API_KEY"]
+    env.write_text(made, encoding="utf-8")
     registry = "databases:\n  bms:\n    password: ${PG_PASSWORD}\n    # password: ${OLD_PASSWORD}\n"
     (folder / "database_registry.yaml").write_text(registry, encoding="utf-8")
+    assert left() == []  # storage.databases of building.yaml says which of them are used
+    about = folder / "building.yaml"
+    listed = about.read_text(encoding="utf-8").replace("    - readings\n", "    - bms\n")
+    about.write_text(listed, encoding="utf-8")
     assert left() == ["PG_PASSWORD"]
+
+
+def test_a_building_that_came_with_the_repository_is_used_with_one_command(clone):
+    """Its fifteen passwords had to be thought of and typed into a copy of a template."""
+    (clone / "bldg7").mkdir()
+    (clone / "bldg7" / "building.yaml").write_text("building_id: bldg7\n", encoding="utf-8")
+    (clone / "docker-compose.bldg7.yml").write_text("services: {}\n", encoding="utf-8")
+    template = clone / ".env7.example"
+    template.write_text(
+        "BUILDING_ID=bldg7\nMODEL_PROVIDER=hosted\nSECRET_KEY=CHANGE-ME-random\n"
+        "MYSQL_HOST=host.docker.internal\nMYSQL_PASSWORD=CHANGE-ME-too   # a remark\n",
+        encoding="utf-8",
+    )
+    left = use.still_to_set(template, clone / "bldg7", clone / ".env.example")
+    assert {s.split(",")[0] for s in left} >= {"SECRET_KEY", "MYSQL_PASSWORD"}
+    said = " ".join(use._first_settings(clone, "bldg7", False))
+    held = use.settings_of(clone / ".env7")
+    assert "MYSQL_PASSWORD" in said and "CHANGE-ME" not in " ".join(held.values())
+    assert len(held["SECRET_KEY"]) >= 24 and held["SECRET_KEY"] != held["MYSQL_PASSWORD"]
+    assert held["OPENWEBUI_ADMIN_EMAIL"] in said
+    assert (held["MODEL_PROVIDER"], held["AGENT_FIRST_ENABLED"]) == ("local", "true")
+    assert use._first_settings(clone, "bldg7", False) == []  # made once, and never written over
+    assert "bldg7 -> input" in use.switch(clone, "bldg7")
+
+
+def test_the_language_model_of_this_computer_is_taken_over(clone):
+    """Every new building asked for the key that the one beside it already had."""
+    example = "MODEL_PROVIDER=hosted\nHOSTED_LLM_API_KEY=your-key-here\nHOSTED_LLM_MODEL=m0\n"
+    (clone / ".env.example").write_text(example + "OLLAMA_MODEL=small\n", encoding="utf-8")
+    here = "MODEL_PROVIDER=hosted\nHOSTED_LLM_API_KEY=k-1\nHOSTED_LLM_MODEL=m1\nSECRET_KEY=theirs\n"
+    (clone / ".env2").write_text("BUILDING_ID=bldg2\n" + here, encoding="utf-8")
+    for old in (".env2.before", ".env.bak"):  # a copy is not what is in use
+        (clone / old).write_text(
+            "BUILDING_ID=bldg2\n" + here.replace("k-1", "old"), encoding="utf-8"
+        )
+    new.create(clone, VALUES)
+    held = use.settings_of(clone / ".env.millhouse")
+    assert (held["HOSTED_LLM_API_KEY"], held["HOSTED_LLM_MODEL"]) == ("k-1", "m1")
+    assert held["SECRET_KEY"] != "theirs" and held["OLLAMA_MODEL"] == "small"
+    assert held["BUILDING_ID"] == "millhouse"
+
+
+def test_readings_have_somewhere_to_go_from_the_first_start(clone):
+    """A new building needed a database server of its own before anything could be loaded."""
+    import yaml
+
+    new.create(clone, VALUES)
+    text = (clone / "millhouse" / "database_registry.yaml").read_text(encoding="utf-8")
+    store = yaml.safe_load(text)["databases"]["readings"]
+    assert store["type"] == "postgresql" and store["database"] == "millhouse_readings"
+    assert "POSTGRES_USER_HOST" in store["host"] and store["table"]
 
 
 @pytest.mark.parametrize("building", ["bldg1", "bldg2", "bldg3"])
@@ -250,3 +319,14 @@ def test_the_readings_may_be_on_another_computer(building):
     given = yaml.safe_load(text)["services"]["orchestrator"]["environment"]
     for name in ("MYSQL_HOST", "MYSQL_PORT", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_DATABASE"):
         assert [g for g in given if g.startswith(f"{name}=${{{name}:-")], name
+
+
+def test_a_timezone_is_known_where_python_has_no_list_of_them(monkeypatch):
+    """Python for Windows comes without one, and the first command refused every timezone."""
+    import zoneinfo
+
+    monkeypatch.setattr(zoneinfo, "available_timezones", lambda: set())
+    assert new.is_timezone("Europe/London") and new.is_timezone("America/Argentina/Buenos_Aires")
+    assert new.is_timezone("UTC") and not new.is_timezone("London time")
+    monkeypatch.setattr(zoneinfo, "available_timezones", lambda: {"Europe/London"})
+    assert new.is_timezone("Europe/London") and not new.is_timezone("Europe/Lodnon")

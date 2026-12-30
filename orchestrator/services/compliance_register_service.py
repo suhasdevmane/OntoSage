@@ -139,8 +139,8 @@ class ComplianceRegisterService:
                 )
                 if for_admin:
                     text += (
-                        " Upload the register as ComplianceCheck triples (admin portal → "
-                        "Ontology → upload) and these questions unlock."
+                        " An administrator adds the checks and their due dates on the console's "
+                        "Records page, and then these questions have an answer."
                     )
                 return {"success": False, "kind": kind, "formatted_response": text}
             return result
@@ -191,12 +191,14 @@ class ComplianceRegisterService:
             return 0
 
     async def _overdue(self, question: str, now: datetime) -> Dict[str, Any]:
+        # A check that is due today is not late until tomorrow: a register gives the day.
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
         q = (
             "SELECT ?c ?label ?due ?role WHERE {\n"
             + self._base_where(
                 f'  ?c <{_ONTOSAGE}recordStatus> "open" .\n'
                 f"  FILTER NOT EXISTS {{ ?c <{_ONTOSAGE}completedDate> ?any }}\n"
-                f'  FILTER (?due < "{now.strftime(_FMT)}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)\n'
+                f'  FILTER (?due < "{today.strftime(_FMT)}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)\n'
             )
             + "} ORDER BY ?due"
         )
@@ -242,12 +244,13 @@ class ComplianceRegisterService:
     async def _due_soon(self, question: str, now: datetime) -> Dict[str, Any]:
         days = _horizon_days(question)
         until = now + timedelta(days=days)
+        today = now.replace(hour=0, minute=0, second=0, microsecond=0)
         q = (
             "SELECT ?c ?label ?due ?role WHERE {\n"
             + self._base_where(
                 f'  ?c <{_ONTOSAGE}recordStatus> "open" .\n'
                 f"  FILTER NOT EXISTS {{ ?c <{_ONTOSAGE}completedDate> ?any }}\n"
-                f'  FILTER (?due >= "{now.strftime(_FMT)}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)\n'
+                f'  FILTER (?due >= "{today.strftime(_FMT)}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)\n'
                 f'  FILTER (?due <= "{until.strftime(_FMT)}"^^<http://www.w3.org/2001/XMLSchema#dateTime>)\n'
             )
             + "} ORDER BY ?due"

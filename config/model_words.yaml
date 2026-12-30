@@ -1,0 +1,121 @@
+# What people write in a list of rooms, equipment or sensors, and the Brick class it means.
+#
+# The console's "Model from tables" page turns three lists into a building's model
+# (orchestrator/services/model_tables.py). A word that is not here may still be the name of a
+# Brick class, written as people write it ("exhaust fan" for Exhaust_Fan), and the class name
+# itself always works. Add a line here for a word that people in many buildings use; nothing in
+# this file belongs to one building.
+#
+# rooms and equipment:  <class>: [words], a Brick class unless it says rec: before it
+# sensors:              <Brick class>: {words: [...], unit: the unit when the list states none}
+
+rooms:
+  Office: [office, offices]
+  Private_Office: [private office, single office, cellular office]
+  Shared_Office: [shared office, team office]
+  Open_Office: [open office, open plan, open plan office, workspace]
+  Conference_Room: [meeting room, meeting, conference room, seminar room, boardroom, board room]
+  Auditorium: [auditorium, theatre, theater, lecture theatre, lecture hall, lecture room, lecture theater]
+  rec:Classroom: [classroom, class room, teaching room, training room]
+  Laboratory: [laboratory, lab, computer lab, teaching lab, research lab]
+  Library: [library, reading room]
+  Break_Room: [break room, common room, staff room, social space, lounge]
+  Office_Kitchen: [kitchen, kitchenette, tea point, pantry]
+  Cafeteria: [cafe, canteen, cafeteria, restaurant, coffee shop]
+  Restroom: [toilet, toilets, wc, restroom, washroom, bathroom, accessible toilet]
+  Shower: [shower, showers]
+  Reception: [reception, front desk]
+  Lobby: [lobby, foyer, entrance, entrance hall, atrium]
+  Hallway: [corridor, hallway, passage, circulation]
+  Staircase: [stair, stairs, staircase, stairwell]
+  Elevator_Shaft: [lift shaft, elevator shaft]
+  Server_Room: [server room, comms room, it room, data room]
+  Electrical_Room: [electrical room, switch room, riser]
+  Mechanical_Room: [plant room, plantroom, mechanical room, boiler room]
+  Storage_Room: [store room, store, storage, storage room, cupboard]
+  Janitor_Room: [cleaner's room, cleaners store, janitor room]
+  First_Aid_Room: [first aid room, medical room]
+  Prayer_Room: [prayer room, quiet room, multi-faith room, faith room]
+  Exercise_Room: [gym, fitness room, exercise room]
+  Workshop: [workshop, makerspace]
+  Loading_Dock: [loading bay, loading dock]
+  Parking_Level: [car park, parking]
+  Room: [room, other, space]
+
+equipment:
+  Air_Handling_Unit: [air handling unit, ahu, air handler]
+  Fan_Coil_Unit: [fan coil unit, fcu, fan coil]
+  Variable_Air_Volume_Box: [VAV box, vav]
+  Boiler: [boiler]
+  Chiller: [chiller]
+  Heat_Pump: [heat pump]
+  Cooling_Tower: [cooling tower]
+  Pump: [pump]
+  Exhaust_Fan: [extract fan, exhaust fan]
+  Fan: [fan]
+  Radiator: [radiator]
+  Water_Heater: [water heater, calorifier]
+  Elevator: [lift, elevator]
+  Building_Electrical_Meter: [main electricity meter, main electric meter, incoming electricity meter]
+  Electrical_Meter: [electricity meter, electric meter, submeter, sub-meter, energy meter]
+  Building_Water_Meter: [main water meter]
+  Water_Meter: [water meter]
+  Building_Gas_Meter: [main gas meter]
+  Gas_Meter: [gas meter]
+  Thermal_Power_Meter: [heat meter]
+  PV_Panel: [solar panels, solar panel, pv, pv array, photovoltaic]
+  Battery: [battery]
+  Emergency_Generator: [generator, standby generator]
+  Electric_Vehicle_Charging_Station: [ev charger, car charger, charging point]
+  Weather_Station: [weather station]
+  Luminaire: [light, lights, luminaire]
+  Fire_Alarm_Control_Panel: [fire panel, fire alarm panel]
+  Automated_External_Defibrillator: [defibrillator, aed]
+  Thermostat: [thermostat]
+  Equipment: [equipment, other]
+
+sensors:
+  Zone_Air_Temperature_Sensor: {words: [temperature, room temperature, air temperature, temp], unit: "°C"}
+  Relative_Humidity_Sensor: {words: [humidity, relative humidity, rh], unit: "%"}
+  CO2_Level_Sensor: {words: [CO2, carbon dioxide, co2 level], unit: ppm}
+  PM2.5_Level_Sensor: {words: [PM2.5, pm25, fine particles], unit: "µg/m³"}
+  PM10_Level_Sensor: {words: [PM10], unit: "µg/m³"}
+  TVOC_Level_Sensor: {words: [TVOC, voc, volatile organic compounds], unit: ppb}
+  Illuminance_Sensor: {words: [light level, illuminance, lux, brightness], unit: lux}
+  Occupancy_Count_Sensor: {words: [number of people, people, people count, occupancy count, head count, headcount], unit: ""}
+  Occupancy_Sensor: {words: [occupancy, presence], unit: ""}
+  Motion_Sensor: {words: [motion, movement, pir], unit: ""}
+  Outside_Air_Temperature_Sensor: {words: [outside temperature, outdoor temperature, external temperature], unit: "°C"}
+  Outside_Air_Humidity_Sensor: {words: [outside humidity, outdoor humidity], unit: "%"}
+  Supply_Air_Temperature_Sensor: {words: [supply air temperature, supply temperature], unit: "°C"}
+  Return_Air_Temperature_Sensor: {words: [return air temperature, return temperature], unit: "°C"}
+  Supply_Air_Flow_Sensor: {words: [air flow, airflow, supply air flow], unit: L/s}
+  Hot_Water_Supply_Temperature_Sensor: {words: [hot water temperature, flow temperature], unit: "°C"}
+  Electrical_Energy_Usage_Sensor: {words: [electricity, energy, electrical energy, electricity use, energy use, kwh], unit: kWh}
+  Electric_Power_Sensor: {words: [power, electrical power, electricity demand, demand], unit: kW}
+  Water_Usage_Sensor: {words: [water, water use, water consumption, water volume], unit: "m³"}
+  Water_Flow_Sensor: {words: [water flow, water flow rate], unit: L/min}
+  Natural_Gas_Usage_Sensor: {words: [gas, gas use, gas consumption], unit: "m³"}
+  Damper_Position_Sensor: {words: [damper position, damper], unit: "%"}
+  Valve_Position_Sensor: {words: [valve position, valve], unit: "%"}
+  On_Off_Status: {words: ["on/off", "on off", running, run status], unit: ""}
+  Fault_Status: {words: [fault, alarm, fault status], unit: ""}
+
+# A unit as people write it, and its name in the QUDT vocabulary. One that is not here is kept as it
+# is written, when the system knows it.
+units:
+  "°C": DEG_C
+  "°F": DEG_F
+  "%": PERCENT
+  ppm: PPM
+  ppb: PPB
+  lux: LUX
+  kWh: KiloW-HR
+  kW: KiloW
+  W: W
+  "m³": M3
+  L/s: L-PER-SEC
+  L/min: L-PER-MIN
+  "m³/h": M3-PER-HR
+  Pa: PA
+  "µg/m³": MicroGM-PER-M3

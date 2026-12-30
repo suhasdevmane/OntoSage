@@ -40,15 +40,12 @@ Ask a follow-up — *"and what about humidity there?"* — and it remembers you 
 
 ## Prerequisites
 
-> **`docker compose up -d` is the design goal, and it is not yet the whole truth.** Where a
-> host dependency exists, it belongs here rather than in a newcomer's afternoon.
-
 | What | Why | How to check |
 |---|---|---|
-| **Docker Desktop / Engine + Compose v2** | Every service except MySQL runs in compose | `docker compose version` |
-| **MySQL on the HOST, port 3306, database `sensordb`** | The compose MySQL service is **commented out**; the orchestrator reaches the host via `host.docker.internal:3306`. Without it every time-series answer returns no rows while the graph answers normally — which reads as a data gap rather than a missing prerequisite | `mysql -h 127.0.0.1 -P 3306 -e "SHOW DATABASES"` |
-| **A language model — one of three** | The model reads the question and writes the reply; it never does the arithmetic. **Hosted gateway** (the default in `.env.example`): an OpenAI-compatible GPU server running `gpt-oss:20b`, reachable on the Cardiff VPN, needs `HOSTED_LLM_API_KEY`. **Local**: Ollama on the host, port 11434, the same model, about 16 GB of GPU memory so it sits entirely on the GPU (CPU works, roughly six times slower). **OpenAI**: an API key, and it costs money | hosted: `curl <HOSTED_LLM_BASE_URL>/models` · local: `curl -s http://127.0.0.1:11434/api/tags` |
-| **`.env`** | Copy `.env.example`, choose `MODEL_PROVIDER`, supply that provider's key, and set the four values `STRICT_SECRETS` refuses to boot on: `MYSQL_PASSWORD`, `POSTGRES_USER_PASSWORD`, `GRAPHDB_PASSWORD`, `SECRET_KEY` | the orchestrator refuses to start and names the offender |
+| **Docker Desktop / Engine + Compose v2** | Every service runs in compose. For the three buildings in this repository, the database with their readings does not (next row) | `docker compose version` |
+| **Python 3.9 or later** | For the scripts that make and switch a building's folder and its settings, the file `.env`. They need no packages | `python --version` |
+| **MySQL on the host, port 3306**, for `bldg1`, `bldg2` and `bldg3` only | Their readings are kept there, and the orchestrator reaches it through `host.docker.internal:3306`. Without it every question about readings returns no rows while the graph answers normally. **A building of your own does not need it**: its readings go into the PostgreSQL that starts with OntoSage, or stay in the database you already have | `mysql -h 127.0.0.1 -P 3306 -e "SHOW DATABASES"` |
+| **A language model, one of these** | The model reads the question and writes the reply; it never does the arithmetic. **Local**: Ollama on the host, port 11434, with `gpt-oss:20b` (about 16 GB of GPU memory keeps it on the GPU; a processor alone is several times slower). **OpenAI** or **Ollama Cloud**: a key. **Any service that speaks the OpenAI protocol**: its address and key | local: `curl -s http://127.0.0.1:11434/api/tags`; any: **AI & Models** in the console, **Test connection** |
 
 **The shared gateway, and what to expect from it.** The hosted gateway is shared and generates a
 few requests at once; the rest queue, so a request can wait minutes before its first word. The
@@ -223,46 +220,40 @@ inferred.
 
 ---
 
-### Flow — onboard a building end-to-end from the browser
+### Flow — set up a building from the browser
 
-**Fresh clone → pure-GUI onboarding. No host-side file editing, no code.** Every step is a tab in
-the Admin Console (`http://localhost:3001`); each one writes into the **active building's `input/`
-folder**, which OntoSage re-reads live.
+Four commands on the computer that runs OntoSage make the building's folder and start it. Everything
+after that is done in the console at `http://127.0.0.1:3001`: no file is written by hand and no code
+changes. The same page with pictures, and an example building to try, is
+[Set up a new building](https://suhasdevmane.github.io/docs/new-building/).
 
 ```
-  git clone …  →  activate a building (rename bldg1/ → input/)  →  docker compose up -d
+  new_building.py  →  docker compose down  →  use_building.py  →  docker compose up -d
         │
         ▼
-  open  http://localhost:3001   (Admin Console — sign in as admin)
+  Get started   shows the steps, measured on the running system
+        │
+        ├─ Files / Model from lists    a Brick file, or lists of rooms, equipment and sensors
+        ├─ Readings / Databases        exports in CSV or Excel, or the database that holds them
+        ├─ Records                     one spreadsheet for each register (work orders, checks, …)
+        ├─ Files                       documents, and a drawing of each floor
+        ├─ Opening hours, Access rules when it is open; what each role may see
+        ├─ Users & Access              one account for the console and the chat
+        └─ Ask (test)                  each answer with the sources it came from
         │
         ▼
-  ┌──────────────────────────────────────────────────────────────────────┐
-  │ 1  Ontology ▸ Building identity   namespace / prefix / building name  │
-  │ 2  Ontology ▸ Upload TTL          Brick model — sensors + links       │
-  │ 3  Databases ▸ Register sensors   ref:hasTimeseriesId + ref:storedAt   │
-  │ 4  Ontology ▸ Documents           policies / manuals (.md/.txt/.pdf)   │
-  │ 4  Ontology ▸ Floor plans         PDF / DWG per floor                  │
-  └──────────────────────────────────────────────────────────────────────┘
-        │
-        ▼
-  5  Ask ▸ type a question   →   grounded answers, forever
-
-  Every step writes into the ACTIVE building's  input/  folder (live reload).
-  One building at a time — input/ is always the active building.
+  Questions & reports   what people asked that found nothing: what to add next
 ```
 
-| Step | Admin Console tab | What it writes | Backing endpoint |
-|---|---|---|---|
-| 1. Building identity | **Ontology ▸ Building** | `input/building.yaml` (namespace, prefix, storage keys) | `PUT /api/v1/admin/building/config` |
-| 2. Upload TTL | **Ontology ▸ Upload TTL** | `input/<file>.ttl` + GraphDB named graph | `POST /api/v1/admin/ontology/upload` |
-| 3. Register sensors / DB | **Databases** | Brick + `ref:storedAt` triples; DB connection | `POST /api/v1/admin/databases/*` |
-| 4. Documents | **Ontology ▸ Documents** | `input/documents/*` → document KB (Qdrant `documents_<bldg>`) | `POST /api/v1/admin/documents/upload` |
-| 4. Floor plans | **Ontology ▸ Floor plans** | `input/<label> floor <N>.<ext>` → spatial manifests | `POST /api/v1/admin/floor-plans/upload` |
-| 5. Ask | **Ask** | — (queries all of the above) | `POST /chat` |
-
-> **Switching vs building.** `input/` is always the *active* building. To **build a new** building,
-> do steps 1–5 in the browser. To **switch to a pre-built** building, swap `input/`'s contents (and
-> `.env` / `docker-compose.yml`) — see [BUILDING_ONBOARDING.md](docs/BUILDING_ONBOARDING.md).
+| Page | What it writes in `input/` | Endpoint |
+|---|---|---|
+| **Files** | any file of the building, checked before it is kept; the version before is kept too | `/api/v1/admin/files/*` |
+| **Model from lists** | the Brick model, from three lists in Excel or CSV | `/api/v1/admin/model-lists` |
+| **Records** | `documents/<kind>_register.md`, from a spreadsheet or a form | `/api/v1/admin/registers/*` |
+| **Readings** | nothing: rows in the building's own table | `/api/v1/admin/readings` |
+| **Databases** | the connection; passwords go to `.env` | `/api/v1/admin/databases/*` |
+| **Opening hours** | the calendar of the building | `/api/v1/admin/opening` |
+| **Access rules** | who may see what, as triples | `/api/v1/admin/policies` |
 
 ## What makes an answer trustworthy
 
@@ -541,83 +532,50 @@ to add.*
 
 ### 1. Activate a building
 
-*Takes about a minute — do this before anything else.*
-
-OntoSage runs **one building at a time**, and "activating" one is simply *naming*: the active
-building is whichever folder is called `input/`, with `.env` and `docker-compose.yml` beside it.
-A fresh clone ships all three demo buildings **parked**, so you pick one — nothing is generated,
-nothing is built, you are just renaming files:
-
-```
-  A FRESH CLONE HAS                          YOU MAKE IT LOOK LIKE
-  ─────────────────────────                  ──────────────────────────────
-  bldg1/                     ──rename──►     input/               ← active building's data
-  docker-compose.bldg1.yml   ──rename──►     docker-compose.yml   ← its services
-  .env1.example              ──copy────►     .env                 ← its settings + secrets
-
-  bldg2/ , bldg3/ and their files stay parked, untouched.
-```
-
-**Linux / macOS**
+To set up **your own building**, go to [Use OntoSage with YOUR building](#use-ontosage-with-your-building).
+To look around one that is ready, take `bldg1`. OntoSage serves one building at a time, and a fresh
+clone has all three parked:
 
 ```bash
-mv bldg1 input                                  # 1. building data (TTLs, floor plans, docs)
-mv docker-compose.bldg1.yml docker-compose.yml  # 2. its compose file
-cp .env1.example .env                           # 3. its settings — already has bldg1's identity
+git clone --branch development https://github.com/suhasdevmane/OntoSage.git
+cd OntoSage
+python scripts/use_building.py bldg1
 ```
 
-**Windows (PowerShell)**
+The script renames `bldg1/` to `input/` and its compose file to `docker-compose.yml`, makes `.env` with
+random passwords of its own, and says what is still yours to do. `.env` is ignored by git. Look in it for:
 
-```powershell
-Move-Item bldg1 input
-Move-Item docker-compose.bldg1.yml docker-compose.yml
-Copy-Item .env1.example .env
-```
+| Setting | What to do |
+|---|---|
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Note them: your account for the console; the password opens the chat too |
+| `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | Give this account to your MySQL, or put in the one it has already |
+| `MODEL_PROVIDER` | `local` is Ollama. Another model is chosen later in the console, on **AI & Models** |
 
-Each building ships a matching template — `.env1.example`, `.env2.example`, `.env3.example` —
-already carrying that building's identity (`BUILDING_ID`, namespace, database, compose project),
-so activating `bldg2` is the same three lines with `2` substituted.
-
-**Now open `.env` and replace every `CHANGE-ME` value.** They are placeholders, and
-`STRICT_SECRETS=true` deliberately refuses to boot while any of them remains:
-
-```bash
-SECRET_KEY=CHANGE-ME-random-64-hex-chars     →  a real random string
-GRAPHDB_PASSWORD=CHANGE-ME-…                 →  your GraphDB password
-MYSQL_PASSWORD=CHANGE-ME-…                   →  your MySQL password
-POSTGRES_USER_PASSWORD=CHANGE-ME-…           →  your Postgres password
-ADMIN_PASSWORD=CHANGE-ME-…                   →  12+ characters
-HOSTED_LLM_API_KEY=…                         →  the gateway key (MODEL_PROVIDER=hosted, the default)
-OPENAI_API_KEY=                              →  your key if you use OpenAI; blank for hosted or local
-```
-
-The real `.env` you create is gitignored and never committed — only the `*.example`
-templates ship.
-
-> **`bldg1`, `bldg2`, `bldg3` are demo fixtures** so you can see a working system in minutes.
-> Running *your own* building works the same way — activate a slot, then replace its contents:
-> see [Use OntoSage with YOUR building](#use-ontosage-with-your-building).
+The readings of `bldg1` are not in the repository. [Quick start](https://suhasdevmane.github.io/docs/quickstart/) has the commands that
+prepare MySQL and says how to generate readings to try it with.
 
 ### 2. Start the stack
 
 ```bash
-docker compose up -d                          # all services start; wait ~90s
-curl http://localhost:8000/health             # should show all services healthy
+docker compose up -d                          # the first start builds the images: ten minutes or more
+curl http://localhost:8000/health             # data.status should be "healthy"
 ```
 
-First boot warms GraphDB, which can take a few minutes on a large ontology; ontology
-initialisation retries itself, so no manual restart is needed.
+A later start takes a minute or two. Drawings and documents that changed are read behind it, while
+questions are already answered.
 
-### 3. Register and authenticate
+### 3. Sign in
+
+- **Console**, `http://localhost:3001`: `ADMIN_USERNAME` and `ADMIN_PASSWORD`.
+- **Chat**, `http://localhost:3000`: the email in `OPENWEBUI_ADMIN_EMAIL` (`admin@ontosage.local` unless
+  changed) and the same password. Sign-up is off; accounts for other people are made in the console
+  under **Users & Access** and work in both.
+- **API**: a session token.
 
 ```bash
-curl -X POST http://localhost:8000/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"username":"you","password":"pick-a-strong-one","email":"you@example.com"}'
-
 TOKEN=$(curl -s -X POST http://localhost:8000/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"username":"you","password":"pick-a-strong-one"}' \
+  -d '{"username":"<ADMIN_USERNAME>","password":"<ADMIN_PASSWORD>"}' \
   | python -c "import sys,json; print(json.load(sys.stdin)['data']['session_token'])")
 ```
 
@@ -650,7 +608,7 @@ curl -X POST http://localhost:8000/chat \
 ### 5. Open the web interfaces
 
 - **Chat UI**: `http://localhost:3000` (OpenWebUI — full conversation, multi-turn)
-- **Admin Console**: `http://localhost:3001` (config-panel — building identity, capabilities, sensors, ontology, reindex, health; requires admin role)
+- **Admin Console**: `http://localhost:3001` (set up and look after the building; needs an admin account)
 - **GraphDB SPARQL**: `http://localhost:7200`
 - **Qdrant dashboard**: `http://localhost:6333/dashboard`
 
@@ -658,193 +616,95 @@ curl -X POST http://localhost:8000/chat \
 
 ## Use OntoSage with YOUR building
 
-> **`bldg1`, `bldg2` and `bldg3` are test fixtures, not the product.** They exist so you can see a
-> working system immediately and so portability is provable. Your building goes in exactly the same
-> three slots — same folder, same env file, same compose file, **no code changes**.
+`bldg1`, `bldg2` and `bldg3` are examples. Your building gets a folder, passwords and databases of its
+own, and nothing of the examples is mixed into it. The full guide, with pictures and an example
+building to practise on, is **[Set up a new building](https://suhasdevmane.github.io/docs/new-building/)**; every file and column is
+described in [Files of a building](https://suhasdevmane.github.io/docs/building-files/) and [Registers](https://suhasdevmane.github.io/docs/registers/).
 
-### The idea in one line
-
-Activate a slot, replace its contents with your building's ontology and config, point the sensors at
-your database, restart. That's the whole process.
-
-### Step 1 — Activate a slot and give it your identity
-
-Activate any building (`bldg1` is the conventional choice) so the slots exist, then **change the
-identity to your own**. Use a **new `BUILDING_ID`** — this is the single most important choice on
-this page:
+### Step 1 — Make its folder and start
 
 ```bash
-mv bldg1 input                                  # take over the slot
-mv docker-compose.bldg1.yml docker-compose.yml
-cp .env1.example .env                           # then change the identity block below
+python scripts/new_building.py riverside --name "Riverside House" --timezone Europe/London
+docker compose down                       # only if a building is running
+python scripts/use_building.py riverside
+docker compose up -d
 ```
 
-Per-building state lives in `volumes/<BUILDING_ID>/`. A **new id gets a brand-new, empty GraphDB,
-Qdrant, Redis and Postgres automatically** — a genuinely fresh start. Keep the id `bldg1` and you
-inherit Abacws's 320k triples, and your building's entities will be *added alongside* them, mixing
-two buildings in one graph. If you must reuse an id, delete its state first:
-`docker compose down && rm -rf volumes/bldg1`.
+Have a Brick model already? Add its namespace, the address after `@prefix bldg:` in it:
+`--namespace "http://example.org/riverside#"`. In the console, **Get started → Start another building**
+writes these commands for you.
 
-Set the identity block in **`.env`** (and mirror it in `input/env.building`, which travels with the
-folder):
+### Step 2 — Fill it in from the browser
 
-```bash
-BUILDING_ID=riverside_hq                              # your id — drives volumes/<id>/ and log lines
-BUILDING_NAME=Riverside HQ                            # shown in answers
-BUILDING_NAMESPACE=http://example.org/riverside#      # MUST equal @prefix bldg: in your TTL
-BUILDING_PREFIX=bldg
-BUILDING_TIMEZONE=Europe/London                       # used for "today" / "yesterday"
-MYSQL_DATABASE=riverside_sensordb                     # your time-series database
-COMPOSE_PROJECT_NAME=ontosage_riverside               # keeps containers/volumes namespaced
-```
+Open `http://localhost:3001`, sign in, and follow **Get started**. Each step says what it needs and is
+ticked when the running system shows that it works.
 
-Also set real secrets — `STRICT_SECRETS=true` refuses to boot while any password is still a default:
-`MYSQL_PASSWORD`, `POSTGRES_USER_PASSWORD`, `GRAPHDB_PASSWORD`, `SECRET_KEY`, `PIPELINE_API_KEY`,
-plus the key for your model provider (`HOSTED_LLM_API_KEY`, `OPENAI_API_KEY`, or
-`MODEL_PROVIDER=local` with `OLLAMA_MODEL`).
+| You have | Page | Then people can ask |
+|---|---|---|
+| A Brick file, or lists of rooms, equipment and sensors | **Files**, or **Model from lists** | *How many meeting rooms are on floor 2?* |
+| Exports of readings, or the database that holds them | **Readings**, or **Databases** | *Which room was warmest yesterday afternoon?* |
+| Spreadsheets: work orders, checks that are due, bookings, … | **Records** | *Which safety checks are overdue?* |
+| House rules, manuals, policies | **Files** | *May I bring my dog?* |
+| A drawing of each floor (`.dxf`/`.dwg`, `.pdf`) | **Files** | *How large is room 2.02, and what is next to it?* |
+| Opening hours, closures, who may see what | **Opening hours**, **Access rules** | *Is the building open on Saturday?* |
 
-### Step 2 — Replace the building data in `input/`
+Prefer files and commands? The same folder can be filled by hand and checked with
+`python scripts/read_back.py input`: see [docs/BUILDING_ONBOARDING.md](docs/BUILDING_ONBOARDING.md).
 
-Delete the fixture's building files and drop in yours. **Keep the three shared schema files** —
-they are OntoSage's vocabulary, not building data:
+### Step 3 — Know the rule behind every answer about a reading
 
-| Keep as-is (shared schema) | Replace with yours (building data) |
-|---|---|
-| `Brick_v1.4.ttl` — Brick ontology | `<your_id>.ttl` — your Brick model (sensors, spaces, equipment) |
-| `Brick+extensions.ttl` — Brick extensions | `building.yaml` — `building_id`, `building_name`, `ontology_namespace` |
-| `ontosage_schema.ttl` — OCBV vocabulary | `env.building` — identity mirror of the block above |
-| | `database_registry.yaml` — your database connections |
-| | `<your_id>_capabilities.ttl` — amenities / knowledge topics *(optional)* |
-| | `<label> floor <N>.pdf` / `.dwg` — floor plans *(optional)* |
-| | `documents/` — manuals, policies *(optional)* · `personas/` *(optional)* |
-
-Your TTL must satisfy three rules — each one caused a real onboarding failure here:
+A question about a reading is answerable when the sensor is **in the model** *and* its readings are
+**rows in a registered database**, joined by the sensor's name in that database:
 
 ```turtle
-@prefix bldg: <http://example.org/riverside#> .   # 1. MUST equal ontology_namespace
-@base        <http://example.org/riverside#> .   # 2. REQUIRED — without it GraphDB
-                                                 #    rejects the whole file if any
-                                                 #    IRI is relative
+@prefix bldg: <http://example.org/riverside#> .   # the namespace of building.yaml, to the letter
+
 bldg:Room_204_Temp a brick:Air_Temperature_Sensor ;
     rdfs:label "Room 204 Temperature" ;
-    brick:hasExternalReference [
-        a ref:TimeseriesReference ;
-        ref:hasTimeseriesId "8f3c…-uuid" ;       # 3. the column/uuid in YOUR database
-        ref:storedAt        bldg:database1 ] .   #    an IRI, NOT a string — a quoted
-                                                 #    literal silently breaks the join
+    brick:isPointOf bldg:Room_204 ;
+    ref:hasExternalReference [ a ref:TimeseriesReference ;
+        ref:hasTimeseriesId "RM204-TEMP" ;        # the name or id your own system uses
+        ref:storedAt bldg:readings ] .            # an entry in database_registry.yaml, not a string
 ```
 
-### Step 3 — Connect your data source
-
-The **two-halves rule** governs everything: a question is answerable when the sensor is a **triple in
-the graph** *and* its readings are **rows in a registered database**. One half alone answers nothing.
-
-Register the database under the key your TTL's `ref:storedAt` points to, in
-`input/database_registry.yaml`:
-
-```yaml
-databases:
-  database1:                                    # ← matches ref:storedAt bldg:database1
-    type: mysql                                 # mysql | mysql_narrow | postgresql |
-                                                # timescaledb | influxdb | mongodb | sqlite | …
-    host: "${MYSQL_HOST:-host.docker.internal}"
-    port: "${MYSQL_PORT:-3306}"
-    user: "${MYSQL_USER}"
-    password: "${MYSQL_PASSWORD}"
-    database: "${MYSQL_DATABASE}"
-    nature: real                                # real | synthetic — shown as provenance
-    note: "Riverside BMS historian"
-```
-
-Two supported table shapes: **wide** (`type: mysql`, one column per sensor uuid — note MySQL's
-~1017-column limit) and **narrow** (`type: mysql_narrow` / `postgresql` with `table:`, rows of
-`(uuid, datetime, value)` — preferred for large estates).
-
-**One building, several databases.** Add as many backends as you like; each `ref:storedAt` key
-routes to its own. Point some sensors at a second key and register it — no code:
-
-```yaml
-  database_pg:                                  # ← a subset of sensors: ref:storedAt bldg:database_pg
-    type: postgresql
-    host: "${POSTGRES_HOST:-postgres}"
-    database: "${POSTGRES_DB:-readings}"
-    table: sensor_timeseries                    # narrow (uuid, datetime, value); layout auto-detected
-    nature: synthetic
-    note: "Second backend technology for this building"
-```
-
-A working example ships in the repo: one building answers `AHU01N` readings from **MySQL** and
-`Server Room R101` readings from **PostgreSQL** in the same conversation — the adapter layer picks
-the backend per sensor from `ref:storedAt`. Adding a third technology (TimescaleDB, MongoDB, …) is
-the same three edits: point sensors at a new key, register it, supply its credentials in `.env`.
+**Model from lists** writes this for you. One building can keep its readings in several databases: each
+`ref:storedAt` name goes to its own. MySQL (a row for each reading, or a column for each sensor),
+PostgreSQL, TimescaleDB and Cassandra are read; see
+[docs/ADDING_A_DATA_SOURCE.md](docs/ADDING_A_DATA_SOURCE.md).
 
 ![A reading served from MySQL](docs/screenshots/answer-mysql-reading.png)
 ![The same building, a reading served from PostgreSQL](docs/screenshots/answer-postgres-reading.png)
-*Two questions, one building, two database technologies. Nothing in the question says which backend to
-use — the sensor's `ref:storedAt` decides, and the user never sees the difference.*
-
-### Step 4 — Build and start
-
-```bash
-docker compose down                       # if anything is running
-docker compose build orchestrator         # only needed after a code change or first build
-docker compose up -d
-curl http://localhost:8000/health         # wait for "healthy"
-```
-
-Your TTLs are ingested automatically on boot (re-uploaded only when their content changes), the
-sensor map is built from the live graph, and the floor-plan pipeline indexes any PDFs/DWGs. Cold
-GraphDB warm-up can take minutes on a large ontology; ontology initialisation retries on its own.
-
-### Step 5 — Verify both halves
-
-```bash
-# Half 1 — ontology loaded? (structural; answered by SPARQL alone)
-"How many temperature sensors are in this building?"
-
-# Half 2 — readings connected? (needs the timeseries link + rows)
-"What is the current temperature in Room 204?"
-```
-
-The count answer also reports **declared vs reporting** sensors — "1,318 declared, 683 reported in
-the last 24 h" — which is the fastest way to see how much of your model is actually wired to data.
-If a sensor exists in the graph but returns nothing, its `ref:hasTimeseriesId` or `ref:storedAt` is
-wrong, or the rows aren't there.
+*Two questions, one building, two database technologies. The sensor's `ref:storedAt` decides which one is
+read, and the person who asks never sees the difference.*
 
 ### Onboarding pitfalls we hit for real
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | Orchestrator refuses to boot, complains about namespace | `@prefix bldg:` ≠ `ontology_namespace` | Make them byte-identical (trailing `#` included) |
-| GraphDB rejects the whole TTL ("malformed") | Relative IRIs with no `@base` | Add `@base` matching your namespace |
+| GraphDB rejects the whole TTL ("malformed") | Relative IRIs with no `@base` | Write `bldg:` names, or add `@base` matching your namespace |
 | Structural questions work, live values never do | `ref:hasTimeseriesId` present but `ref:storedAt` missing, or refs written as **strings** instead of IRIs | Both required; `ref:storedAt` must be an IRI matching a registry key |
 | Answers mention a building you didn't load | Reused a `BUILDING_ID` whose `volumes/<id>/` still holds the old graph | Use a new id, or delete that state directory |
 | "UUIDs missing / no readings" right after seeding | Adapter caches table columns for 5 minutes | Seed before boot, or restart the orchestrator |
 | Wide table refuses more sensors | MySQL's ~1017-column limit | Switch those sensors to a narrow `(uuid, datetime, value)` table |
 
-> **Prefer clicking to editing?** Everything above can be done from the Admin Console at
-> `http://localhost:3001` — building identity, TTL upload, database registration, sensor mapping,
-> documents and floor plans — with no host-side file editing. See [Admin Portal](#admin-portal).
+> **Get started** in the console finds most of these for you, under *What to put right in the model*.
 
 ---
 
 ## Adding data to your building
 
-> **No-code path (recommended):** you never have to write code — only add **data** and
-> **triples** through the admin console (`http://localhost:3001`). The whole flow is:
-> **(1)** *Databases* tab → **+ Add connection** (your DB, hosted anywhere) → **(2)** that
-> datasource → **Register sensors** (a guided form with Brick-class / location / UUID
-> suggestions, or bulk **CSV**/**TTL**) — this writes the Brick + `ref:storedAt` triples that
-> say *"I have this sensor, at this location, and its data is in this datasource"* →
-> **(3)** ask questions and get grounded answers, forever. New backend = new registry entry,
-> not code. Full walkthrough: **[ONTOSAGE.md §6.9](ONTOSAGE.md)**. The file-based steps below
-> are the equivalent if you prefer editing TTL by hand.
+> **In the console:** **Files**, **Model from lists**, **Records**, **Readings** and **Databases** do all
+> of this without writing a file: see [Set up a new building](https://suhasdevmane.github.io/docs/new-building/). The steps below are
+> the same thing by hand.
 
 ### Step 1 — Add Brick triples (metadata, sensors, spaces)
 
 This is the primary path. Everything OntoSage knows about a building's structure comes from `.ttl` files.
 
-**File placement**: Drop any `bldg1_*.ttl` file into `input/` — the startup loader (`services/ttl_uploader.py`) ingests it idempotently into a named graph in GraphDB. No restart required if you use the Admin Portal upload; restart if dropping the file manually.
+**File placement**: put any `.ttl` file directly in `input/`, whatever its name, unless the name says it is
+a shared vocabulary (`brick`, `s223` or `schema` in it, or `rec` as a word of its own). It is loaded at
+the next start into a named graph of its own; a file sent through the console is loaded at once.
 
 **Sensor registration shape** (canonical pattern):
 
@@ -878,9 +738,16 @@ bldg:Room301 a brick:Room ;
 
 **Rule**: If a fact can be expressed as an RDF triple, it goes in the TTL — not in a sidecar file. Sidecar YAML is for operational config only. (Capabilities followed this to completion: the old `capability.yaml` was removed and its content lives as `ontosage:Amenity` / `ontosage:KnowledgeTopic` triples.)
 
-### Step 2 — Connect time-series data (narrow MySQL tables)
+### Step 2 — Connect time-series data
 
-OntoSage uses narrow `(uuid, datetime, value)` tables — one per sensor modality. The 7 tables are in `data/mysql-init/create_narrow_timeseries_tables.sql`:
+A new building's readings go into a PostgreSQL table that OntoSage makes at the first start, and the
+console's **Readings** page fills it from a CSV or Excel file. If the readings are already in a database
+of your own (MySQL, PostgreSQL, TimescaleDB, Cassandra), the **Databases** page connects it as it is:
+a table with an identifier, a time and a value for each reading is enough.
+
+By hand, as building 1 does it:
+
+Building 1 has narrow `(uuid, datetime, value)` tables, one for each kind of reading. The first 7 are in `data/mysql-init/create_narrow_timeseries_tables.sql`:
 
 | Table | Content | Unit |
 |---|---|---|
@@ -1038,36 +905,29 @@ Turtle required. Full technical detail: [ONTOSAGE.md § 6.10](./ONTOSAGE.md).
 
 ## Admin Portal
 
-The running admin console is the **config-panel at `http://localhost:3001`** (localhost-only, served
-by nginx and proxying `/api` + `/auth` to the orchestrator over the internal network). All admin
-actions call FastAPI endpoints under `/api/v1/admin/` and require the `system:admin` role. *(A React
-admin portal also exists under `frontend/src/` for development, but its Docker service is off by
-default — the config-panel is the console to use.)*
+The console at **`http://localhost:3001`** is where a building is set up and looked after. It is a small
+page served by nginx (`config-panel/`), reachable only from the computer itself, and every action goes
+through the endpoints under `/api/v1/admin/`, which need the `system:admin` permission. Every page is
+described, with pictures, in [Admin console](https://suhasdevmane.github.io/docs/admin-console/).
 
-### Ontology & schema
-
-| Action | What it does |
+| Group | Pages |
 |---|---|
-| **Building identity** | View/edit `ontology_namespace` + prefix + name (written to `building.yaml`); restart to apply |
-| **Add capability** | Guided form whose **Type dropdown + fields are generated from the OCBV schema**; writes a dual-typed instance to `input/<bldg>_capabilities.ttl` |
-| **Browse / drop graphs** | List named graphs with triple counts; drop a graph (file-backed graphs are trashed so the drop survives a restart) |
-| **Validate / Upload TTL** | Parse Turtle (rdflib); upload into a named graph — a `urn:ontosage:ttl:<file>` graph also persists to `input/<file>` so it survives a restart |
-| **SPARQL browser** | Run read-only SELECT/ASK against the live ontology |
+| | **Overview**, **Get started** |
+| Building | **Files**, **Model from lists**, **Records**, **Readings**, **Opening hours**, **Access rules**, **Ontology** |
+| Data | **Databases**, **Integrations** (weather and other feeds, where alerts go), **Demonstration** (invented readings) |
+| People | **Ask (test)**, **Questions & reports**, **Users & Access** |
+| System | **AI & Models**, **Settings (.env)**, **Services**, **Health**, **Audit** |
 
-### Databases & sensors
+What to rely on:
 
-| Action | What it does |
-|---|---|
-| **Register sensors** | Points form / CSV / TTL → **written TTL-first to `input/db_<key>_sensors.ttl`** (source of truth) and synced to GraphDB, so they survive a restart and get reindexed. Re-registering upserts (no duplicates). |
-| **Test / introspect** | Probe an external DB connection and list its tables/columns |
+- A file is **checked before it is kept**, and the version it replaces can be brought back.
+- A change to the model, a register or a document counts at once. What needs a restart says so, and
+  **Restart service** applies it.
+- **Get started** and **Questions & reports** show what is missing: the first from the running system,
+  the second from what people asked and did not get.
 
-### Indexing
-
-| Action | What it does |
-|---|---|
-| **Semantic index (auto)** | Adding sensors or uploading TTL automatically triggers a **debounced** rebuild of the GraphDB similarity index (it self-heals/creates on a fresh volume). |
-| **Semantic-index status** | The console shows *rebuilding → up-to-date* so you know when new data is searchable; a **Rebuild now** button forces it. |
-| **KB reindex (Qdrant)** | Background job to re-embed `capability` / `documents` / `floor_plans` into Qdrant. |
+*(A React admin portal also exists under `frontend/src/` for development; its Docker service is off by
+default.)*
 
 ### Backend endpoints (selected)
 
@@ -1086,16 +946,12 @@ GET  /api/v1/admin/reindex/similarity-status    — semantic-index state (rebuil
 GET  /api/v1/admin/reindex[/{job_id}]           — list / poll Qdrant reindex jobs
 ```
 
-### Admin bootstrap
+### The first admin account
 
-No default admin account exists. Set in `.env` before first start:
-```bash
-ADMIN_USERNAME=admin@yourorg.com
-ADMIN_PASSWORD=<strong-password>
-STRICT_SECRETS=true
-```
+`use_building.py` and `new_building.py` put `ADMIN_USERNAME` and a random `ADMIN_PASSWORD` in `.env`, and
+the orchestrator makes that account at the first start if it does not exist. Another one can be made on
+the command line:
 
-The orchestrator creates that admin-role account on startup if it doesn't exist. Or create manually:
 ```bash
 docker exec ontosage-orchestrator python /app/orchestrator/create_admin.py <user> <pass>
 ```
@@ -1110,7 +966,7 @@ docker exec ontosage-orchestrator python /app/orchestrator/create_admin.py <user
 - Redis session tokens (7-day TTL)
 - Session probes Postgres before lookup; fails closed with honest "service unavailable" on DB outage
 
-### RBAC — 6 roles × 21 permissions
+### RBAC — 6 roles × 22 permissions
 
 Roles and their grants are defined in `ROLE_PERMISSIONS` (`orchestrator/middleware/rbac.py`).
 These are **RBAC roles**, distinct from *personas* (e.g. `sustainability_officer`,
@@ -1121,18 +977,18 @@ These are **RBAC roles**, distinct from *personas* (e.g. `sustainability_officer
 | `admin` | `system:admin` + every read/write permission |
 | `facility_manager` | All data reads + `config:read/write` + `building:read/write` + `device:control` + `control:write` |
 | `analyst` | All data reads (sensor/analytics/metadata/report/export/anomaly/trend/compliance/comparison) + `building:read` |
-| `operator` | `sensor/analytics/metadata/anomaly/trend:read` + `building:read` + `device:control` |
-| `occupant` | `sensor:read`, `metadata:read`, `system:health` |
-| `readonly` | `metadata:read`, `system:health` only |
+| `operator` | `sensor/analytics/metadata/anomaly/trend:read` + `building:read` + `device:control` + `alert:create` |
+| `occupant` | `sensor:read`, `metadata:read`, `alert:create`, `system:health` |
+| `readonly` | `metadata:read`, `alert:create`, `system:health` only |
 
 ### Users and roles in practice
 
-Accounts are created in the **Admin Console → Users & Access**: pick a username, a
-password (12+ characters, with a show/hide toggle so you can confirm what you typed), and
-a role. Each row also has a **Password** button to set a new one — stored passwords are
-one-way Argon2id hashes, so an existing password can never be displayed, only replaced.
-A reset signs out that user's active sessions, and both creating a user and changing a
-role take effect on the next request: **no restart, no re-login, no cache flush**.
+Accounts are made in the console under **Users & Access**: a username or email, a password of 12
+characters or more, and a role; new accounts are **Occupant** unless you choose otherwise. When
+`OPENWEBUI_ADMIN_EMAIL` and `OPENWEBUI_ADMIN_PASSWORD` are set, as the setup scripts do, **the same account
+works in the chat**: a new password counts in both, and deleting an account also deletes its chats.
+Passwords are kept as one-way Argon2id hashes, so they can be replaced and never shown. A new password
+signs that person out everywhere, and a new role counts from the next question.
 
 The **Role → Data-source access** matrix on the same tab controls which data sources each
 role may draw on when answering. A role left fully unticked is unrestricted (access
@@ -1141,7 +997,7 @@ control is opt-in), and changes apply immediately.
 > **Trial setting.** For the current QA trial every role is allowed every data source, so that
 > testers can try the whole building. The per-role lists are kept in a comment at the top of
 > the building's access file and **must be restored before any non-trial deployment**. What
-> still differs by role: `readonly` cannot control building systems or create alerts, and
+> still differs by role: `readonly` cannot read sensors' values or control building systems, and
 > someone signing in without an account is served as `readonly`.
 
 ### Role-aware answers in the chat UI
@@ -1161,10 +1017,9 @@ OntoSage account so **its** role drives the answer:
 
 Identical request, identical API key, different answers.
 
-Someone who signs into the chat UI without an OntoSage account is served at **readonly** —
-enough to explore the building, nothing more. Give them a role by creating an account whose
-username matches their sign-in email (or its local part, e.g. `alice@example.com` →
-`alice`); the next question they ask uses it.
+Someone who signs into the chat without an OntoSage account is served at **readonly**: enough to
+explore the building, nothing more. With shared accounts that happens only to accounts that were made in
+the chat itself.
 
 > **Trust boundary.** A forwarded header is only as trustworthy as whoever can set it —
 > anyone holding `PIPELINE_API_KEY` could claim to be any user. `TRUST_FORWARDED_USER` is
@@ -1340,47 +1195,29 @@ Restart. Routing, graph wiring, and conditional edges auto-wire.
 
 ## Switching buildings
 
-Each building is a trio of files: a data folder, an env file, and a compose file. Exactly one
-building is *active* at a time, and activation is just naming: the active trio is `input/`,
-`.env` and `docker-compose.yml`. Everything else stays parked.
+A building is a folder, an env file and a compose file. The active one is named `input/`, `.env` and
+`docker-compose.yml`; the others are parked under their own names:
 
 ```
 bldg1/  .env1  docker-compose.bldg1.yml     ← parked
 bldg2/  .env2  docker-compose.bldg2.yml     ← parked
-input/  .env   docker-compose.yml           ← ACTIVE (this was bldg3/, .env3, …)
+input/  .env   docker-compose.yml           ← ACTIVE
 ```
 
-The folders and compose files are in git; the `.env*` files are **not** — they hold secrets, so
-each machine keeps its own. On a fresh clone you create `.env` from `.env.example` plus the
-building's `env.building` block (see [Quick start](#1-activate-a-building));
-after that first setup, parking a building keeps its `.envN` around for next time.
-
-To switch, **stop the running stack first** — renaming underneath a live container breaks its
-mounts — then swap the names:
-
 ```bash
-docker compose down                                    # stop the current building
-mv input bldg3 && mv .env .env3                        # park it under its OWN id
-mv docker-compose.yml docker-compose.bldg3.yml
-mv bldg1 input && mv .env1 .env                        # activate the next one
-mv docker-compose.bldg1.yml docker-compose.yml
+docker compose down                             # first: folders of a running building cannot be renamed
+python scripts/use_building.py bldg2 --dry-run  # what would be renamed, and what disagrees
+python scripts/use_building.py bldg2            # puts the active one away, takes bldg2 out
 docker compose up -d
 ```
 
-Before booting, the three identity sources must agree: `BUILDING_ID` in `.env`, `building_id`
-in `input/building.yaml`, and the `@prefix bldg:` in the TTL matching `ontology_namespace`.
-Each building's copy is recorded in `<folder>/env.building`, and the orchestrator hard-fails
-on a mismatch rather than answering from the wrong graph.
+`python scripts/use_building.py --none` parks the active building and leaves none. The script refuses
+while a building runs, when a name is taken, and when `.env`, `building.yaml` and `env.building` name
+different buildings; the orchestrator checks the same at the start rather than answer from the wrong
+graph.
 
-**State stays isolated per building** under `volumes/<building_id>/` — GraphDB, Qdrant, Redis,
-Postgres and Mongo each get their own directory, so switching back finds everything intact.
-Compose refuses to start if `BUILDING_ID` is unset, so a missing env can never mount one
-building's data into another's stack.
-
-`python scripts/use_building.py <id>` does the renaming and the identity check for you
-(`--dry-run` shows it first). To add a building of your own, start with
-`python scripts/new_building.py`; the steps are in
-[docs/BUILDING_ONBOARDING.md](./docs/BUILDING_ONBOARDING.md).
+**Each building keeps its own state** under `volumes/<building_id>/` (graph, search index, accounts,
+chats), so switching back finds everything as it was. `.env*` files hold passwords and are never in git.
 
 ---
 
@@ -1391,6 +1228,8 @@ building's data into another's stack.
 | **[CLAUDE.md](./CLAUDE.md)** | AI assistants / contributors | **Read first.** Navigation index (file:symbol), current branch state, debugging patterns, workflow rules, open issues |
 | **README.md** (this file) | New users | Quickstart, stakeholder question guide, data setup, admin portal, RBAC |
 | **[ONTOSAGE.md](./ONTOSAGE.md)** | Operators + contributors | Complete technical reference — architecture, grounding and evidence, compound questions, config surface, quality gates, known limitations |
+| **[Documentation site](https://suhasdevmane.github.io/docs/quickstart/)** | Everyone | Guides with pictures: a new building, using OntoSage, the console, every file and register |
+| **[docs/BUILDING_ONBOARDING.md](./docs/BUILDING_ONBOARDING.md)** | Building managers, operators | Setting up a building with files and commands, and what to check |
 | **[docs/CAPABILITY_ROUTING.md](./docs/CAPABILITY_ROUTING.md)** | Contributors | Capability routing (TTL-first single path) + document-KB thresholds |
 | **[docs/RUNBOOK.md](./docs/RUNBOOK.md)** | Operators | Incident runbook — what to do when things break |
 | **[eval/compound/BEFORE_AFTER.md](./eval/compound/BEFORE_AFTER.md)** | Researchers, reviewers | The compound-question before/after result, with its protocol deviation stated first |
@@ -1414,7 +1253,7 @@ Measured, current as of October 2026, and not softened.
 | **The reference building's own data disagrees with itself in places** | Floors 0–4 are synthetic (see above). Many declared room capacities are physically impossible, live people counts exceed stated capacities in many rooms, and the graph's idea of what some rooms are differs from the architect's drawings. Capacity-based answers inherit all of this |
 | **Speed and concurrency** | Median about 25 seconds, 90th percentile about 45, occasionally minutes. Built for one user at a time; simultaneous users queue |
 | **A model provider is a dependency** | The hosted gateway needs the Cardiff VPN and is shared; local needs a GPU. When the model is unreachable the answer says so |
-| **MySQL runs on the host** | The compose MySQL service is commented out; the orchestrator reaches the host on port 3306 |
+| **The example buildings need MySQL on the host** | The compose MySQL service is commented out; the orchestrator reaches the host on port 3306. A new building uses the PostgreSQL that starts with OntoSage, or a database of yours |
 | **Redis `FLUSHDB` signs everyone out** | It removes session tokens, so users must log in again. To clear stale answers, delete only the four cache families, never the whole database |
 | **Trial access setting** | For the QA trial every role may draw on every data source. Restore the per-role lists before any other deployment (see [Security & RBAC](#security--rbac)) |
 

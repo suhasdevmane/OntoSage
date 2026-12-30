@@ -1,0 +1,14 @@
+# The building's own words for things.
+#
+# Copy the example for each word people here use and the system does not know. Take the # away from
+# the start of its lines. "layTerm" is what people say; "mapsToBrickClass" is the kind of sensor.
+
+@prefix bldg: <{NAMESPACE}> .
+@prefix hbco: <http://ontosage.org/hbco#> .
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+
+hbco:local_stuffiness a hbco:Concept ;
+    skos:prefLabel "local word for stale air"@en ;
+    hbco:layTerm "muggy in here", "no air" ;
+    hbco:mapsToBrickClass brick:CO2_Level_Sensor .

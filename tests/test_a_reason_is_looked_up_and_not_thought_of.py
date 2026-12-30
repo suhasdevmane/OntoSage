@@ -482,3 +482,26 @@ def test_what_nothing_is_recorded_about_is_not_said_to_be_missing():
     # Recorded elsewhere, "none on this floor" is a finding.
     held = [*steps, looked("plug", "ok", facts=[{"label": "Plugs and screens", "on_floor": "2"}])]
     assert sa.none_there_though_unrecorded("There is no plug or screen on floor 3.", held) == ""
+
+
+def test_what_a_search_found_nothing_like_is_not_said_to_be_missing():
+    """A search by meaning always finds something: "prayer room" found the meeting rooms."""
+
+    def searched(found, *more):
+        step = {
+            "tool": "search_everything",
+            "status": "ok",
+            "arguments": {"text": "prayer room"},
+            "result": {"status": "ok", "found": found},
+        }
+        return [step, *more]
+
+    none = "There is no prayer room in the building."
+    told = sa.none_there_though_unrecorded(none, searched([{"name": "Meeting room"}]))
+    assert "not recorded" in told
+    # Said by the building itself, it is an answer.
+    said = searched([{"name": "Prayer room", "in_place": "No"}])
+    assert sa.none_there_though_unrecorded(none, said) == ""
+    # Read from a register, what is missing is known to be missing.
+    register = {"tool": "query_records", "status": "ok", "result": {"status": "ok", "rows": []}}
+    assert sa.none_there_though_unrecorded(none, searched([], register)) == ""

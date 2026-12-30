@@ -1,0 +1,27 @@
+# What OntoSage has to be told that the model does not say.
+
+building_id: {ID}
+building_name: "{NAME}"
+
+# The namespace of the building's own things: the same, letter for letter, as in the @prefix line
+# of its Turtle files.
+ontology_namespace: "{NAMESPACE}"
+ontology_prefix: bldg
+
+# "Today", "at nine" and "last night" are read in this timezone.
+timezone: "{TIMEZONE}"
+
+# What readings are in, for sensors that state no unit of their own. One line for each quantity.
+# units:
+#   temperature: "°F"
+#   air flow: cfm
+
+# The stores in use. Each is described in database_registry.yaml.
+storage:
+  databases:
+    - readings
+
+# Answers never act on the building unless a driver is set here.
+actuation:
+  driver: none
+  points_writable: []

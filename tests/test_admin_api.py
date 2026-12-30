@@ -34,17 +34,18 @@ async def test_get_env(monkeypatch):
 @pytest.mark.asyncio
 async def test_put_env_reports_restart_required(monkeypatch):
     captured = {}
-    monkeypatch.setattr(
-        ac,
-        "apply_env",
-        lambda ch: captured.setdefault("ch", ch)
-        or {"updated": list(ch), "added": [], "skipped": []},
-    )
+
+    def saved(ch):
+        captured["ch"] = ch
+        return {"updated": list(ch), "added": [], "skipped": []}
+
+    monkeypatch.setattr(ac, "apply_env", saved)
     monkeypatch.setattr(ac, "env_path", lambda: "/app/.env")
     body = m.EnvUpdate(changes={"REDIS_HOST": "redis2"})
     resp = await m.put_env(body=body, user=None)
     assert resp.success is True
     assert resp.data["restart_required"] is True
+    assert resp.data["needs_new_containers"] == ["REDIS_HOST"]
     assert captured["ch"] == {"REDIS_HOST": "redis2"}
 
 

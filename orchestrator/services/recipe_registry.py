@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from shared.config import settings
 from shared.utils import get_logger
 
 logger = get_logger(__name__)
@@ -82,7 +83,9 @@ class RecipeRegistry:
     def _ensure_loaded(self, building_id: Optional[str] = None) -> None:
         if self._loaded:
             return
-        self.load(building_id=building_id)
+        # Every reader asked without naming a building, so the active one's own limits in
+        # recipes.yaml were loaded by nothing.
+        self.load(building_id=building_id or settings.BUILDING_ID)
 
     def load(self, *, building_id: Optional[str] = None) -> int:
         """Load base recipes + optional per-building overlay.  Returns total recipe count."""

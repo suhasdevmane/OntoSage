@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Any, Awaitable, Callable, Dict, Optional, Sequence
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence
+from zoneinfo import ZoneInfo
 
 from shared.utils import get_logger
 
@@ -278,6 +280,93 @@ def the_same_again(question: str, full: str, history: Sequence[Dict[str, Any]]) 
     return f"{asked[-1][: before.start()]}{when}{asked[-1][before.end():]}"
 
 
+#: "Show me a chart of that whole week", after the 16th of December.
+_THAT_SPAN_RE = re.compile(
+    r"\b(?:(?P<by>for|in|on|over|during|of)\s+)?(?:that|the\s+same)\s+(?:whole\s+|entire\s+|full\s+)?"
+    r"(?P<span>week|month)\b(?!\s+(?:before|after|later|earlier))",
+    re.IGNORECASE,
+)
+#: A month as people write it, and no word that only begins like one ("maybe 4").
+_MONTH_NAME = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+    r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_ONE_DAY_RE = re.compile(
+    rf"\b(?P<y1>\d{{4}})-(?P<m1>\d\d)-(?P<d1>\d\d)|"
+    rf"\b(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m2>{_MONTH_NAME})\b\.?(?:,?\s+(?P<y2>\d{{4}}))?|"
+    rf"\b(?P<m3>{_MONTH_NAME})\s+(?P<d3>\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(?P<y3>\d{{4}}))?",
+    re.IGNORECASE,
+)
+_MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def _days_in(text: Any, today: date) -> List[date]:
+    """The days a text names by their date; one without a year is the one nearest to today."""
+    out: List[date] = []
+    for m in _ONE_DAY_RE.finditer(_plain(text)):
+        month = m["m1"] or m["m2"] or m["m3"]
+        number = int(month) if month.isdigit() else _MONTHS.index(month[:3].lower()) + 1
+        year = m["y1"] or m["y2"] or m["y3"]
+        years = [int(year)] if year else [today.year - 1, today.year, today.year + 1]
+        days = []
+        for y in years:
+            try:
+                days.append(date(y, number, int(m["d1"] or m["d2"] or m["d3"])))
+            except ValueError:
+                continue  # the 31st of a month of thirty days
+        if days:
+            out.append(min(days, key=lambda d: abs((d - today).days)))
+    return out
+
+
+def that_span(question: str, full: str, history: Sequence[Dict[str, Any]], today: date) -> str:
+    """ "That week" with its dates, when the turns before name one day of it.
+
+    After a temperature on 16 December, "a chart of its temperature that whole week" was drawn of
+    the last seven days: said in full it was still "that whole week", and nothing told the model
+    which. The days a person has named count first, then those of the answer to them. With days of
+    two weeks in one of them it is not known which is meant, and nothing is changed.
+    """
+    said = _THAT_SPAN_RE.search(_plain(question))
+    if not said or _days_in(question, today):
+        return full
+    text = _plain(full) or _plain(question)
+    here = _THAT_SPAN_RE.search(text)
+    if not here:
+        return full  # the model has said which already
+    week = said["span"].lower() == "week"
+    turns = [t for t in history if t.get("role") in ("user", "assistant")]
+    ordered: List[Dict[str, Any]] = []
+    for i in range(len(turns) - 1, -1, -1):  # each question before its answer, the newest first
+        if turns[i]["role"] == "user":
+            ordered += [turns[i], *(t for t in turns[i + 1 : i + 2] if t["role"] == "assistant")]
+    for turn in ordered[: 2 * _TURNS]:
+        days = _days_in(turn.get("content"), today)
+        if not days:
+            continue
+        first = {d - timedelta(days=d.weekday()) if week else d.replace(day=1) for d in days}
+        if len(first) > 1:
+            return full
+        start = first.pop()
+        if week:
+            end = start + timedelta(days=6)
+            when = f"from {start:%A} {start.day} {start:%B %Y} to {end:%A} {end.day} {end:%B %Y}"
+        else:
+            when = f"in {start:%B %Y}"
+        return f"{text[: here.start()]}{when}{text[here.end():]}"
+    return full
+
+
+def _today() -> date:
+    """The day it is in the building."""
+    from shared.config import settings
+
+    try:
+        return datetime.now(ZoneInfo(settings.BUILDING_TIMEZONE)).date()
+    except (KeyError, ValueError, OSError):  # an unknown timezone is reported elsewhere
+        return datetime.now(timezone.utc).date()
+
+
 def _turns(history: Sequence[Dict[str, Any]]) -> str:
     """The last few turns, the newest answer at more length than those before it."""
     kept = list(history)[-2 * _TURNS :]
@@ -332,6 +421,7 @@ async def read(
         said = await _of_another(question, history, generate or _by_the_model) or said
     full = with_its_period(question, usable(question, said, history), history)
     full = the_same_again(question, full, history)
+    full = that_span(question, full, history, _today())
     refused = "" if full else f" (the model said {_plain(said)[:160]!r})"
     logger.info(f"[agent.in_full] {question!r} -> {full or 'as typed'!r}{refused}")
     return full

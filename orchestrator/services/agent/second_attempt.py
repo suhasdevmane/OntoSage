@@ -29,8 +29,20 @@ import re
 import unicodedata
 from datetime import date, datetime, timedelta
 from itertools import groupby
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Tuple,
+)
 
+from orchestrator.services import live_progress
 from shared.utils import get_logger
 
 from . import abilities, another_period, at_hours, by_meaning
@@ -582,12 +594,19 @@ _DAY_ALONE_RE = re.compile(
 )
 
 
-#: "on 4, 6, 7, 8 and 9 January": several days that share one month.
+#: "on 4, 6, 7, 8 and 9 January", "19\u201320 December": several days that share one month.
 _ONE_DAY = r"(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\s+)?\d{1,2}(?:st|nd|rd|th)?"
 _DAY_LIST_RE = re.compile(
-    rf"\b(?P<days>{_ONE_DAY}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|&)\s+){_ONE_DAY})+)"
+    rf"\b(?P<days>{_ONE_DAY}(?:(?:\s*,\s*(?:and\s+)?|\s+(?:and|&|to|until|till|through)\s+"
+    rf"|\s*[-/\u2010-\u2015]\s*){_ONE_DAY})+)"
     rf"\s+(?:of\s+)?{_IN_MONTH}"
     r"(?:,?\s+(?:19|20)\d\d)?",
+    re.IGNORECASE,
+)
+#: "Sat 19" and "Sunday the 20th", in an answer whose month was said before.
+_DAY_OF_WEEK_RE = re.compile(
+    r"\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b"
+    r"(?!\s*[%\u00b0:]|\.\d)",
     re.IGNORECASE,
 )
 
@@ -609,7 +628,16 @@ def _without_known_days(text: str, days: Set[str]) -> str:
         said = [int(d) for d in re.findall(r"\d{1,2}", m.group("days"))]
         return "those days" if all((d, month) in held for d in said) else m.group(0)
 
-    return _DAY_ALONE_RE.sub(one, _DAY_LIST_RE.sub(several, text or "")) if held else text
+    days_held = [d for d in map(_as_day, (x[:10] for x in days)) if d]
+    named = {("mon tue wed thu fri sat sun".split()[d.weekday()], d.day) for d in days_held}
+
+    def of_the_week(m: "re.Match[str]") -> str:
+        return "that day" if (m.group(1).lower(), int(m.group(2))) in named else m.group(0)
+
+    if not held:
+        return text
+    text = _DAY_ALONE_RE.sub(one, _DAY_LIST_RE.sub(several, text or ""))
+    return _DAY_OF_WEEK_RE.sub(of_the_week, text)
 
 
 def _without_known_times(text: str, clocks: Set[int]) -> str:
@@ -2129,6 +2157,14 @@ def asks_which_though_each_was_read(answer: str, steps: Sequence[Dict[str, Any]]
     return ""
 
 
+#: Lookups that show the nearest there is. One of these that "found" something may have found
+#: nothing of what was asked for, which only the answer then says.
+_SEARCHES = frozenset(
+    {"search_everything", "search_documents", "find_facility_or_topic", "find_places"}
+    | {"find_record", "about_this_building", "what_is_measured"}
+)
+
+
 #: "There is no plug or screen in Room 1.09": of a thing, and not of a record or a reading.
 _THERE_IS_NONE_RE = re.compile(
     r"\bthere\s+(?:is|are)\s+no\s+(?!(?:[\w-]+\s+){0,2}(?:records?|recorded|information|data|"
@@ -2150,7 +2186,16 @@ def none_there_though_unrecorded(answer: str, steps: Sequence[Dict[str, Any]]) -
         for s in looked
         if (s.get("result") or {}).get("status") in (NOTHING_MATCHED, NOT_FOUND)
     )
-    if not missed:
+    if all(s.get("tool") in _SEARCHES for s in steps if s.get("status") == OK):
+        # A search by meaning always finds the nearest there is. "Prayer room" found meeting
+        # rooms, and the answer was "there is no prayer room in the building".
+        missed += " " + " ".join(
+            str((s.get("arguments") or {}).get(k) or "")
+            for s in steps
+            for k in ("text", "query")
+            if s.get("tool") in ("search_everything", "search_documents")
+        )
+    if not missed.strip():
         return ""
     held = by_meaning.stems(
         " ".join(
@@ -3517,9 +3562,18 @@ def amend_evidence_record(
     if sources:
         out["sources"] = sources
     out["source_tier"] = "measurement" if any(s["kind"] == "sensor" for s in sources) else ""
+    read = [
+        live_progress.was_read(str(s.get("tool")), s.get("arguments"))
+        for s in steps
+        if s.get("status") == OK
+    ]
+    out["looked_up"] = list(dict.fromkeys(r for r in read if r))
+    ran = [str(s.get("tool")) for s in steps if s.get("status") == OK]
+    out["only_searched"] = bool(ran) and set(ran) <= _SEARCHES
+    made = int(attempt.get("tool_calls") or 0)
     out["analysis_method"] = (
         f"direct lookups{'' if first else ', made after the first attempt did not answer'} "
-        f"({attempt.get('tool_calls') or 0} lookups)"
+        f"({made} lookup{'' if made == 1 else 's'})"
     )
     stamp = (retrieved_at or datetime.utcnow()).replace(microsecond=0)
     out["retrieved_at"] = stamp.isoformat() + "Z"

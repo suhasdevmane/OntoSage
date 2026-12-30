@@ -239,6 +239,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     return 1 if any(f["weight"] == read_back.STOPS for f in report["to_put_right"]) else 0
 
 
+def _quiet() -> None:
+    """Keep the services' own start-up messages out of a report that a person reads."""
+    import logging
+    import warnings
+
+    logging.disable(logging.WARNING)
+    warnings.simplefilter("ignore")
+
+
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
+    _quiet()
     raise SystemExit(main())

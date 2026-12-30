@@ -112,10 +112,20 @@ def test_empty_register_declines_and_names_upload_path():
     assert not r["success"]
     assert "No compliance register is held" in r["formatted_response"]
     # The upload path is for an administrator only; every reader keeps the decline.
-    assert "admin portal" not in r["formatted_response"]
+    assert "Records page" not in r["formatted_response"]
     admin = asyncio.run(_svc(fake).answer("Which checks are overdue?", now=NOW, for_admin=True))
     assert "No compliance register is held" in admin["formatted_response"]
-    assert "admin portal" in admin["formatted_response"]
+    assert "Records page" in admin["formatted_response"]
+
+
+def test_a_check_due_today_is_due_and_not_late():
+    # A register gives the day and no time: read as midnight, a check was late on its own day.
+    fake = _FakeSparql(rows=[], count=82)
+    asyncio.run(_svc(fake).answer("Which checks are overdue?", now=NOW))
+    asyncio.run(_svc(fake).answer("What is due in the next 14 days?", now=NOW))
+    midnight = NOW.strftime("%Y-%m-%dT00:00:00")
+    assert f'?due < "{midnight}"' in fake.queries[0]
+    assert any(f'?due >= "{midnight}"' in q for q in fake.queries)
 
 
 def test_loaded_register_with_nothing_overdue_is_positive():

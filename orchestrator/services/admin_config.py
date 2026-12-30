@@ -32,11 +32,12 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import yaml
 
 from orchestrator.services.store_names import Columns, columns_of
+from shared import saved_settings
 from shared.db_clock import UTC_SESSION_INIT
 from shared.utils import get_logger
 
@@ -150,11 +151,45 @@ def read_env(path: Optional[Path] = None) -> List[Dict[str, Any]]:
         out.append(
             {
                 "key": key,
-                "value": MASK if (secret and raw) else raw,
+                "value": MASK if (secret and raw) else saved_settings.value_of(raw),
                 "is_secret": secret,
             }
         )
     return out
+
+
+def waiting_for_a_restart(names: Dict[str, str], running: Any) -> Dict[str, str]:
+    """What is saved in .env and differs from what runs, for a form that shows its own settings.
+
+    ``names`` maps the form's field to the setting. A form filled from the running values showed
+    the old choice again after a save, and saving it once more took the choice back.
+    """
+    held = {
+        m[1]: saved_settings.value_of(m[2])
+        for m in map(_KV_RE.match, _read_env_text().splitlines())
+        if m
+    }
+    return {
+        field: held[key]
+        for field, key in names.items()
+        if held.get(key) and held[key] != str(getattr(running, key, "") or "")
+    }
+
+
+def _as_written(value: str) -> str:
+    """A value as it has to stand in .env for Docker Compose to read what was typed.
+
+    Compose puts another setting in place of ``$name`` and takes `` #`` for the start of a remark,
+    except between single quotes. ``${NAME}`` is left alone: that is how one setting names another.
+    """
+    if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'":
+        return value
+    risky = "$" in re.sub(r"\$\{\w+(?::?-[^}]*)?\}", "", value) or re.search(r"(^|\s)#", value)
+    if not risky and value == value.strip() and value[:1] not in ('"', "'"):
+        return value
+    if "'" in value:
+        raise ValueError("a value with a $ or a # in it cannot have a ' too")
+    return f"'{value}'"
 
 
 def apply_env(changes: Dict[str, str], path: Optional[Path] = None) -> Dict[str, Any]:
@@ -164,7 +199,7 @@ def apply_env(changes: Dict[str, str], path: Optional[Path] = None) -> Dict[str,
       * a change whose value == MASK is skipped (unchanged secret).
       * an existing ``KEY=`` line has its value replaced in place.
       * a new key is appended at the end.
-    Returns a summary {updated: [...], added: [...], skipped: [...]}.
+    Returns a summary {updated: [...], added: [...], skipped: [...], refused: [why, ...]}.
     """
     p = path or env_path()
     text = _read_env_text(p)
@@ -177,23 +212,38 @@ def apply_env(changes: Dict[str, str], path: Optional[Path] = None) -> Dict[str,
         if m and not line.strip().startswith("#"):
             key_line[m.group(1)] = i
 
-    summary: Dict[str, List[str]] = {"updated": [], "added": [], "skipped": []}
+    summary: Dict[str, List[str]] = {"updated": [], "added": [], "skipped": [], "refused": []}
     appended: List[str] = []
+    same: List[str] = []
     for key, value in changes.items():
         if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
             summary["skipped"].append(f"{key} (invalid name)")
+            summary["refused"].append(f"{key}: this is no name for a setting")
             continue
         # Reject CR/LF in a value: a newline would inject extra KEY=value lines
         # into .env (e.g. value="x\nADMIN_PASSWORD=pwned").
         if "\n" in value or "\r" in value:
             summary["skipped"].append(f"{key} (newline in value rejected)")
+            summary["refused"].append(f"{key}: a value is one line")
             continue
         if value == MASK:
             summary["skipped"].append(key)  # unchanged secret
             continue
-        new_line = f"{key}={value}"
+        try:
+            new_line = f"{key}={_as_written(value)}"
+        except ValueError as exc:
+            summary["skipped"].append(f"{key} ({exc})")
+            summary["refused"].append(f"{key}: {exc}")
+            continue
         if key in key_line:
-            lines[key_line[key]] = new_line
+            held = _KV_RE.match(lines[key_line[key]])
+            if held and value.strip() in (held[2].strip(), saved_settings.value_of(held[2])):
+                summary["skipped"].append(key)  # a form sends all its fields, changed or not
+                same.append(key)
+                continue
+            # The remark beside the old value stays beside the new one.
+            remark = re.search(r"\s+#.*$", held[2]) if held and held[2][:1] not in "\"'" else None
+            lines[key_line[key]] = new_line + (remark[0] if remark else "")
             summary["updated"].append(key)
         else:
             appended.append(new_line)
@@ -207,6 +257,9 @@ def apply_env(changes: Dict[str, str], path: Optional[Path] = None) -> Dict[str,
 
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if path is None:
+        # The unchanged ones too: the file may have been changed by hand since this process began.
+        saved_settings.changed([*summary["updated"], *summary["added"], *same])
     logger.info(
         f"[admin_config] .env updated={summary['updated']} added={summary['added']} "
         f"skipped={len(summary['skipped'])} → {p}"
@@ -274,10 +327,11 @@ def read_databases() -> List[Dict[str, Any]]:
                     ),
                     "source": source,
                     # Real vs synthetic DATA SOURCE. Each building declares this per
-                    # connection via `nature:` in its own database_registry.yaml;
-                    # absent => synthetic, so a source is never claimed to be real
-                    # unless the building says so. `note` is the human hint on the card.
-                    "nature": conn.get("nature", "synthetic"),
+                    # connection via `nature:` in its own database_registry.yaml.
+                    # Absent => "", and the page says neither: a manager's own exports
+                    # were shown as "synthetic" when nothing was declared of them.
+                    # `note` is the human hint on the card.
+                    "nature": str(conn.get("nature") or "").strip().lower(),
                     "note": conn.get("note", ""),
                 }
             )
@@ -487,6 +541,7 @@ def add_database(
     database: str,
     table: Optional[str] = None,
     columns: Optional[str] = None,
+    nature: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Add a SQL-family DB connection: overlay entry (${ENV} refs) + values in .env.
 
@@ -495,8 +550,13 @@ def add_database(
 
     ``table`` is required for ``mysql_narrow`` (the adapter reads ``cfg["table"]``); for the wide
     ``mysql`` type it names the wide table. ``columns`` are a narrow table's own names for the
-    sensor's id, the time and the value, in that order and separated by commas.
+    sensor's id, the time and the value, in that order and separated by commas. ``nature`` says
+    whether the readings were measured ("real") or made up ("synthetic"); without it neither is
+    claimed.
     """
+    nature = (nature or "").strip().lower()
+    if nature not in ("", "real", "synthetic"):
+        raise ValueError("nature is 'real' (measured) or 'synthetic' (made up)")
     own = [c.strip() for c in (columns or "").split(",") if c.strip()]
     if own and len(own) != 3:
         raise ValueError("columns are three names: the sensor's id, the time, the value")
@@ -533,6 +593,11 @@ def add_database(
     if own:
         entry["columns"] = dict(zip(("uuid", "timestamp", "value"), own))
         columns_of(entry)  # refuses a name that no column can have
+    if nature:
+        entry["nature"] = nature
+
+    for value in env_changes.values():
+        _as_written(str(value))  # refuses what .env cannot hold, before anything is saved
 
     # 1) persist the overlay registry entry
     path = db_custom_path()
@@ -551,7 +616,7 @@ def add_database(
     except OSError as e:
         raise ValueError(f"could not write {path} ({e}). Is ./input mounted read-write?") from e
 
-    # 2) persist the credential values to .env
+    # 2) persist the credential values to .env (each was found fit to be written above)
     apply_env(env_changes)
     # 3) make the running process see them now (no restart): resolve_connection()
     #    expands ${VAR} against os.environ, so keep it consistent with the .env we
@@ -585,14 +650,15 @@ def delete_database(key: str) -> Dict[str, Any]:
 # ── Connection resolution + live probes (test / introspect / preview) ──────────
 
 
-def resolve_env_value(v: Any) -> Any:
-    """Expand ``${VAR}`` / ``${VAR:-default}`` references against os.environ."""
+def resolve_env_value(v: Any, env: Optional[Mapping[str, str]] = None) -> Any:
+    """Expand ``${VAR}`` / ``${VAR:-default}`` references against os.environ, or against ``env``."""
+    env = os.environ if env is None else env
     if not isinstance(v, str):
         return v
 
     def _sub(m: "re.Match") -> str:
         var, default = m.group(1), m.group(2)
-        return os.environ.get(var, default if default is not None else "")
+        return env.get(var, default if default is not None else "")
 
     return _ENV_REF.sub(_sub, v)
 
@@ -610,6 +676,12 @@ def _registry_entry(key: str) -> Optional[Dict[str, Any]]:
         if isinstance(conn, dict):
             return conn
     return None
+
+
+def raw_databases() -> Dict[str, Dict[str, Any]]:
+    """Every connection with its fields as they are written, for a caller that opens it."""
+    entries = {str(d["key"]): _registry_entry(str(d["key"])) for d in read_databases()}
+    return {key: entry for key, entry in entries.items() if entry is not None}
 
 
 def resolve_connection(key: str) -> Optional[Dict[str, Any]]:

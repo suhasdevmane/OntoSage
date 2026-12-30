@@ -149,5 +149,8 @@ def test_both_ingest_paths_call_the_shared_step():
     main_src = Path("orchestrator/main.py").read_text("utf-8")
 
     assert "await self.link_unlinked_spaces(result)" in registry_src, "boot ingest"
-    assert "await registry.link_unlinked_spaces(merged)" in main_src, "reingest endpoint"
+    assert "await self.link_unlinked_spaces(plan)" in registry_src, "one floor read again"
+    assert "await registry.read_floor(path)" in main_src, "reingest endpoint"
+    files_src = Path("orchestrator/services/building_files.py").read_text("utf-8")
+    assert "get_floor_plan_registry().read_floor(path)" in files_src, "console upload"
     assert "_link_ontology(unlinked" not in main_src, "reingest re-grew a private copy"

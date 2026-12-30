@@ -107,8 +107,9 @@ _METERED_BY = """{ ?p brick:isPointOf ?m } UNION { ?m brick:hasPoint ?p }
 _POINT_PART_OF = (
     """{ ?p brick:isPartOf|rec:isPartOf ?loc } UNION { ?loc brick:hasPart|rec:hasPart ?p }"""
 )
-_SERVES = """{ ?e brick:hasLocation|brick:feeds|rec:locatedIn ?loc }
-  UNION { ?loc brick:isFedBy|brick:isLocationOf ?e }"""
+#: Where a machine stands, and what it serves. "What equipment is in the plant room?" is the first.
+_STANDS_IN = """{ ?e brick:hasLocation|rec:locatedIn ?loc } UNION { ?loc brick:isLocationOf ?e }"""
+_FEEDS = """{ ?e brick:feeds ?loc } UNION { ?loc brick:isFedBy ?e }"""
 
 #: What a unit's own sensors measure in its ducts, pipes and settings, which is never the room.
 _INSIDE_THE_UNIT_RE = re.compile(
@@ -532,6 +533,10 @@ class Catalogue:
         self.attached: Dict[str, List[Point]] = {}
         self.children: Dict[str, Set[str]] = {}
         self.units: Dict[str, Set[str]] = {}  # a room or zone -> the equipment in it or feeding it
+        #: A place -> the equipment that stands in it, and the equipment that serves it, whether or
+        #: not a reading of it is stored.
+        self.standing_in: Dict[str, Set[str]] = {}
+        self.served_by: Dict[str, Set[str]] = {}
         #: What the model names and nothing here reads: equipment without a stored reading.
         self.silent: Dict[str, Place] = {}
         #: The area the model states for a place, in square metres.
@@ -630,9 +635,10 @@ class Catalogue:
         part_rows = bindings(
             await run(_PREFIXES + "SELECT DISTINCT ?a ?b WHERE { " + _PART_OF + " }")
         )
-        serve_rows = bindings(
-            await run(_PREFIXES + "SELECT DISTINCT ?e ?loc WHERE { " + _SERVES + " }")
-        )
+        stand_rows, feed_rows = [
+            bindings(await run(_PREFIXES + "SELECT DISTINCT ?e ?loc WHERE { " + how + " }"))
+            for how in (_STANDS_IN, _FEEDS)
+        ]
         rank_rows = bindings(
             await run(
                 _PREFIXES + "SELECT ?store ?n WHERE { ?store ontosage:seriesAuthorityRank ?n }"
@@ -686,7 +692,22 @@ class Catalogue:
                 cat.places[a].parents.add(b)
                 cat.children.setdefault(b, set()).add(a)
 
-        for r in serve_rows:
+        # A meter that says what it meters does not measure the room it stands in: "how much
+        # electricity did the building use?" was the main meter's reading as the plant room's.
+        meters_what: Dict[str, Set[str]] = {}
+        for p, locs in hung.items():
+            for meter in located.get(p, ()):
+                meters_what.setdefault(meter, set()).update(locs)
+
+        for rows, held in ((stand_rows, cat.standing_in), (feed_rows, cat.served_by)):
+            for r in rows:
+                unit_of = cat.places.get(r["e"]) or cat.silent.get(r["e"])
+                if unit_of and unit_of.kind == "equipment" and r["loc"] in cat.places:
+                    held.setdefault(r["loc"], set()).add(unit_of.iri)
+
+        for r in [*stand_rows, *feed_rows]:
+            if r["loc"] not in meters_what.get(r["e"], {r["loc"]}):
+                continue
             unit_of, where = cat.places.get(r["e"]), cat.places.get(r["loc"])
             if unit_of and where and unit_of.kind == "equipment" and where.kind in ("room", "zone"):
                 cat.units.setdefault(where.iri, set()).add(unit_of.iri)
@@ -1001,10 +1022,41 @@ class Catalogue:
             match.note = f"read '{asked}' as {match.said}"
         return match
 
+    def equipment_of(self, place: Place, how: Dict[str, Set[str]]) -> List[Place]:
+        """The equipment that ``how`` (``standing_in`` or ``served_by``) gives a place, by name.
+
+        What stands on a floor stands in its rooms, so for a floor its rooms are looked through too.
+        """
+        places = {place.iri}
+        if place.kind == "floor" and how is self.standing_in:
+            places |= self.children.get(place.iri, set())
+        found = [self.places.get(i) or self.silent[i] for p in places for i in how.get(p, ())]
+        by_name = {
+            p.iri: [int(w) if w.isdigit() else w for w in re.split(r"(\d+)", p.said.lower())]
+            for p in found
+        }
+        return sorted({p.iri: p for p in found}.values(), key=lambda p: by_name[p.iri])
+
     def called_with_no_readings(self, asked: str) -> List[Place]:
         """The equipment of exactly this name that no reading is stored for."""
         want = tokens(" ".join(str(asked or "").split()))
         return [p for p in self.silent.values() if want and want in p.names]
+
+    def others_of_the_kind(self, asked: str, found: Sequence[Place]) -> List[Place]:
+        """The equipment of the kind that was asked for and that has no reading stored.
+
+        "Which rooms does the air handling unit serve?" was answered with the floor of the one
+        unit that has readings; the building's other unit feeds two floors and was left out.
+        Nothing is added to a machine asked for by its own name or number.
+        """
+        want = tokens(" ".join(str(asked or "").split()))
+        if not found or not want or any(p.kind != "equipment" for p in found):
+            return []
+        if any(w.isdigit() for w in want) or codes(want) or any(want in p.names for p in found):
+            return []
+        silent = self.unread(asked)
+        have = {p.iri for p in found}
+        return [p for p in silent.places or silent.candidates if p.iri not in have]
 
     def unread(self, asked: str) -> Match:
         """``resolve`` among the equipment no reading is stored for, which the building does have.

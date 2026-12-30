@@ -283,9 +283,14 @@ class ReportIntakeService:
         status: Optional[str] = None,
         category: Optional[str] = None,
         building_id: Optional[str] = None,
+        sent_by: str = "",
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
-        """List reports for admin triage with optional filters, URGENT first."""
+        """List reports for admin triage with optional filters, URGENT first.
+
+        ``sent_by`` is ``people`` for what was reported in the chat, ``rules`` for the alerts that
+        the rules engine files in the same table, or empty for both.
+        """
         if not self.postgres or getattr(self.postgres, "pool", None) is None:
             return []
         clauses, params = [], []
@@ -298,6 +303,10 @@ class ReportIntakeService:
         if building_id:
             params.append(building_id)
             clauses.append(f"building_id = ${len(params)}")
+        if sent_by:
+            params.append("[RULE ALERT]%")
+            no = "NOT " if sent_by == "people" else ""
+            clauses.append(f"COALESCE(title, '') {no}LIKE ${len(params)}")
         where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
         params.append(limit)
         sql = (

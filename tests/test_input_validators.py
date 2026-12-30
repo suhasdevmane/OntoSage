@@ -201,6 +201,7 @@ class TestRulesYaml:
               - id: co2_high
                 trigger:
                   concept: co2_level
+                  scope: all
                   op: ">"
                   threshold: 1000
                 action:
@@ -237,6 +238,7 @@ class TestRulesYaml:
               - id: bad_op
                 trigger:
                   concept: co2_level
+                  scope: all
                   op: "GREATER"
                   threshold: 1000
                 action:
@@ -311,6 +313,26 @@ class TestRulesYaml:
         ok, issues = validate_rules_yaml(p)
         assert ok is False
         assert any("duplicate" in i for i in issues)
+
+    def test_a_limit_on_a_quantity_says_which_sensors(self, tmp_path):
+        """The engine never runs such a rule, so the check must not call it fine."""
+        p = _write(
+            tmp_path / "rules.yaml",
+            """
+            rules:
+              - id: co2_high
+                trigger:
+                  concept: co2_level
+                  op: ">"
+                  threshold: 1000
+                action:
+                  type: notify
+                  message: "CO2 high"
+            """,
+        )
+        ok, issues = validate_rules_yaml(p)
+        assert ok is False
+        assert any("scope" in i for i in issues)
 
 
 # ── channels.yaml ─────────────────────────────────────────────────────────────

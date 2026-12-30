@@ -142,7 +142,7 @@ def test_every_coverage_surface_also_reports_freshness():
     """The three places that publish "N of M sensors have rows"."""
     assert '"total_reporting"' in MAIN, "the batch coverage badge omits freshness"
     assert '"reporting": reporting' in MAIN, "the per-datasource card omits freshness"
-    assert "reporting in the last" in ONBOARD, "the onboarding readiness line omits freshness"
+    assert "of them in the last" in ONBOARD, "the onboarding readiness line omits freshness"
 
 
 def test_the_unmeasured_case_survives_into_the_readout():

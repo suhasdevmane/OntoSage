@@ -120,6 +120,63 @@ def test_a_heading_inside_a_code_fence_is_not_a_section():
     assert pr.authoring_sections(text) == []
 
 
+# ── the blank lines of a form ────────────────────────────────────────────────
+
+FORM = """---
+record_type: building_function
+owner: "Building manager"
+tables:
+  - name: "Building function register"
+    maps_to: building_functions
+---
+
+# Building function register
+
+## How to fill this in
+
+A line without `in_place` is not read.
+
+## Building function register
+
+| code | function | system | in_place | how_it_works |
+|---|---|---|---|---|
+| BF-001 | Electric cars charged | EV charging |  |  |
+| BF-002 | Fresh air by itself | ventilation | Yes | Fans follow the CO2. |
+
+The list is looked at every year.
+"""
+
+
+def test_a_line_of_a_form_nobody_filled_in_is_no_passage():
+    """Found by a search, it reads as if the building had said that it charges cars."""
+    text = pr.indexable_text(FORM)
+    assert "Electric cars" not in text and "BF-001" not in text
+    assert "Fans follow the CO2." in text and "| code | function |" in text
+    assert "How to fill" not in text and "is not read" not in text
+    assert "The list is looked at every year." in text
+
+
+def test_a_form_with_no_line_filled_in_goes_with_its_heading():
+    text = pr.indexable_text(FORM.replace("| Yes | Fans follow the CO2. |", "|  |  |"))
+    assert "BF-" not in text and "| code |" not in text and "## Building function" not in text
+    assert "The list is looked at every year." in text
+
+
+def test_a_register_that_is_no_form_keeps_its_empty_cells():
+    from orchestrator.services.record_documents import without_blank_form_lines
+
+    assert without_blank_form_lines(REGISTER) == REGISTER
+    assert without_blank_form_lines("# Policy\n\nBe kind.\n") == "# Policy\n\nBe kind.\n"
+
+
+def test_the_index_is_made_again_when_what_is_embedded_changes(tmp_path, monkeypatch):
+    form = tmp_path / "form.md"
+    form.write_text(FORM, encoding="utf-8")
+    before = di._index_revision_sha(form, "same file")
+    monkeypatch.setattr(pr, "indexable_text", lambda text: "less of it")
+    assert di._index_revision_sha(form, "same file") != before
+
+
 # ── the indexer ──────────────────────────────────────────────────────────────
 
 

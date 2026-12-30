@@ -94,10 +94,10 @@ def test_a_rule_that_reaches_nobody_is_not_called_a_warning(monkeypatch):
     silent = _look(monkeypatch, ["co2"], [rule])["warnings"]
     assert silent["alert_rules_of_the_building"] == [rule]
     assert silent["who_gets_the_message"].startswith("nobody")
-    assert "no message is sent" in silent["an_alert_of_ones_own"]
+    assert "no message is sent" in silent["an_alert_of_ones_own"].lower()
     heard = _look(monkeypatch, ["co2"], [rule], reached=True)["warnings"]
     assert not heard["who_gets_the_message"].startswith("nobody")
-    assert "no message is sent" not in heard["an_alert_of_ones_own"]
+    assert "no message is sent" not in heard["an_alert_of_ones_own"].lower()
 
 
 def test_a_building_without_rules_says_so(monkeypatch):
