@@ -43,6 +43,38 @@ class SensorId:
 
 SENSOR_ID = SensorId()
 
+_UUID = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", re.IGNORECASE)
+#: Names a query gives a series id and nothing else. "id" alone is also a device's or a record's.
+_SAYS_SERIES = ("uuid", "timeseries", "tsid")
+
+
+def series_id(variable: Any, cell: Any) -> Optional[str]:
+    """The sensor id that one cell of a query's result holds; None when it holds something else.
+
+    A UUID is taken from any variable with "id" in its name. Any other id (``AHU1.SAT-01``) is
+    taken only from a variable that says it is a series, because a serial number looks the same.
+    """
+    if not isinstance(cell, Mapping):
+        return None
+    name, value = str(variable).lower(), str(cell.get("value") or "")
+    if "id" in name and _UUID.fullmatch(value):
+        return value
+    if cell.get("type") == "uri" or "://" in value:
+        return None
+    if any(word in name for word in _SAYS_SERIES) and SENSOR_ID.match(value):
+        return value
+    return None
+
+
+def has_series_id(bindings: Any) -> bool:
+    """Whether any row of a query's result names a sensor whose readings can be read."""
+    return any(
+        series_id(name, cell)
+        for row in bindings or []
+        if isinstance(row, Mapping)
+        for name, cell in row.items()
+    )
+
 
 @dataclass(frozen=True)
 class Columns:

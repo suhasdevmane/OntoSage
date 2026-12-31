@@ -80,9 +80,9 @@ def _load_comfort_standards() -> Dict:
             raw = json.load(f)
         standards = {}
         for key, cfg in raw.items():
-            standards[key] = {
-                k: tuple(v) for k, v in cfg.items() if isinstance(v, list) and len(v) == 2
-            }
+            bands = {k: tuple(v) for k, v in cfg.items() if isinstance(v, list) and len(v) == 2}
+            if bands:
+                standards[key] = bands
         return standards
     except Exception as e:
         logger.warning(f"Failed to load {path}, using built-in defaults: {e}")

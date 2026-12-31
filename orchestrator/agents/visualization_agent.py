@@ -179,12 +179,18 @@ class VisualizationAgent:
 
         # uuid → human-readable label from sensor metadata, if present
         label_map: Dict[str, str] = {}
+        meta: Dict[str, Any] = {}
         try:
             meta = (state.intermediate_results or {}).get("sensor_metadata") or {}
             label_map = {u: (m.get("label") or u) for u, m in meta.items()}
         except Exception:
-            label_map = {}
+            label_map, meta = {}, {}
 
+        from orchestrator.services.chart_words import title_and_axis
+
+        drawn = {str(r.get("uuid") or r.get("sensor_uuid") or "sensor") for r in records}
+        title, axis = title_and_axis(meta, sorted(drawn))
+        words_b64 = _b64.b64encode(json.dumps([title, axis]).encode()).decode()
         data_b64 = _b64.b64encode(json.dumps({"data": records}, default=str).encode()).decode()
         label_b64 = _b64.b64encode(json.dumps(label_map, default=str).encode()).decode()
 
@@ -198,6 +204,7 @@ import base64, io as _io, json as _json
 
 _raw = _json.loads(base64.b64decode("{data_b64}").decode())
 _labels = _json.loads(base64.b64decode("{label_b64}").decode())
+_title, _axis = _json.loads(base64.b64decode("{words_b64}").decode())
 
 df = pd.DataFrame(_raw.get("data", []))
 if "sensor_uuid" in df.columns and "uuid" not in df.columns:
@@ -223,10 +230,10 @@ else:
         sub = df[df["uuid"] == u]
         ax.plot(sub["timestamp"], sub["value"], label=str(_labels.get(u, u)),
                 color=colors[i % len(colors)], linewidth=1.6, alpha=0.9)
-    ax.set_title("Sensor Readings Over Time", fontsize=14, fontweight="bold", pad=12)
+    ax.set_title(_title, fontsize=14, fontweight="bold", pad=12)
     ax.set_xlabel("Time", fontsize=11)
-    ax.set_ylabel("Value", fontsize=11)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d %H:%M"))
+    ax.set_ylabel(_axis, fontsize=11)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%d %b %H:%M"))
     fig.autofmt_xdate(rotation=30)
     if df["uuid"].nunique() > 1:
         ax.legend(loc="upper left", fontsize=9)

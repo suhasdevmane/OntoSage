@@ -399,6 +399,30 @@ def test_rows_of_one_source_are_shown_together_with_the_lookup_that_reads_more(s
 # ------------------------------------------------------------------ in the loop
 
 
+def test_a_facility_under_another_name_is_found_by_meaning(monkeypatch):
+    """ "exit route" matched no name, and the fire exits and the evacuation procedure were there."""
+    import asyncio
+
+    async def nothing(_text):
+        return []
+
+    async def near(_tools, text, least=0.0):
+        assert text == "exit route"
+        shown = {"name": "Emergency Evacuation", "answer": "Leave by the nearest marked exit."}
+        return [(bm.Entry("topic", "Emergency Evacuation", ["evacuation"], shown, "read it"), 0.6)]
+
+    monkeypatch.setattr(bm, "nearest", near)
+    tools = tb.Toolbox(capability_resolve=nothing)
+    monkeypatch.setattr(tb, "by_meaning_on", lambda: False)
+    alone = asyncio.run(tools.find_facility_or_topic("exit route"))
+    assert alone["status"] == tb.NOTHING_MATCHED and "near_in_meaning" not in alone
+    monkeypatch.setattr(tb, "by_meaning_on", lambda: True)
+    found = asyncio.run(tools.find_facility_or_topic("exit route"))
+    assert found["status"] == tb.OK and found["matched"] == 0
+    assert found["near_in_meaning"][0]["nearest"][0]["name"] == "Emergency Evacuation"
+    assert "under another name" in found["note"]
+
+
 def test_off_by_default_the_model_is_offered_what_it_was(monkeypatch):
     monkeypatch.setattr(tb, "by_meaning_on", lambda: False)
     assert tb.tools_offered() is tb.TOOL_SPECS
@@ -627,3 +651,32 @@ def test_one_entry_far_ahead_does_not_hide_what_comes_right_behind_it():
     # As many near ones as before are shown where there are enough of them.
     near = [(bm.Entry(f"s{n}", f"N{n}", [""]), 0.98 - n / 100) for n in range(9)]
     assert len(bm.chosen(near)) == bm._SHOWN
+
+
+@pytest.mark.parametrize(
+    "asked, wanted",
+    [
+        ("How does the system respond to high occupancy?", True),
+        ("Does the building adjust the heating by itself?", True),
+        ("What happens when a room gets too full?", True),
+        ("What does the building do if the power fails?", True),
+        ("Will it react to an open window?", True),
+        ("How many people are in the building?", False),
+        ("How do I adjust the chair in Room 2.01?", False),
+        ("What happened on Tuesday?", False),
+    ],
+)
+def test_what_a_building_does_when_something_happens_is_read_from_its_functions(asked, wanted):
+    """ "How does the system respond to high occupancy?" was shown that people are counted only."""
+
+    def function(name, score):
+        return (bm.Entry("BuildingFunction", name, [""], {"functionInPlace": "yes"}), score)
+
+    counted = function("People counted", 0.80)
+    fresh, stopped = function("Fresh air follows the CO2", 0.74), function("Entry stopped", 0.72)
+    far = function("Birds watched", 0.60)
+    topic = (bm.Entry("topic", "Occupancy limits", [""], {"says": "x"}), 0.85)
+    near, ranked = [topic, counted], [topic, counted, fresh, stopped, far]
+    names = [e.name for e, _ in bm.with_what_it_does(asked, near, ranked)]
+    more = ["Fresh air follows the CO2", "Entry stopped"] if wanted else []
+    assert names == ["Occupancy limits", "People counted", *more]

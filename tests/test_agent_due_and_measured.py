@@ -16,6 +16,7 @@ from datetime import datetime
 import pytest
 
 from orchestrator.services import record_registry as rr
+from orchestrator.services.agent import complete
 from orchestrator.services.agent import first_attempt as fa
 from orchestrator.services.agent import question_notes
 from orchestrator.services.agent import registers as reg
@@ -118,6 +119,8 @@ def test_what_is_overdue_and_what_is_due_soon_over_every_register():
     late = {line["register"]: line.get("longest_overdue") for line in got["registers"]}
     # Tested after it was due: done. Its next date was simply not moved on.
     assert [r["what"] for r in late["Fire safety asset"]] == ["Dry riser"]
+    # Asked what needs doing next month, the one two weeks late was not named.
+    assert "whatever month" in got["what_is_overdue_needs_it_too"]
 
 
 def test_what_peoples_safety_hangs_on_is_named_apart_from_what_is_latest(monkeypatch):
@@ -130,6 +133,25 @@ def test_what_peoples_safety_hangs_on_is_named_apart_from_what_is_latest(monkeyp
     assert got["the_longest_overdue_of_all"]["what"] == "Extract fan"
     first = got["overdue_and_peoples_safety_hangs_on_it"]
     assert first["in_all"] == 1 and first["longest_overdue_first"][0]["what"] == "Dry riser"
+
+
+def test_what_a_row_answers_with_yes_is_said_of_it(monkeypatch):
+    """A service marked statutory was not among the statutory ones: the word names the field."""
+    boiler = """b:p3 a o:AssetProfile ; rdfs:label "Boiler" ; o:recordId "P3" ; o:isStatutory true ;
+ o:lastVisited "2026-07-20" ; o:inspectionIntervalDays "30" .
+"""
+    monkeypatch.setattr(sys.modules[__name__], "TTL", TTL + boiler)
+    got = call("what_is_due", days_ahead=30, about="statutory inspection")
+    assert [r["what"] for r in got["due_soon"]] == ["Boiler"]
+
+
+def test_what_is_late_is_said_with_what_is_still_to_come():
+    """Of the inspections due in January one was given, and not the one two weeks late."""
+    got = call("what_is_due", days_ahead=60, about="fire")
+    steps = [{"tool": "what_is_due", "status": "ok", "result": got}]
+    told = complete.still_to_be_said("The extinguishers are due on 14 August.", steps)
+    assert told.startswith("Overdue already, and still to be done: Dry riser (due ")
+    assert not complete.still_to_be_said("The dry riser is overdue.", steps)
 
 
 def test_one_subject_is_kept_and_a_longer_period_reaches_further():

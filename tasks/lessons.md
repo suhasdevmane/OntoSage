@@ -4417,3 +4417,99 @@ A function that waits for the card to cool was written a second time in the same
 name. The later one hid the first, and a test hung.
 
 **The practice:** search the module for the name before adding it.
+
+## #236 — A remark behind a name is passed over (2026-12-30)
+
+The register of building functions lists what the building does and also what it does NOT do. The words
+"NOT in this building" stood behind the name, and the model told four such functions as things the
+building does. With the words before the name it stopped.
+
+**The practice:** what turns a row into its opposite stands first in the row, wherever the row is shown.
+
+## #237 — State kept by turn leaks between tests (2026-12-30)
+
+Figures a lane has computed are kept by the id of the turn. In a test the id is empty, so every test
+shares one entry, and a test failed only when another file had run before it.
+
+**The practice:** a store with a key that is empty in tests is emptied before each test. A test that
+fails in the full run and passes alone is a leak until shown otherwise.
+
+## #238 — A placeholder in generated data is told as a fact (2026-12-30)
+
+A generator had written "ext 1234" as the helpdesk. People were told to ring it.
+
+**The practice:** a generator leaves out what it does not know. A made-up number, name or date that a
+person could act on does not go into a record.
+
+## #239 — Compare a figure with the other place that holds it (2026-12-30)
+
+A week of electricity was told as 3,025 kWh from part-floor sensors; the building's meters had counted
+16,145. Both were "read", and each check looked at one of them.
+
+**The practice:** where two sources measure the same thing, the lookup puts them side by side and says
+which one answers the question.
+
+## #240 — One correction an answer is spent on the first fault found (2026-12-30)
+
+A draft is sent back once. A verdict that the building is "not safe to occupy" was found by its check and
+still went out, because the one correction had gone on a smaller fault of the same draft.
+
+**The practice:** what must never reach a person does not rest on the model writing it again. It has a
+last step that takes it out of the text, whatever was corrected before.
+
+## #241 — What stands first in a result is the answer (2026-12-30)
+
+82 rooms were booked and 81 of them empty. The result also said that the building is closed, before the
+rooms, and asked to have that said first. The answer was the closure.
+
+**The practice:** the figures that were asked for come first in a result, and what explains them after.
+
+## #242 — A name in the records is not one word because it is written as one (2026-12-30)
+
+"Nothing that names 'water' is marked as wrong" was told beside `WaterPoint_Floor2_b`, out of service.
+Its label is "Bottle-filling station", so the one place with the word was the identifier.
+
+**The practice:** a search that ends in "nothing" reads a thing's label, its identifier split into words
+and its everyday names before it says so.
+
+## #243 — Two sources in one result are mixed unless their names keep them apart (2026-12-30)
+
+To say which of two figures is right, a lookup gave both: the meters' total, and the average of a few
+power sensors, each under the plain names `total`, `average` and `floors`. The answer took the total of
+the one and the average of the other. The sentence that said which to use stood beside them.
+
+**The practice:** the plain names hold one source only, the one that answers the question. The other
+stands in a block of its own whose name says what it covers.
+
+## #244 — What is served stays until its replacement is whole (2026-12-30)
+
+After an update the six floor plans were read again, one after the other. Each new reading was put in the
+place of the finished plan at once, and the rooms' areas were joined to it only when all six had been read.
+For three and a half minutes the building had no room with an area, and nothing said so.
+
+**The practice:** a step of a longer piece of work writes beside what is in use. The last step puts the
+finished thing in its place.
+
+## #245 — A note beside a result is not read; change the result (2026-12-31)
+
+The quietest working day was given as a day of the holiday. The result then said which days the building
+was open, and the holiday was still named. The closed days were taken out of the ranking, and the holiday
+was named once more, from the list of days that stood below it. It stopped when the list itself held only
+the days that count. The same happened with days that were all alike: one was named until the result named none.
+
+A hint did it as well. Asked for another way out of a fire, the model gave a step-free route that ends at a
+refuge, although the right two lookups lay before it and a note told it not to. The route stood in a list of
+"what is held under these words" above the question. The answer was right once that list was left out.
+
+**The practice:** what must not be said is not put in the result with a warning. It is left out, or the
+field that would name it says that there is none. When an answer holds something no lookup returned, print
+the whole of what the model was shown.
+
+## #246 — Single questions do not find what a second question breaks (2026-12-31)
+
+A set of unseen questions held back from the work showed no gain from a round of repairs. Twenty-four short
+conversations made up here, asked once and read by hand, then showed more than twenty faults of one kind:
+the first answer was right and the second question lost the day, the room or the thing it was about.
+
+**The practice:** a round of work ends with a dozen new conversations of three turns, read whole, beside
+the single questions. They find causes. They are no score, because they were written by the one who mends.

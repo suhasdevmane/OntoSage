@@ -393,6 +393,20 @@ def test_an_interval_says_when_it_runs_out(fields, ends):
     assert [v[:10] for v in said] == ([ends] if ends else [])
 
 
+def test_a_name_written_as_one_word_is_found_by_its_words():
+    """ "Water point" was looked for in 50 states, and "WaterPoint_Floor2_b" was not found."""
+    rows = [
+        reg.Record(f"b#s_{of}", "Status", "", {"statusOf": of, "statusValue": state})
+        for of, state in (("WaterPoint_Floor2_b", "out_of_service"), ("Lift_1", "operational"))
+    ]
+    book = reg.Registers()
+    for name in ("statusOf", "name"):
+        for said in ("water point", "Water points", "WaterPoint"):
+            kept = book.rows_where(rows, name, said).rows
+            assert [r.fields["statusOf"] for r in kept] == ["WaterPoint_Floor2_b"], (name, said)
+    assert not book.rows_where(rows, "statusOf", "water").rows == rows
+
+
 def test_a_state_recorded_before_an_empty_period_still_holds():
     """BUG-1941: "what is unavailable now?" was looked up as the states dated today: none."""
     from datetime import datetime
@@ -564,8 +578,8 @@ def test_a_date_that_every_row_carries_is_that_of_the_document():
 @pytest.mark.parametrize(
     "held, name",
     [
-        ("no", "Birds counted (NOT in this building)"),
-        ("partly", "Birds counted (only in part of this building)"),
+        ("no", "NOT in this building: Birds counted"),
+        ("partly", "In a part of this building only: Birds counted"),
         ("yes", "Birds counted"),
         ("", "Birds counted"),
     ],

@@ -435,6 +435,16 @@ _NOTES: Tuple[Tuple["re.Pattern[str]", str], ...] = (
 
 
 #: The cause is asked of something no sensor here records.
+#: "How AC cools the room": the cooling tower was said to cool the chilled water further, and the
+#: unit to mix water with air.
+_HOW_COOLING_WORKS_RE = one_sentence.compiled(
+    r"\bhow\s+(?:(?:do(?:es)?|is|are|can)\s+)?(?:the\s+|our\s+|this\s+)?(?:\w+\s+){0,3}?"
+    r"(?:a\.?c\.?|air[\s-]*con\w*|cooling|chillers?|hvac|air\s+handling\s+units?|ahus?)\b"
+    r"[^.?!]{0,30}\b(?:works?|cools?|operates?|functions?|make\w*|keeps?)\b"
+    r"|\bhow\s+(?:is|are|do(?:es)?)\s+(?:the\s+|this\s+|our\s+)?(?:building|rooms?|offices?|floors?|labs?)\s+"
+    r"(?:get\s+|kept\s+)?(?:cooled|cool|air[\s-]*conditioned)\b",
+    re.IGNORECASE,
+)
 _NOTHING_MEASURES_IT_RE = re.compile(
     r"^(?=.*\b(?:why|what(?:['’]?s|\s+is)\s+(?:causing|making|wrong|that)|cause|reason)\b)"
     r".*\b(?:flicker\w*|smell\w*|stinks?|odou?rs?|leak\w*|drip\w*|buzz\w*|humming|rattl\w*|"
@@ -528,6 +538,15 @@ _NOTES += (
         "those rooms and say how many have none. A count of people now is not an answer to it.",
     ),
     (
+        _HOW_COOLING_WORKS_RE,
+        "How such plant works in general: a chiller makes water cold. A cooling tower, where there "
+        "is one, carries the chiller's own heat away to the outside air: it does not cool the "
+        "chilled water further. An air handling unit blows air over a coil that the cold water runs "
+        "through, so air and water never mix, and ducts bring that air to the rooms. A split or "
+        "fan-coil unit does the same in the room itself. Name only plant that this building's "
+        "records hold, and say which rooms or floors it serves when they say so.",
+    ),
+    (
         _NOTHING_MEASURES_IT_RE,
         "No sensor here records a flicker, a smell, a leak or a rattle, so no reading gives its "
         "cause: never offer the number of people, the temperature or another reading as one. Look "
@@ -540,10 +559,11 @@ _NOTES += (
             r"|\bsafe\s+to\b",
             re.IGNORECASE,
         ),
-        "No record can promise that something is safe, so never say that it is. Say what the "
-        "records show, each with its date: the last status, an outage, a fault or an alarm that is "
-        "open, a check that is overdue. Say so when the newest of them is weeks old. If nothing is "
-        "recorded as wrong, say exactly that, and whom to ask.",
+        "No record can promise that something is safe, so never say that it is. Never say that it "
+        "is unsafe either, unless a record says those words: whoever is responsible for safety here "
+        "decides that. Say what the records show, each with its date: the last status, an outage, a "
+        "fault or an alarm that is open, a check that is overdue, a closure. Say so when the newest "
+        "of them is weeks old. If nothing is recorded as wrong, say exactly that, and whom to ask.",
     ),
     (
         _COMES_BACK_RE,
@@ -1002,7 +1022,19 @@ _USES_MOST_AT_NIGHT_RE = one_sentence.compiled(
 )
 
 
+#: "What happens to the building's energy use overnight?" was answered with a month of closed hours
+#: and the holiday it was asked in.
+_USE_AT_NIGHT_RE = one_sentence.compiled(
+    r"\b(?:what\s+happens\s+(?:to|with)|how\s+(?:does|do|is|are))\b[^.?!]{0,50}\b(?:energy|electricity|"
+    r"power)\b[^.?!]{0,40}\b(?:overnight|at\s+night|(?:during|through)\s+the\s+night|every\s+night)\b",
+    re.IGNORECASE,
+)
+
+
 def asks_what_runs_at_night(question: str) -> bool:
     """Whether the question is what is left running, or uses most, when nobody is in."""
     said = question or ""
-    return bool(_RUNS_AT_NIGHT_RE.search(said) or _USES_MOST_AT_NIGHT_RE.search(said))
+    return any(
+        shape.search(said)
+        for shape in (_RUNS_AT_NIGHT_RE, _USES_MOST_AT_NIGHT_RE, _USE_AT_NIGHT_RE)
+    )

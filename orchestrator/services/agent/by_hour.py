@@ -59,6 +59,12 @@ _OF = (
     ),
 )
 
+#: "How do you manage standby load?" asks what is done about it as well.
+_DONE_ABOUT_IT_RE = re.compile(
+    r"\bhow\b[^.?!]{0,40}\b(?:manag\w*|handl\w*|control\w*|deal|limit\w*|minimi[sz]\w*|keep|kept)\b",
+    re.IGNORECASE,
+)
+
 #: One day, or the night of one: read hour by hour. A longer time is not one course of hours.
 _ONE_DAY = timedelta(hours=30)
 
@@ -71,6 +77,13 @@ _BASE_CONTEXT = (
     "The base load is what is used when next to nothing is going on: the figure of 'lowest_hour' in "
     "'usual_by_hour'. A kWh in one hour is the same number of kW. Give it, the hour, and the highest "
     "hour beside it. What makes it up is not recorded."
+)
+
+
+_WHAT_IS_SWITCHED = "What is switched off or turned down when nobody is there?"
+_DONE_CONTEXT = (
+    " It asks what is done about it too: say which functions the building has that switch or turn "
+    "something down when nobody is there, and which it has not."
 )
 
 
@@ -97,11 +110,16 @@ def lookups(question: str, place: str, now: datetime) -> List[Lookup]:
         if ends - begins > _ONE_DAY:
             return []
         return [("read_over_time", {"place": place, "quantity": of, **when, "every": "hour"})]
-    return [("what_is_usual", {"place": place, "quantity": of, "days": "every day"})]
+    usual = ("what_is_usual", {"place": place, "quantity": of, "days": "every day"})
+    if asks_the_base_load(asked) and _DONE_ABOUT_IT_RE.search(asked):
+        return [usual, ("search_everything", {"text": f"{asked} {_WHAT_IS_SWITCHED}"})]
+    return [usual]
 
 
 def context(question: str, now: datetime) -> str:
     """How such a question is answered, or ""."""
     if not lookups(question, "the building", now):
         return ""
-    return _BASE_CONTEXT if asks_the_base_load(question) else _CONTEXT
+    if not asks_the_base_load(question):
+        return _CONTEXT
+    return _BASE_CONTEXT + (_DONE_CONTEXT if _DONE_ABOUT_IT_RE.search(question or "") else "")

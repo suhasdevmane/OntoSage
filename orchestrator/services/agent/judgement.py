@@ -50,6 +50,7 @@ def _table() -> Dict[str, Tuple[float, float, str, str]]:
         _DEFAULT_STANDARD,
         _MEASURAND_UNITS,
         _STANDARDS_FILE,
+        source_in_table,
     )
 
     try:
@@ -67,7 +68,7 @@ def _table() -> Dict[str, Tuple[float, float, str, str]]:
                     float(band[0]),
                     float(band[1]),
                     unit,
-                    str(entry.get("name") or key),
+                    source_in_table(entry, quantity) or str(entry.get("name") or key),
                 )
     return out
 

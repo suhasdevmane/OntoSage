@@ -20,6 +20,7 @@ import asyncio
 import json
 import re
 import time
+from collections import Counter
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
 from orchestrator.services import live_progress
@@ -264,6 +265,27 @@ def _is_only_a_call(reply: Optional[Dict[str, Any]]) -> bool:
     if not reply or reply.get("tool_calls"):
         return False
     return bool(re.match(r'\s*(?:```\w*\s*)?[{\[]\s*["{}]', str(reply.get("content") or "")))
+
+
+_CHECKS_FAILED: Counter = Counter()
+
+
+def _checked(check: Any, text: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """What is wrong with an answer, or "", also when the check itself fails.
+
+    An error in one check threw away the answer and its lookups (30 December 2026). Each is
+    counted, so that a check that no longer works is seen.
+    """
+    try:
+        return check(text, steps)
+    except Exception as exc:
+        _CHECKS_FAILED[type(exc).__name__] += 1
+        logger.error(
+            f"[agent.loop] a check of the answer failed, and the answer is kept: "
+            f"{type(exc).__name__}: {exc} (since start {dict(_CHECKS_FAILED)})",
+            exc_info=True,
+        )
+        return ""
 
 
 def _reads_as_a_refusal(text: str) -> bool:
@@ -685,9 +707,9 @@ async def answer(
                 messages.append({"role": "user", "content": _ANSWER_NOW})
                 reply = await _model(True) or {}
                 text = str(reply.get("content") or "").strip()
-            wrong = check(text, steps) if (check and text and not objection) else ""
+            wrong = _checked(check, text, steps) if (check and text and not objection) else ""
             if objection and check and text and not again_told and not force:
-                still = check(text, steps)
+                still = _checked(check, text, steps)
                 in_time = time.monotonic() - started < 0.6 * time_limit_s
                 if in_time and _STATES_A_FIGURE_RE.match(still):
                     again_told = True
@@ -780,7 +802,9 @@ async def answer(
 
     if objection or first_draft:
         text = the_answer_alone(text)
-    if first_draft and (outcome != ANSWERED or not text or (check and check(text, steps))):
+    if first_draft and (
+        outcome != ANSWERED or not text or (check and _checked(check, text, steps))
+    ):
         # The draft had passed. A correction that states a figure nobody read is no better, and
         # nor is none at all.
         logger.info("[agent.loop] the corrected answer does not pass, so the draft is kept")
@@ -791,7 +815,9 @@ async def answer(
         # answer may still give a date it read there: "none in January; the last was on 4
         # November" was refused as a figure no lookup returned (BUG-1964).
         own = [s for s in steps if not s.get("last_look")]
-        if _said_more(before_it, text, question) and not (check and check(before_it, own)):
+        if _said_more(before_it, text, question) and not (
+            check and _checked(check, before_it, own)
+        ):
             text = before_it
     # What was put before the model unasked is not what the turn was about, when it looked itself.
     own = [s for s in own if s["tool"] != SEARCH] or own

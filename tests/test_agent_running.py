@@ -267,7 +267,8 @@ def test_free_bays_are_read_by_their_own_name_too(monkeypatch, place, quantity, 
     monkeypatch.setattr(sensor_binder, "detect_quantities", detect)
 
     async def _map():
-        return SimpleNamespace(sensors=lambda specs: specs)
+        no_place = SimpleNamespace(status="none", main=None)
+        return SimpleNamespace(sensors=lambda specs: specs, resolve=lambda _place: no_place)
 
     box = SimpleNamespace(building_id="b", _map=_map)
     got = asyncio.run(tb.Toolbox._what_the_place_counts(box, place, quantity))

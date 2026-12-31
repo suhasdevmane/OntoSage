@@ -517,6 +517,9 @@ class AnalyticsAgent:
             sensor_map_str = json.dumps(simple_map)
             simple_units = {k: v.get("unit", "") for k, v in sensor_metadata.items()}
             sensor_unit_map_str = json.dumps(simple_units)
+        from orchestrator.services.chart_words import title_and_axis
+
+        chart_words_str = json.dumps(list(title_and_axis(sensor_metadata)))
 
         # Common setup code for all templates
         try:
@@ -527,6 +530,7 @@ import json
 # Sensor Metadata
 sensor_map = {sensor_map_str}
 sensor_unit_map = {sensor_unit_map_str}
+chart_title, chart_axis = {chart_words_str}
 
 def get_label(uuid):
     return sensor_map.get(uuid, uuid)
@@ -744,11 +748,10 @@ else:
         ax.plot(sub['timestamp'], sub['value'],
                 label=f"{lbl}{unit_str}", color=colors[i % len(colors)],
                 linewidth=1.5, alpha=0.85)
-    ax.set_title("Sensor Readings Over Time", fontsize=14, fontweight='bold', pad=12)
-    ax.set_xlabel("Timestamp", fontsize=11)
-    unit_label = get_unit(list(uuids)[0]) if len(uuids) > 0 else ""
-    ax.set_ylabel(f"Value ({unit_label})" if unit_label else "Value", fontsize=11)
-    ax.xaxis.set_major_formatter(mdates.DateFormatter('%m/%d %H:%M'))
+    ax.set_title(chart_title, fontsize=14, fontweight='bold', pad=12)
+    ax.set_xlabel("Time", fontsize=11)
+    ax.set_ylabel(chart_axis, fontsize=11)
+    ax.xaxis.set_major_formatter(mdates.DateFormatter('%d %b %H:%M'))
     fig.autofmt_xdate(rotation=30)
     if len(uuids) > 1:
         ax.legend(loc='upper left', fontsize=9)

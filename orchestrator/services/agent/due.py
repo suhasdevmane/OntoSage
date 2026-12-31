@@ -45,6 +45,8 @@ _FOR_SAFETY_RE = re.compile(
     re.IGNORECASE,
 )
 _SHOW_FOR_SAFETY = 6
+#: So many overdue things are named after an answer on what is still to come, the latest of them.
+_SAID_WITH_IT = 4
 
 
 def _worn_out(book: reg.Registers, until: str, wanted: Sequence[str] = ()) -> List[Dict[str, Any]]:
@@ -106,6 +108,17 @@ def _line(row: reg.Record, day: str) -> Dict[str, str]:
     return line
 
 
+def _text_of(row: reg.Record) -> str:
+    """What a row says, and the names of what it answers with yes.
+
+    A boiler service marked "is statutory: true" was not among what is statutory: the word stands
+    in the name of the field and not in the row (31 December 2026).
+    """
+    said = [str(v) for v in row.shown().values()]
+    marks = [k for k, v in row.fields.items() if str(v).strip().lower() in ("true", "yes")]
+    return " ".join(said + [re.sub(r"(?<=[a-z])(?=[A-Z])", " ", k) for k in marks])
+
+
 async def beside_a_mark(tools: Any) -> Dict[str, Any]:
     """How much is overdue by its date, to stand beside the rows a register MARKS as overdue.
 
@@ -129,6 +142,11 @@ _HOW_MANY_OF_IT_RE = re.compile(
     r"^\s*(?:(?:all|each|every|any|both|some|of|the|our|your|this|that|these|those)\s+)+",
     re.IGNORECASE,
 )
+
+
+def _in_words(day: str) -> str:
+    on = date.fromisoformat(day)
+    return f"{on.day} {on:%B %Y}"
 
 
 async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, Any]:
@@ -162,9 +180,7 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
         held.append(title)
         if wanted and not _is_about(wanted, title):
             every = sum(1 for r, day in dated if day < today and book.waiting(r, day))
-            dated = [
-                (r, day) for r, day in dated if _is_about(wanted, " ".join(r.shown().values()))
-            ]
+            dated = [(r, day) for r, day in dated if _is_about(wanted, _text_of(r))]
             of_other_things += every - sum(
                 1 for r, day in dated if day < today and book.waiting(r, day)
             )
@@ -235,6 +251,22 @@ async def look(tools: Any, days_ahead: Any = 7, about: str = "") -> Dict[str, An
                 "from every register listed, each with the day it was due"
                 + ("; then name those in due_soon, which are still to come" if soon else "")
             )
+        if soon and late_ones:
+            # "What needs a statutory inspection in January?" got the one due in January, and not
+            # the examination of the lift that was two weeks late (30 December 2026).
+            result["what_is_overdue_needs_it_too"] = (
+                "it is still to be done, whatever month was asked about: name it beside what is "
+                "due then, and call it overdue"
+            )
+            if wanted:
+                some = sorted(late_ones, key=lambda x: x["due"])[-_SAID_WITH_IT:]
+                rest = result["overdue_in_all"] - len(some)
+                result["_goes_with"] = {
+                    "unless": r"(?i)\boverdue\b|\bpast (?:its|their) (?:due )?dates?\b",
+                    "text": "Overdue already, and still to be done: "
+                    + "; ".join(f"{x['what']} (due {_in_words(x['due'])})" for x in some)
+                    + (f"; and {rest} more." if rest > 0 else "."),
+                }
     else:
         result["note"] = f"nothing is overdue or due by {until} in: {', '.join(held)}"
     worn = _worn_out(book, until, wanted) if days >= _WORN_OUT_DAYS else []

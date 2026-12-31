@@ -73,6 +73,8 @@ def test_which_rooms_are_not_ready_is_looked_up(question, of_many, monkeypatch):
         ("What uses the most energy when the building is empty?", True),
         ("Which equipment draws the most power overnight?", True),
         ("What is using so much electricity when nobody is in?", True),
+        ("What happens to the building's energy use overnight?", True),
+        ("How is electricity used at night?", True),
         ("How much electricity do we use when the building is closed?", False),
         ("What uses the most energy?", False),
     ],

@@ -16,6 +16,8 @@
 #          (AHU-1/SAT, 3001, a UUID) and is what ref:hasTimeseriesId says in the model.
 # nature:  real = measured in the building, synthetic = made up for a demonstration. The console
 #          shows which, and an answer says it of the readings it was made from.
+# label:   the name a reader sees under an answer, for example: Room sensors, floors 0 to 4.
+#          Without it the name of the entry is shown.
 # Times are read as UTC.
 
 databases:

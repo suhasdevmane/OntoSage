@@ -223,7 +223,7 @@ async def append_cost(
 #: "carbon footprint", "emissions", "CO2e", "greenhouse gas" -- a question about EMISSIONS, not
 #: about the CO2 concentration a room sensor reads ("is the CO2 high?" names no emission word).
 _CARBON_RE = re.compile(
-    r"\b(?:carbon\s+(?:footprint|emissions?|output|impact)|co2e|co2\s+emissions?|emissions?|"
+    r"\b(?:carbon\s+(?:footprint|emissions?|output|impact|cost|price|bill)|co2e|co2\s+emissions?|emissions?|"
     r"greenhouse\s+gas(?:es)?|ghg|kg\s*co2|tonnes?\s+of\s+(?:co2|carbon)|"
     # "How much carbon did we emit?" Not "CO2 did the room produce", which people breathe out.
     r"(?:carbon|co2)\s+(?:\w+\s+){1,4}?emit(?:s|ted|ting)?|"

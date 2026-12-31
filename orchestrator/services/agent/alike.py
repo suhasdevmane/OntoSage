@@ -55,9 +55,16 @@ def means(stem: str) -> FrozenSet[str]:
 _WHAT_IS_DONE_RE = re.compile(r"\b(?:lift(?:ed|ing)|heated|cooled|lit)\b", re.IGNORECASE)
 
 
+_RUN_TOGETHER_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z][a-z])")
+
+
 def things_in(text: str) -> Set[str]:
-    """The stems of a record's words, without what was done to a thing."""
-    return by_meaning.stems(_WHAT_IS_DONE_RE.sub(" ", str(text or "")))
+    """The stems of a record's words, without what was done to a thing.
+
+    A name that is written as one word is read as its words too: "WaterPoint_Floor2_b".
+    """
+    said = _WHAT_IS_DONE_RE.sub(" ", str(text or ""))
+    return by_meaning.stems(said) | by_meaning.stems(_RUN_TOGETHER_RE.sub(" ", said))
 
 
 def fitting(wanted: Iterable[str], said: Set[str]) -> int:

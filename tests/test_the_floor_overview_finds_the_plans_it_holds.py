@@ -28,7 +28,7 @@ class _Pipeline:
             pdf_url=f"/floor-plans/{floor}.pdf",
             floor_label=f"Floor {floor}",
             spaces=[],
-            warnings=[],
+            warnings=["LLM space extraction timed out"],
             rendered_image=SimpleNamespace(png_url="", thumbnail_url=""),
         )
 
@@ -45,6 +45,7 @@ def test_one_buildings_plans_are_this_buildings():
     )
     assert "No floor plans" not in out.markdown
     assert "Building Building" not in out.markdown
+    assert "timed out" not in out.markdown, "how a drawing was read is not for the reader"
 
 
 def test_none_at_all_still_says_so_once():

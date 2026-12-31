@@ -127,7 +127,8 @@ def rows_saying(
         words = ", ".join(sorted(per[(name, alike[0])]))
         out.append(
             f"- {len(alike)} row{'s' if len(alike) > 1 else ''} of the register "
-            f"'{book.titles.get(name, name)}' with {words}: {row.id} {row.label}"[:200]
+            f"'{book.titles.get(name, name)}' with {words}: {row.id} "
+            f"{row.called if row.label else ''}"[:220]
         )
     return out
 

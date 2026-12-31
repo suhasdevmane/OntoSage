@@ -72,9 +72,9 @@ def _occupied_blocks(occ: List[float]) -> List[tuple]:
     return blocks
 
 
-def _booking_status(start: datetime, now: Optional[datetime]) -> str:
-    """'confirmed' for a reservation that has not started yet, else 'done'."""
-    return "confirmed" if now is not None and start > now else "done"
+def _booking_status(end: datetime, now: Optional[datetime]) -> str:
+    """'confirmed' for a reservation that is still to come or is running, else 'done'."""
+    return "confirmed" if now is not None and end > now else "done"
 
 
 def bookings_for_room_day(
@@ -93,8 +93,9 @@ def bookings_for_room_day(
     the one event type that legitimately lives in the future — that is what a room
     calendar is for — but a reservation that has not happened yet is "confirmed",
     not "done". Marking it done would answer "was this room actually used?" with a
-    yes about a meeting nobody has attended. Left as None, every booking is
-    historical and the behaviour is unchanged.
+    yes about a meeting nobody has attended. One that is running is not done either: 150
+    rooms booked until the evening were told as finished at three in the afternoon. Left
+    as None, every booking is historical and the behaviour is unchanged.
     """
     steps = (24 * 60) // STEP_MINUTES
     occ = occupancy_series(building_id, room_local, day, steps)
@@ -126,7 +127,7 @@ def bookings_for_room_day(
                 "subject_uuid": subject_uuid(building_id, room_local),
                 "start_dt": start,
                 "end_dt": end,
-                "status": _booking_status(start, now),
+                "status": _booking_status(end, now),
                 "attrs": {
                     "organizer_role": rng.choice(_ROLES),
                     "attendees": int(min(capacity, max(1, round(peak)))),
@@ -150,7 +151,7 @@ def bookings_for_room_day(
                     "subject_uuid": subject_uuid(building_id, room_local),
                     "start_dt": start,
                     "end_dt": end,
-                    "status": _booking_status(start, now),
+                    "status": _booking_status(end, now),
                     "attrs": {
                         "organizer_role": rng.choice(_ROLES),
                         "attendees": rng.randint(2, capacity),

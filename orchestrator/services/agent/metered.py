@@ -69,6 +69,8 @@ class Used:
     how: str
     #: The share of the period the readings cover, 0 to 1.
     covered: float
+    #: The amount in one hour of the time the readings cover, whatever part of a period that is.
+    per_hour: Optional[float] = None
 
 
 def kind_of(unit: str) -> str:
@@ -205,7 +207,10 @@ def used(
             return None  # one reading, and none beside it: how much it rose is not known
         return Used(amount, unit, "the running total's rise over the period", covered)
     if kind in AMOUNTS:
-        return Used(stat.total, unit, "each reading is the amount of its own interval", covered)
+        held_s = span_s + each_s
+        pace = stat.total * 3600.0 / held_s if held_s > 0 else None
+        how = "each reading is the amount of its own interval"
+        return Used(stat.total, unit, how, covered, pace)
     if stat.n < 2 or not 0 < each_s <= LONGEST_SPACING_H * 3600:
         return None
     held = one_reading(unit, each_s)
@@ -220,8 +225,13 @@ def together(parts: Sequence[Used]) -> Optional[Used]:
     if not parts or len({p.unit for p in parts}) != 1:
         return None
     how = sorted({p.how for p in parts})
+    paces = [p.per_hour for p in parts if p.per_hour is not None]
     return Used(
-        sum(p.amount for p in parts), parts[0].unit, "; ".join(how), min(p.covered for p in parts)
+        sum(p.amount for p in parts),
+        parts[0].unit,
+        "; ".join(how),
+        min(p.covered for p in parts),
+        sum(paces) if len(paces) == len(parts) else None,
     )
 
 

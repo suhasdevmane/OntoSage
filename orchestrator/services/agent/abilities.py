@@ -169,6 +169,22 @@ def asks_how_to_report(question: str) -> bool:
     return bool(_HOW_TO_REPORT_RE.search(question or ""))
 
 
+#: "How many people can use you at once?" was told how many the building holds.
+_USES_IT_RE = re.compile(
+    r"\b(?:use|using|talk(?:ing)?\s+(?:to|with)|speak(?:ing)?\s+(?:to|with)|chat(?:ting)?\s+(?:to|with)|"
+    r"access(?:ing)?)\s+(?:you|ontosage|this\s+(?:assistant|chat|app))\b",
+    re.IGNORECASE,
+)
+#: "Can the building estimate future energy needs from current trends?" was told that nothing here
+#: does, and a forecast is made when one is asked for.
+_FORESEES_RE = re.compile(
+    r"^\W*(?:can|could|does|will|is|would)\s+(?:the\s+(?:smart\s+)?(?:building|system)|this\s+building|it)\s+"
+    r"(?:[\w']+\s+){0,4}?(?:estima\w+|forecast\w*|predict\w*|project|foresee|foretell|anticipate|"
+    r"future|extrapolate)\b",
+    re.IGNORECASE,
+)
+
+
 def asked(question: str) -> bool:
     """Whether a question asks what the assistant or the building's systems can do."""
     text = question or ""
@@ -183,6 +199,8 @@ def asked(question: str) -> bool:
         or _HOW_TO_GET_A_FILE_RE.search(text)
         or whether_it_makes_them(text)
         or asks_how_to_report(text)
+        or _USES_IT_RE.search(text)
+        or _FORESEES_RE.search(text)
     )
 
 
@@ -319,6 +337,7 @@ async def look(tools: Any) -> Dict[str, Any]:
         "this chat, is recorded for the building team and given a reference; the assistant knows "
         "of no app or form for it",
         "it_remembers": "a comfort range or a usual room, when somebody asks it to",
+        "how_many_may_use_it": "no limit is set here; with many asking at once, answers take longer",
         "it_cannot": cannot(names, bool(settings)),
     }
     if settings:

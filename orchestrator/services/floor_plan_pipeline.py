@@ -54,6 +54,9 @@ _DEFAULT_PDF_DIR = Path("/app/input")
 _DEFAULT_MANIFEST_DIR = Path("/app/floor_plans")  # separate writable volume
 _RENDER_DPI = 200
 _THUMB_WIDTH = 400
+#: The longest side of a plan's picture, in pixels: every room number can be read at this size, and
+#: a phone can load it.
+_LONGEST_SIDE = 4000
 
 # ── Prometheus metrics (§15) — graceful degradation if unavailable ─────────────
 try:
@@ -318,8 +321,11 @@ class FloorPlanPipeline:
         # Step 10: write manifest to disk + Redis. The PDF's own reading is kept beside it:
         # the registry joins it with the floor's CAD drawing and writes the result over the first,
         # and a joined plan read back as the PDF's own would keep rooms that a new drawing drops.
-        await self._write_manifest(manifest)
+        # A joined plan stays in use until the registry has joined this reading too: put in its
+        # place, the PDF's own left every room without an area until all floors had been read.
         reading_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+        if not self._is_joined(building_id, floor):
+            await self._write_manifest(manifest)
 
         # Emit success metrics
         _prom_inc(_FP_INGESTION_TOTAL, {**_labels, "outcome": "success"})
@@ -347,6 +353,14 @@ class FloorPlanPipeline:
         """Where the PDF's own reading is kept, as the CAD pipeline keeps its own."""
         path = self._manifest_path(building_id, floor)
         return path.with_name(f"floor_{floor}.pdf_manifest.json")
+
+    def _is_joined(self, building_id: str, floor: int) -> bool:
+        """Whether the plan in use was made of a CAD drawing too, and so has the rooms' areas."""
+        try:
+            in_use = json.loads(self._manifest_path(building_id, floor).read_text("utf-8"))
+            return "dwg" in (in_use.get("data_sources") or [])
+        except (OSError, ValueError):
+            return False
 
     def _candidate_building_ids(self, building_id: str) -> List[str]:
         """Return [primary] + [aliases] to search for a manifest on disk.
@@ -610,7 +624,7 @@ class FloorPlanPipeline:
                     "Check GraphDB or run onboard_building.py."
                 )
         except Exception as e:
-            warnings.append(f"Ontology linking failed: {e}")
+            warnings.append(f"Ontology linking failed: {e or type(e).__name__}")
         return warnings
 
     # ── Step 9 Qdrant indexing ─────────────────────────────────────────────────
@@ -775,6 +789,43 @@ class FloorPlanPipeline:
 # ── Pure helper functions (run in executor so they don't block event loop) ─────
 
 
+def _drawn_part(page: Any) -> Any:
+    """The part of a page that something is drawn on, with a little room around it.
+
+    A plan is often a small drawing on a very large sheet: one floor was a picture of 15,749 by
+    12,966 points that was white for two thirds, and a browser had not loaded it after three
+    seconds (30 December 2026). A speck far from the drawing is no part of it, and a page with
+    nothing on it is kept whole.
+    """
+    import fitz
+
+    whole = page.rect
+    zoom = 1000 / max(whole.width, whole.height, 1)
+    small = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csGRAY, alpha=False)
+    marks = bytes(small.samples)
+    # Rows with something on them that follow each other, each group as [left, top, right, bottom].
+    groups: List[List[int]] = []
+    for y in range(small.height):
+        row = marks[y * small.stride : y * small.stride + small.width]
+        if not row.strip(b"\xff"):
+            continue
+        a, b = small.width - len(row.lstrip(b"\xff")), len(row.rstrip(b"\xff"))
+        if groups and groups[-1][3] == y:
+            last = groups[-1]
+            last[0], last[2], last[3] = min(last[0], a), max(last[2], b), y + 1
+        else:
+            groups.append([a, y, b, y + 1])
+    if not groups:
+        return whole
+    speck = max(small.width, small.height) / 100
+    groups = [g for g in groups if max(g[2] - g[0], g[3] - g[1]) > speck] or groups
+    left, top = min(g[0] for g in groups), groups[0][1]
+    right, bottom = max(g[2] for g in groups), groups[-1][3]
+    room = 0.02 * max(right - left, bottom - top) + 1
+    part = fitz.Rect(left - room, top - room, right + room, bottom + room) / zoom
+    return (part + (whole.x0, whole.y0, whole.x0, whole.y0)) & whole
+
+
 def _render_pdf(
     pdf_path: Path,
     manifest_dir: Path,
@@ -795,14 +846,14 @@ def _render_pdf(
         doc = fitz.open(str(pdf_path))
         page = doc[0]
 
-        mat = fitz.Matrix(dpi / 72, dpi / 72)
-        pix = page.get_pixmap(matrix=mat, alpha=False)
+        part = _drawn_part(page)
+        zoom = min(dpi / 72, _LONGEST_SIDE / max(part.width, part.height, 1))
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=part, alpha=False)
         pix.save(str(png_path))
 
         # Thumbnail: scale to 400 px wide preserving aspect ratio
-        scale = _THUMB_WIDTH / pix.width
-        mat_thumb = fitz.Matrix(scale * dpi / 72, scale * dpi / 72)
-        pix_thumb = page.get_pixmap(matrix=mat_thumb, alpha=False)
+        small = _THUMB_WIDTH / max(part.width, 1)
+        pix_thumb = page.get_pixmap(matrix=fitz.Matrix(small, small), clip=part, alpha=False)
         pix_thumb.save(str(thumb_path))
 
         rect = page.rect

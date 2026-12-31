@@ -211,6 +211,16 @@ def test_the_best_room_comes_first_and_an_office_is_marked_as_one(find):
     assert result["left_out"].startswith("2 rooms")  # the toilet, quietest of all, and the exit
 
 
+def test_for_a_later_day_a_reading_orders_the_rooms_and_rules_none_out(find):
+    """A quiet place for a day next week was refused for how loud it is now (30 December 2026)."""
+    then = {"free_from": "2026-08-13T14:00", "free_to": "2026-08-13T15:00"}
+    got = find(readings=[{"quantity": "noise", "below": 30}], events=Log(), floor="7", **then)
+    assert got["status"] == tb.OK and rooms(got)[0] == "Room 7.04"  # the quietest of them now
+    assert "says nothing of that day" in got["readings_are_of_now"]
+    same_day = find(readings=[{"quantity": "noise", "below": 30}], events=Log(), floor="7", **AT_TWO)
+    assert not rooms(same_day) and "readings_are_of_now" not in same_day
+
+
 def test_a_period_gone_by_is_judged_by_its_own_readings(find):
     """BUG-1963: "empty but heated yesterday" was answered from the readings of now."""
     then = {"free_from": "2026-08-11T08:00", "free_to": "2026-08-11T18:00"}

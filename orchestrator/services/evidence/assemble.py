@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import re as _re
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Collection, Dict, List, Optional, Sequence, Tuple
 
 from shared.models import (
     AnswerStatus,
@@ -466,6 +466,19 @@ _UUID_SHAPE_RE = _re.compile(
 )
 
 
+def _columns_of_sensors(row: Dict[str, Any], known: Collection[str]) -> List[str]:
+    """The columns of a wide row that are sensors with a value in it.
+
+    ``known`` are the sensors this answer read. A building whose table has a column ``AHU1_SAT``
+    has no uuid-shaped name to go by, and its answers were recorded as resting on no sensor.
+    """
+    return [
+        str(k)
+        for k, v in row.items()
+        if v is not None and (str(k) in known or _UUID_SHAPE_RE.match(str(k)))
+    ]
+
+
 def _observations_by_source(results: Dict[str, Any], now: datetime) -> Dict[str, datetime]:
     """``{sensor id: when it was last observed}``, from the rows the data lanes returned.
 
@@ -484,6 +497,7 @@ def _observations_by_source(results: Dict[str, Any], now: datetime) -> Dict[str,
     observation would make an answer about the future look like a fresh measurement.
     """
     out: Dict[str, datetime] = {}
+    known = set(contributing_uuids(results))
     for lane in ("sql_result", "analytics_result"):
         for row in _rows_of(results.get(lane)):
             stamp: Optional[datetime] = None
@@ -497,9 +511,7 @@ def _observations_by_source(results: Dict[str, Any], now: datetime) -> Dict[str,
             if stamp is None:
                 continue
 
-            named = [
-                str(k) for k, v in row.items() if v is not None and _UUID_SHAPE_RE.match(str(k))
-            ]
+            named = _columns_of_sensors(row, known)
             if not named:
                 # Narrow shape: the row says which sensor it belongs to.
                 uid = row.get("uuid") or row.get("sensor_uuid") or row.get("id")
@@ -597,6 +609,7 @@ def _latest_values_by_uuid(results: Dict[str, Any]) -> Dict[str, float]:
     `uuid` column; in a wide row the uuid IS the column name; a null cell is not a reading.
     """
     latest: Dict[str, tuple] = {}  # uuid -> (stamp, value)
+    known = set(contributing_uuids(results))
     for lane in ("sql_result", "analytics_result"):
         for row in _rows_of(results.get(lane)):
             stamp = None
@@ -607,11 +620,7 @@ def _latest_values_by_uuid(results: Dict[str, Any]) -> Dict[str, float]:
                         stamp = dt
             if stamp is None:
                 continue
-            wide = [
-                (str(k), v)
-                for k, v in row.items()
-                if v is not None and _UUID_SHAPE_RE.match(str(k))
-            ]
+            wide = [(k, row[k]) for k in _columns_of_sensors(row, known)]
             if wide:
                 pairs = wide
             else:
@@ -1096,6 +1105,7 @@ def _available_gates(
         ):
             cadences = results.get("_cadences") or {}
             stamps_by_uuid: Dict[str, List[datetime]] = {}
+            known = set(contributing_uuids(results))
             for lane in ("sql_result", "analytics_result"):
                 for row in _rows_of(results.get(lane)):
                     stamp = None
@@ -1104,11 +1114,9 @@ def _available_gates(
                             stamp = _as_observation_time(value) or stamp
                     if stamp is None:
                         continue
-                    named = [
-                        str(k)
-                        for k, v in row.items()
-                        if v is not None and _UUID_SHAPE_RE.match(str(k))
-                    ] or ([str(row.get("uuid"))] if row.get("uuid") else [])
+                    named = _columns_of_sensors(row, known) or (
+                        [str(row.get("uuid"))] if row.get("uuid") else []
+                    )
                     for uid in named:
                         stamps_by_uuid.setdefault(uid, []).append(stamp)
             judged, unassessable = [], 0

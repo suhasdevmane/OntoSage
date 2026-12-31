@@ -135,6 +135,31 @@ def read_now_instead(question: str, steps: Sequence[Dict[str, Any]], now: str) -
     )
 
 
+#: "Which desks get the most sunlight?"
+_BY_DAYLIGHT_RE = re.compile(
+    r"\b(?:which|what|where|whereabouts)\b(?=[^.?!]*\b(?:rooms?|desks?|seats?|spaces?|places?|spots?|offices?|"
+    r"areas?|corners?|put|sit|grow|plants?)\b)[^.?!]*\b(?:day\s?light|sun\s?light|natural\s+light|sunn(?:y|"
+    r"iest)|sun)\b(?!\s*(?:harvest\w*|dimm\w*|sav\w*|sensors?))",
+    re.IGNORECASE,
+)
+DAYLIGHT_CONTEXT = (
+    "Daylight is told by the light measured around midday on days the building was open, which is "
+    "looked up below; lamps count in it too, so say that it is the light level and no proof of sun. "
+    "Leave out rooms nobody has a desk in (toilets, stores, server and plant rooms)."
+)
+
+
+def by_daylight(question: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """The brightest rooms around midday, for a question on daylight with no hour named.
+
+    "Which desks would suit plants and sunlight?" was answered from the lamps at one in the morning.
+    """
+    if not _BY_DAYLIGHT_RE.search(question or "") or hours_said(question):
+        return []
+    at_noon = {"from_time": "11:00", "to_time": "14:00", "days": "weekdays"}
+    return [("what_is_usual", {"quantity": "illuminance", "of": "rooms", "top": 10, **at_noon})]
+
+
 def which_then(question: str, own: str = "") -> List[Tuple[str, Dict[str, Any]]]:
     """What is usual at those hours on every floor or in the rooms, when no one day is named.
 

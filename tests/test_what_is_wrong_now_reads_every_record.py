@@ -212,6 +212,39 @@ def test_what_the_question_names_comes_first_in_the_overview(about):
     assert list(got)[2] == "named_in_the_question" and got["counts"]
 
 
+FILLING = {
+    **_status(
+        "WaterPoint_Floor2_b", "Bottle-filling station", "out_of_service", "2026-08-06T08:00"
+    ),
+    "reason": "supply isolated",
+    "lay": "water, tap water, refill my bottle",
+}
+
+
+@pytest.mark.parametrize("about", ["water", "water supply", "water points", "bottle filling"])
+def test_a_thing_is_found_by_what_else_it_is_called(about):
+    """A water point out of service is labelled "Bottle-filling station" (BUG-2690).
+
+    "Nothing that names 'water' is marked as wrong" was told beside it.
+    """
+    got = look(Box(Events([LIFT]), statuses=(*STATUSES, FILLING), registers=MARKED), about)
+    assert got["status"] == tb.OK
+    (line,) = got["wrong_now"]
+    assert line["what"] == "Bottle-filling station" and line["why"] == "supply isolated"
+    # Found by its other names, which are not told.
+    assert not any("tap water" in str(v) for v in line.values())
+
+
+def test_one_everyday_word_of_several_is_no_reason_to_name_a_thing():
+    box = Box(Events(), statuses=(*STATUSES, FILLING), registers=MARKED)
+    assert look(box, "tap dripping in the kitchen")["status"] == tb.NOTHING_MATCHED
+    marked = look(box)["assets_marked_out_of_service_or_degraded"]
+    assert len(marked) == 2 and not any(k.startswith("_") for line in marked for k in line)
+    box.question = "Is the bottle station all right?"
+    named = look(box)["named_in_the_question"]
+    assert named and not any(k.startswith("_") for line in named for k in line)
+
+
 def test_what_is_wrong_on_one_floor_is_of_that_floor_only():
     """BUG-2194: "level" stands in the names of things on every level, and all of them were told."""
     elsewhere = _row("DoorHardware", "Door, level 6", recordStatus="defective")
@@ -228,6 +261,30 @@ def test_what_is_wrong_on_one_floor_is_of_that_floor_only():
     assert got["work_orders_not_finished_there"] == 2 and box.asked_at == "floor 7"
     only = [x["what"] for x in look(box, "doors on level 7")["wrong_now"]]
     assert only == ["West corridor door"]
+
+
+def test_what_is_wrong_upstairs_is_of_every_upper_floor(monkeypatch):
+    """Of floor 3 alone, "and upstairs?" was told what is wrong in the whole building."""
+
+    async def above(_tools):
+        return [6, 7]
+
+    monkeypatch.setattr(wrong_now.upstairs, "floors", above)
+    rows = [
+        _row("DoorHardware", "Door, level 6", recordStatus="defective"),
+        _row("DoorHardware", "Door, level 2", recordStatus="defective"),
+    ]
+    orders = {
+        "not_finished_now_whenever_it_began": {"in_all": 2},
+        "most_urgent_unfinished": [{"place": "Room 7.31", "priority": "high"}],
+    }
+    box = Box(Events([LIFT, *SCREENS]), orders=orders, registers=[*MARKED, *rows])
+    got = look(box, "upstairs")
+    names = [x["what"] for x in got["wrong_now"]]
+    assert {"Door, level 6", "West corridor door"} <= set(names) and "Door, level 2" not in names
+    assert got["work_orders_not_finished_there"] == 4 and "6, 7" in got["read_as"]
+    only = [x["what"] for x in look(box, "doors upstairs")["wrong_now"]]
+    assert sorted(only) == ["Door, level 6", "West corridor door"]
 
 
 def test_a_floor_with_nothing_wrong_is_said_to_have_nothing():

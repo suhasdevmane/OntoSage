@@ -52,6 +52,7 @@ from orchestrator.services.requested_interval import store_now
 
 # CAP-04: Compliance standards engine
 from orchestrator.services.standards_engine import get_standards_engine, newest_reading_verdict
+from orchestrator.services.store_names import SENSOR_ID, has_series_id, series_id
 from orchestrator.services.turn_outcome import Outcome as _Outcome
 from shared.config import settings
 from shared.models import ConversationState, Message
@@ -1038,7 +1039,6 @@ def _humanise_modality(name: str) -> str:
 _GENERIC_POINT_CLASSES = frozenset(
     {"Point", "Sensor", "Class", "Entity", "Resource", "NamedIndividual", "Status", "Thing"}
 )
-_UUID_LITERAL_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 
 
 _EXPORT_FORMAT_WORDS = (
@@ -1091,7 +1091,7 @@ def _bind_sole_candidate(question: str, phrase: str, local: str) -> str:
 
 def _point_lookup_query(uuids: List[str]) -> str:
     """SPARQL for each timeseries id's point, label, classes and unit (the builder's variables)."""
-    values = " ".join(f'"{u}"' for u in uuids if _UUID_LITERAL_RE.match(str(u)))
+    values = " ".join(f'"{u}"' for u in uuids if SENSOR_ID.match(u))
     return (
         "PREFIX ref: <https://brickschema.org/schema/Brick/ref#>\n"
         "PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>\n"
@@ -1409,6 +1409,25 @@ def _store_rows_read(state) -> int:
     return rows
 
 
+def _what_stopped_the_turn(results: Dict[str, Any]) -> str:
+    """The first words of a turn that ran out of time or could not reach a store, or "".
+
+    The network was away for a minute and the answer began "I couldn't answer that from this
+    building's records", with other subjects to ask about: the records were never read
+    (31 December 2026).
+    """
+    from orchestrator.services.turn_outcome import Outcome, from_state
+
+    why = {
+        Outcome.TIMEOUT: "I couldn't look that up in time.",
+        Outcome.BACKEND_UNAVAILABLE: (
+            "I couldn't look that up, because a part of the system did not answer."
+        ),
+    }.get(from_state(results).outcome)
+    held = str(getattr(settings, "BUILDING_NAME", "") or "").strip() or "this building"
+    return f"{why} This says nothing about what {held} records." if why else ""
+
+
 async def _unanswered_response(state, ctx) -> str:
     """What to say when no lane produced anything to say (BUG-355, BUG-706).
 
@@ -1457,6 +1476,10 @@ async def _unanswered_response(state, ctx) -> str:
         ", ".join(ran) or "none",
         error[:160] or "none",
     )
+
+    stopped = _what_stopped_the_turn(results)
+    if stopped:
+        return stopped
 
     measured, records = await _closest_holdings(state)
     # None means the catalogue could not be read; [] means the building measures nothing. Only
@@ -3841,16 +3864,7 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
             if isinstance(_raw_results, dict)
             else []
         )
-        _UUID_RE = re.compile(
-            r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
-            re.IGNORECASE,
-        )
-        _sparql_has_uuids = any(
-            _UUID_RE.match(str(b.get(v, {}).get("value", "")))
-            for b in _bindings
-            for v in b
-            if "uuid" in v.lower() or "id" in v.lower()
-        )
+        _sparql_has_uuids = has_series_id(_bindings)
         # ── Compliance/follow-up: recover if SPARQL found ontology vocab but no sensor UUIDs ──
         _original_intent = state.intermediate_results.get("intent", "")
         # "recommend" is excluded: _recommend_node can answer without sensor UUIDs
@@ -3993,14 +4007,14 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
             try:
                 from orchestrator.services.privacy import enforcement as _protect
 
-                _n_sensors = len(state.intermediate_results.get("uuids") or []) or None
+                # The graph holds no readings, so there are no sensors or rooms to count here:
+                # a role that is refused is refused, and the floors are the sql lane's.
                 from orchestrator.services.privacy.sampling import requested_resolution_s
 
                 _verdict = await _protect.consult(
                     "sparql",
                     state.intermediate_results.get("user_role"),
                     modality=self._infer_query_kind(latest_message) or "",
-                    n_sensors=_n_sensors,
                     data_age_minutes=0.0,
                     # BUG-356: the PDP has implemented resolution tiers since V5 and NO
                     # caller ever supplied the rate, so the comparison never fired and
@@ -4008,7 +4022,7 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
                     requested_resolution_s=requested_resolution_s(latest_message),
                     user_id=state.intermediate_results.get("user_id"),
                 )
-                if _protect.should_block(_verdict, n_sensors=_n_sensors):
+                if _protect.should_block(_verdict):
                     state.intermediate_results["sparql_results"] = []
                     state.intermediate_results["sparql_result"] = _protect.refusal_payload(
                         _verdict, "sparql", latest_message
@@ -4123,21 +4137,12 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
         sparql_result = state.intermediate_results.get("sparql_result", {})
 
         # Recompute whether SPARQL returned any sensor UUIDs (needed for skip-SQL guards below)
-        _UUID_RE_SQL = re.compile(
-            r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
-            re.IGNORECASE,
-        )
         _sql_bindings = (
             sparql_result.get("results", {}).get("results", {}).get("bindings", [])
             if isinstance(sparql_result.get("results", {}), dict)
             else []
         )
-        _sparql_has_uuids = any(
-            _UUID_RE_SQL.match(str(b.get(v, {}).get("value", "")))
-            for b in _sql_bindings
-            for v in b
-            if "uuid" in v.lower() or "id" in v.lower()
-        )
+        _sparql_has_uuids = has_series_id(_sql_bindings)
 
         uuids = []
         storage_map = {}
@@ -4151,16 +4156,8 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
                     current_uuid = None
                     current_storage = None
 
-                    # Look for 'uuid' or 'id' variable — validate with UUID4 regex
-                    _UUID_RE = re.compile(
-                        r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
-                        re.IGNORECASE,
-                    )
                     for var in binding:
-                        if "uuid" in var.lower() or "id" in var.lower():
-                            val = binding[var]["value"]
-                            if val and _UUID_RE.match(val):
-                                current_uuid = val
+                        current_uuid = series_id(var, binding[var]) or current_uuid
 
                         # `ref:storedAt` arrives as ?storage from our own templates and as
                         # ?database from the pattern the SPARQL prompt tells the model to use.
@@ -4351,11 +4348,19 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
                         _age_min = 0.0
                 from orchestrator.services.privacy.sampling import requested_resolution_s
 
+                _modality = self._infer_query_kind(latest_message) or ""
+                _read = (state.intermediate_results.get("sensor_metadata") or {}).values()
+                if _modality not in _protect.PRESENCE_ADJACENT and _protect.about_people(
+                    *(f"{m.get('brick_class') or ''} {m.get('label') or ''}" for m in _read)
+                ):
+                    # "Every reading of room 5" is about people when one of them counts people.
+                    _modality = "presence"
                 _verdict = await _protect.consult(
                     "sql",
                     state.intermediate_results.get("user_role"),
-                    modality=self._infer_query_kind(latest_message) or "",
+                    modality=_modality,
                     n_sensors=len(uuids),
+                    n_spaces=await _protect.rooms_behind(uuids, _modality),
                     data_age_minutes=_age_min,
                     # BUG-356: this is the lane that served "every room's live
                     # temperature, updated every 5 seconds" as a five-second table —
@@ -4364,7 +4369,7 @@ class WorkflowOrchestrator(WorkflowGraphMixin, WorkflowRoutingMixin):
                     requested_resolution_s=requested_resolution_s(latest_message),
                     user_id=state.intermediate_results.get("user_id"),
                 )
-                if _protect.should_block(_verdict, n_sensors=len(uuids)):
+                if _protect.should_block(_verdict):
                     state.intermediate_results["sql_result"] = _protect.refusal_payload(
                         _verdict, "sql"
                     )
@@ -8304,7 +8309,7 @@ SELECT ?l WHERE {
                 _second.wanted(
                     _kind_now, state.intermediate_results, str(state.current_intent or "")
                 )
-                if _second.enabled()
+                if _second.enabled(str(state.current_intent or ""))
                 else (False, "")
             )
             if _try_again:
@@ -8505,10 +8510,17 @@ SELECT ?l WHERE {
         # B.2: Store in response cache (non-blocking, best-effort)
         if self.response_cache:
             try:
+                from orchestrator.services.answer_kind import worth_keeping as _worth_keeping
+
                 # BUG-668: the lookup's own (question, context), not messages[-2] -- by now
                 # that is the co-reference rewrite, which the lookup never saw.
                 original_query, _cache_context = _response_cache_request(state)
-                if original_query and not _personal and not self._means_the_askers_place(state):
+                if (
+                    original_query
+                    and not _personal
+                    and _worth_keeping(results.get("answer_kind"))
+                    and not self._means_the_askers_place(state)
+                ):
                     await self.response_cache.put(
                         question=original_query,
                         context=_cache_context,

@@ -203,6 +203,20 @@ def test_a_floor_whose_meter_was_silent_is_said_and_not_counted_as_nothing(ask):
     assert got["total"] == 480.0 and got["floors_without_a_reading"] == 1
 
 
+@pytest.mark.parametrize("n, pace", [(4, 20.0), (3, 20.0), (1, None)])
+def test_the_power_by_a_meter_does_not_hang_on_the_minute_it_is_asked_in(n, pace):
+    """An hour holds three quarter-hour readings or four: 99.93 kW was told, and then 133."""
+    hour = metered.used(quarter_hours(5.0, n=n), "kWh", 3600.0)
+    assert hour.amount == 5.0 * n and hour.per_hour == pace
+    if pace:
+        both = metered.together([hour, metered.used(quarter_hours(1.0, n=4), "kWh", 3600.0)])
+        assert both.per_hour == pytest.approx(24.0)
+    else:
+        # One reading does not say how long it was counted over, and no part may be left out.
+        other = metered.used(quarter_hours(1.0, n=4), "kWh", 3600.0)
+        assert metered.together([hour, other]).per_hour is None
+
+
 def test_power_is_multiplied_by_the_time_between_readings(ask):
     reader = Reader(stats={"00000003": quarter_hours(2.0)})
     got = ask("read_period", reader, place="Goods Lift", quantity="power", **DAY)
@@ -630,3 +644,31 @@ def test_the_water_that_goes_round_a_chiller_is_not_the_water_used():
     # The same water comes by again and again: its flow is told, and no litres "in all".
     assert chilled["status"] == tb.OK and chilled["average"] == 10.0 and "total" not in chilled
     assert read(loop + meter, "water")["total"] == 288.0
+
+
+def test_the_zone_of_a_floors_plant_says_that_the_floor_measures_it():
+    """The people on a floor were said not to be counted, for the zone of its air handling unit."""
+    from rdflib import Graph
+
+    g = Graph()
+    zone = """
+b:Z1 a brick:HVAC_Zone ; rdfs:label "HVAC Zone Floor 1" ; brick:isPartOf b:F1 .
+b:sf a brick:Supply_Air_Flow_Sensor, brick:Sensor ; rdfs:label "Supply flow" ; brick:isPointOf b:Z1 ;
+  ref:hasExternalReference b:r9 .
+b:r9 ref:hasTimeseriesId "00000009" ; ref:storedAt b:rooms .
+"""
+    g.parse(data=TTL + zone, format="turtle")
+    box = tb.Toolbox(
+        sparql=runner(g),
+        reader=Reader({}, {}),
+        namespace=NS,
+        building_id="bx",
+        tz="Europe/London",
+        now=lambda: NOW,
+    )
+    got = asyncio.run(
+        box.call("read_now", {"place": "HVAC Zone Floor 1", "quantity": "temperature"})
+    )
+    assert got["status"] == tb.NOTHING_MATCHED and "ask for 'floor 1'" in got["note"]
+    other = asyncio.run(box.call("read_now", {"place": "HVAC Zone Floor 1", "quantity": "noise"}))
+    assert "ask for" not in other["note"]

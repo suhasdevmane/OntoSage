@@ -48,6 +48,10 @@ import yaml  # noqa: E402
 
 GRAPHDB = "http://localhost:7200/repositories/bldg"
 ONTOSAGE_NS = "http://ontosage.org/capabilities#"
+#: Whom a generated status names. A number made up here was given to people as the real one:
+#: put the building's own after the name when the file is written for a building.
+HELPDESK = "Estates helpdesk"
+AV_SUPPORT = "AV support"
 
 #: Advertised families. MUST stay in step with GENERATORS below — this listed
 #: "closures" and "timetable", neither of which has a generator, so the constant
@@ -301,7 +305,7 @@ def gen_status(d: Dict, rnd: random.Random) -> str:
             f'    ontosage:statusValue "{state}" ;\n'
             f'    ontosage:statusSource "lift_controller" ;\n'
             f'    ontosage:statusObservedAt "{seen.isoformat()}"^^xsd:dateTime ;\n'
-            f'    ontosage:assistanceContact "Estates helpdesk, ext 1234" ;\n'
+            f'    ontosage:assistanceContact "{HELPDESK}" ;\n'
             f"    ontosage:isSimulated true .\n\n"
         )
 
@@ -319,7 +323,7 @@ def gen_status(d: Dict, rnd: random.Random) -> str:
             f'    ontosage:statusValue "{state}" ;\n'
             f'    ontosage:statusSource "av_support" ;\n'
             f'    ontosage:statusObservedAt "{seen.isoformat()}"^^xsd:dateTime ;\n'
-            f'    ontosage:assistanceContact "AV support, ext 4321" ;\n'
+            f'    ontosage:assistanceContact "{AV_SUPPORT}" ;\n'
             f"    ontosage:isSimulated true .\n\n"
         )
 
@@ -400,7 +404,7 @@ def gen_amenity_state(d: Dict, rnd: random.Random) -> str:
             f'    ontosage:statusSource "estates_helpdesk" ;\n'
             f'    ontosage:statusObservedAt "{seen.isoformat()}"^^xsd:dateTime ;\n'
             + (f'    ontosage:statusReason "{rnd.choice(reasons)}" ;\n' if broken else "")
-            + f'    ontosage:assistanceContact "Estates helpdesk, ext 1234" ;\n'
+            + f'    ontosage:assistanceContact "{HELPDESK}" ;\n'
             f"    ontosage:isSimulated true .\n"
         )
 

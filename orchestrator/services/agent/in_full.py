@@ -403,6 +403,115 @@ async def _of_another(question: str, history: Sequence[Dict[str, Any]], generate
         return ""
 
 
+#: "Why is that?", "who do I ask then?", "how do you know?": of the answer before, whatever it was.
+_ASIDE_RE = re.compile(
+    r"^\W*(?:(?:and|but|ok(?:ay)?|so|right|well)\W+)*(?:why\b.{0,40}|how\s+come\b.{0,40}|"
+    r"who\s+(?:do|should|can|would)\s+(?:i|we)\s+(?:ask|contact|call|tell|speak|talk)\b.{0,30}|"
+    r"(?:are\s+you\s+sure|how\s+(?:do\s+you\s+know|sure\s+are\s+you)|thanks?|thank\s+you)\b.{0,30})$",
+    re.IGNORECASE,
+)
+
+
+#: "It's half past nine at night.", after who can let somebody in: the hour belongs to that
+#: question. Said in full by the model it was "what is the status at half past nine at night?".
+_IT_IS_THEN_RE = re.compile(
+    r"^\W*(?:(?:and|but|well|oh)\W+)?it(?:['\u2019]?s|\s+is)\s+(?:(?:now|already|only|just|nearly|almost|"
+    r"about|gone|past|after|before|a|the)\s+)*(?:(?:half|quarter)\s+(?:past|to)\s+\w+|\w+\s+o['\u2019]?clock|"
+    r"\d{1,2}(?:[:.]\d\d)?\s*(?:am|pm)|\d{1,2}:\d\d|midnight|midday|noon|late|night|evening|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|weekend|bank\s+holiday|holidays?)"
+    r"(?:\s+(?:at\s+night|in\s+the\s+\w+|now|today|tonight|already|on\s+an?\s+\w+|\w+day|night|evening|"
+    r"morning|afternoon)){0,2}\W*$",
+    re.IGNORECASE,
+)
+#: "Add how it compares with a normal week.", to a summary: the summary again, with that in it. By
+#: itself it was read for this week, and the summary was of the last.
+_ADD_TO_IT_RE = re.compile(
+    r"^\W*(?:(?:please|now|and|can\s+you|could\s+you|also)\W+)*(?:add|include|put\s+in|mention)\s+(?:in\s+|also\s+)?"
+    r"(?P<what>(?:how|what|why|when|which|who|the|a\s+(?:line|sentence|note|comparison))\b.{4,120}?)\W*$",
+    re.IGNORECASE,
+)
+_WRITTEN_RE = re.compile(
+    r"\b(?:summar\w+|report|overview|brief\w*|write|draft|email|e-mail|note\s+(?:for|to)|paragraph|"
+    r"describe|explain|list)\b",
+    re.IGNORECASE,
+)
+#: Asked of the form of the answer before it: the question it is about stands further back.
+_OF_THE_FORM_RE = re.compile(
+    r"^\W*(?:(?:please|now|and|can\s+you|could\s+you)\W+)*(?:(?:make|keep|say|put|write|give\s+me|cut|do)\s+"
+    r"(?:it|that|this)|shorten|simplify|rephrase|reword|translate)\b.{0,60}$|"
+    r"^\W*(?:shorter|simpler|longer|again)\b.{0,30}$",
+    re.IGNORECASE,
+)
+
+
+#: "Does the first one have a screen?", after a list of rooms: asked to say it in full the model
+#: took the second (31 December 2026).
+_NTH = {"first": 0, "top": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4, "last": -1}
+_NTH_RE = re.compile(
+    rf"\bthe\s+(?P<nth>{'|'.join(_NTH)})\s+(?:one|of\s+(?:those|them|these)|on\s+(?:the|your)\s+list)\b",
+    re.IGNORECASE,
+)
+_A_LINE_OF_A_LIST_RE = re.compile(r"^\s*(?:[-*\u2022]|\d{1,2}[.)])\s+(?P<text>\S.*)$", re.MULTILINE)
+_LONGEST_NAME = 60
+
+
+def _name_of(line: str) -> str:
+    """The name a line of a list begins with, without what is told of it; "" when it has none."""
+    text = _plain(re.sub(r"[*_`]", "", line))
+    name = re.split(r"\s+-\s+|\s*[:(;]|,\s|\.\s", text, maxsplit=1)[0].strip(" .")
+    return name if 0 < len(name) <= _LONGEST_NAME else ""
+
+
+def of_the_list(question: str, history: Sequence[Dict[str, Any]]) -> str:
+    """The message with "the first one" as the name that stands first in the list before it."""
+    asked = _NTH_RE.search(question or "")
+    told = [str(t.get("content") or "") for t in history if t.get("role") == "assistant"]
+    if not asked or not told:
+        return ""
+    names = [_name_of(m.group("text")) for m in _A_LINE_OF_A_LIST_RE.finditer(told[-1])]
+    at = _NTH[asked.group("nth").lower()]
+    if len(names) < 2 or not all(names) or len(set(names)) != len(names) or at >= len(names):
+        return ""
+    full = _plain(question[: asked.start()] + names[at] + question[asked.end() :])
+    return "" if _LEANS_RE.search(full.replace(names[at], " ")) else full
+
+
+def joined(question: str, history: Sequence[Dict[str, Any]]) -> str:
+    """The question before, with what this message adds to it, or "" when it adds nothing."""
+    asked = [_plain(t.get("content")) for t in history if t.get("role") == "user"]
+    text = _plain(question)
+    if not asked or not text:
+        return ""
+    if _IT_IS_THEN_RE.match(text):
+        return f"{asked[-1]} {text}"[:400]
+    more = _ADD_TO_IT_RE.match(text)
+    if not more:
+        return ""
+    while len(asked) > 1 and _OF_THE_FORM_RE.match(asked[-1]):
+        asked.pop()
+    if not _WRITTEN_RE.search(asked[-1]):
+        return ""
+    return f"{asked[-1].rstrip(' .?!')}, and say {more.group('what')}."[:400]
+
+
+def of_another_time(question: str, history: Sequence[Dict[str, Any]]) -> Sequence[Dict[str, Any]]:
+    """The turns that "what about last week?" goes on from: not the "why is that?" between them.
+
+    After how many people are in the meeting room, upstairs, and why, it was said in full as "why
+    was that upstairs last week?", and an outage of the network was the answer.
+    """
+    form = _OF_ANOTHER_RE.match(_plain(question))
+    if not form or not _THE_PERIOD_RE.fullmatch(form.group("of").strip()):
+        return history
+    kept = list(history)
+    while True:
+        last = next((i for i in range(len(kept) - 1, -1, -1) if kept[i].get("role") == "user"), -1)
+        earlier = any(t.get("role") == "user" for t in kept[: max(last, 0)])
+        if not earlier or not _ASIDE_RE.match(_plain(kept[last].get("content"))):
+            return kept
+        kept = kept[:last]
+
+
 async def read(
     question: str,
     history: Sequence[Dict[str, Any]],
@@ -411,6 +520,11 @@ async def read(
     """The message in full, or "" when it stands by itself or could not be read."""
     if not on() or not leans(question, history) or _NOTHING_BEFORE_IT_RE.match(question or ""):
         return ""
+    with_it = joined(question, history) or of_the_list(question, history)
+    if with_it:
+        logger.info(f"[agent.in_full] {question!r} -> {with_it!r} (joined)")
+        return with_it
+    history = of_another_time(question, history)
     prompt = _ASK.format(turns=_turns(history), question=_plain(question))
     try:
         said = await asyncio.wait_for((generate or _by_the_model)(prompt), timeout=_TIME_LIMIT_S)

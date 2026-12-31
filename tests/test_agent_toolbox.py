@@ -1228,6 +1228,23 @@ def test_an_average_over_a_limit_is_not_one_reading_over_it(box):
     assert out["limit"]["rooms_with_at_least_one_reading_above"] == 2
 
 
+def test_the_least_of_the_rooms_over_a_limit_is_given_when_not_all_are_listed(box, monkeypatch):
+    """ "Every room was above it for the entire 736 hours" was read from the first ten of 234."""
+    monkeypatch.setattr(tb, "_ROOMS_LISTED", 1)
+    reader = Reader(
+        stats={
+            "00000001": stat(26.0, high=27.0, above=36),
+            "00000003": stat(21.0, high=25.5, above=1),
+            "00000004": stat(20.0, high=22.0),
+        }
+    )
+    asked = {"place": "floor 7", "quantity": "temperature", "above": 25, **WINDOW}
+    limit = call(box(reader), "read_period", **asked)["limit"]
+    most, least = limit["those_rooms"][0], limit["the_least_of_all_these_rooms"]
+    assert least["percent_of_readings_above"] < most["percent_of_readings_above"]
+    assert least["room"] != most["room"]
+
+
 def test_a_near_name_that_lacks_a_word_asked_for_gives_no_fields(box):
     out = call(box(), "find_record", name="Hydraulic loading bay shutter")
     assert out["status"] == tb.NOTHING_MATCHED and "hydraulic" in out["note"]

@@ -96,9 +96,10 @@ _CHANGES_THE_ANSWER_RE = re.compile(
     r"rights|permissions?|logs?|registers?|records?|control))|access\s+(?:hours|times|(?:to\s+)?the\s+building)|"
     r"look(?:ing)?\s+(?:a?round|inside)|"
     r"stay(?:ing)?|overnight|leave\s+(?:by|before|the\s+building|here)|(?:be|get|kicked|chucked)\s+out|"
-    r"out\s+(?:of\s+here|by)|lock(?:s|ed)?\s+up|com(?:e|ing)\s+(?:in|to(?!\s+an?\s+end)|over|by)|get\s+in|arriv\w+|sign\s+in|book(?:ed|ing|able)?|reserve|free|"
+    r"out\s+(?:of\s+here|by)|lock(?:s|ed)?\s+up|com(?:e|ing)\s+(?:in|to(?!\s+an?\s+end)|over|by)|get\s+in|arriv\w+|sign\s+in|book(?:ed|ing|able)?|reserve|free(?!\s+(?:of|from)\b)|"
     r"available|availability|vacant|empty|anyone|anybody|nobody|quiet(?:er|est)?|deserted|"
-    r"should\s+(?:i|we)\s+know|going\s+on(?!\s+with\b)|(?:what|what's|what\u2019s|what\s+is|anything|"
+    r"should\s+(?:i|we)\s+know|(?:i|we)\s+should\s+know|"
+    r"(?:access|entry|entrance)\s+restrict\w+|restrict\w+\s+(?:access|entry)|going\s+on(?!\s+with\b)|(?:what|what's|what\u2019s|what\s+is|anything|"
     r"something|events?)\s+happening(?!\s+(?:with|to)\b)|to\s+(?:work|study|sit|meet(?!\s+(?:what|"
     # "Can I change them to meet what I am looking for?" goes nowhere.
     r"(?:[\w-]+\s+){1,3}(?:needs?|targets?|standards?|goals?|demands?|requirements?|regulations?|"
@@ -126,11 +127,18 @@ _NOT_THE_HOURS_RE = re.compile(
     r"repair\s?(?:man|men|person|people|er|ers)|technicians?|engineers?|plumbers?|electricians?|joiners?|"
     r"locksmiths?|contractors?|caretakers?|porters?|guards?|security|first[\s-]aiders?|wardens?|help)"
     r"\s+(?:(?:is|are|do\s+we\s+have|currently|still|now)\s+){0,2}available\b"
+    # "Which sensors have gone quiet?" is no room to sit in.
+    r"|\b(?:sensors?|meters?|loggers?|detectors?|cameras?|alarms?|feeds?)\b[^.?!]{0,25}\bquiet\b"
     # "What faults are open on floor 3?" was told that floor 3 is not open for use.
     r"|\b(?:jobs?|orders?|tickets?|incidents?|faults?|issues?|problems?|permits?|risks?|alarms?|"
     r"actions?|reports?|defects?|complaints?|cases?|requests?)\s+(?:(?:that|which)\s+)?"
-    r"(?:(?:is|are|have|has|been|still|now|currently|remain|remains|left)\s+){1,3}"
-    r"(?:open|opened|closed|shut)\b",
+    r"(?:(?:is|are|have|has|been|still|now|currently|remain|remains|left)\s+){0,3}"
+    r"(?:open|opened|closed|shut)\b"
+    # "And by what time have half of them arrived?" asks how others come, and was told of the holiday.
+    r"|\b(?:people|persons|visitors|students|staff|employees|occupants|workers|colleagues|everyone|"
+    r"everybody|most|half|they)\b(?:\s+[\w-]+){0,3}?\s+(?:arriv\w+|com(?:e|es|ing)\s+(?:in|to))\b"
+    r"|\b(?:average|usual|typical|mean|normal|peak|busiest)\s+(?:time\s+of\s+)?arrivals?\b"
+    r"|\barrival\s+(?:times?|hours?|pattern|peak)\b",
     re.IGNORECASE,
 )
 #: A kind of day, and no day of the calendar.
@@ -149,7 +157,9 @@ _FOR_THEMSELVES_RE = re.compile(r"\b(?:i|i'm|i\u2019m|we|my|me|us|our)\b", re.IG
 _GOES_THERE_RE = re.compile(
     r"\bwhere\b|\b(?:can|could|may|should)\s+(?:i|we|my\s+\w+)\b(?!\s+(?:fit|seat|expect|call|contact|"
     r"have(?!\s+(?:an?|the|our)\s+(?:\w+\s+){0,2}(?:room|space|desk|place|table|hall|lab))|"
-    r"bring|take|smoke|vape|hang|paint|drill))|"
+    r"bring|take|smoke|vape|hang|paint|drill|automat\w+|measure|predict|forecast|estimate|reduce|"
+    r"lower|cut|save|improve|compare|track|monitor|export|download|calculate|analy[sz]e|know|tell|"
+    r"trust|afford|prove|claim))|"
     r"\b(?:is|are)\s+there\s+(?:an?y?|some\w*)\b|\b(?:nearest|closest|somewhere|anywhere)\b|"
     r"(?<!\bdo\s)(?<!\bdid\s)\b(?:i|we)(?:'m|'re|\u2019m|\u2019re|\s+am|\s+are)?\s+(?:need|want|look(?:ing)?\s+for|coming|going|meeting(?=\s+(?:in|at|with|my|a|the\s+team|some\w+|up)\b))\b|"
     r"\bwhat\s+do\s+i\s+do\b",
@@ -178,8 +188,47 @@ _NAMES_A_PLACE = frozenset(
 _WHEN_ASKED = ("free_from", "start", "date_from")
 
 
+#: "The week before the closure", with nothing said of which.
+_THE_CLOSURE_RE = re.compile(
+    r"\b(?:the|this|our|that)\s+(?:(?:christmas|new\s+year|winter|summer|easter|holiday|current|recent|"
+    r"last|building)\s+)*(?:closure|shut\s?down)\b(?!\s+(?:of|on|in|for)\b)",
+    re.IGNORECASE,
+)
+_BACK = timedelta(days=60)
+
+
+async def _which_is_meant(tools: Any, question: str, moment: datetime) -> str:
+    """The closure of the whole building that "the closure" is, with the week on each side, or "".
+
+    "How much electricity did each floor use the week before the closure?", asked while the
+    building was closed, was answered by asking which of its closures is meant.
+    """
+    here = tools._to_local(moment)[:16]
+    first, last = (tools._to_local(moment + by)[:16] for by in (-_BACK, _BACK))
+    whole = [c for c in await between(tools, first, last) if c["_whole"]]
+    now = [c for c in whole if c["from"] <= here < c["to"]]
+    over = [c for c in whole if c["to"] <= here]
+    ahead = [c for c in whole if c["from"] > here]
+    gone = _GONE_BY_RE.search(question or "")
+    meant = now[:1] or (over[-1:] or ahead[:1] if gone else ahead[:1] or over[-1:])
+    if not meant:
+        return ""
+    begins, ends = (datetime.strptime(meant[0][k], "%Y-%m-%d %H:%M") for k in ("from", "to"))
+    # A day the building shuts on part of the way through is not of the week before.
+    until = begins.replace(hour=0, minute=0)
+    after = ends.replace(hour=0, minute=0)
+    return (
+        f"'The closure', with nothing else said of it, is that of the whole building from "
+        f"{meant[0]['from']} to {meant[0]['to']} ({meant[0]['why']}): do not ask which. The week "
+        f"before it is {until - timedelta(days=7):%Y-%m-%d} to {until - timedelta(days=1):%Y-%m-%d}"
+        f", the week after it {after:%Y-%m-%d} to {after + timedelta(days=6):%Y-%m-%d}."
+    )
+
+
 def change_the_answer(question: str, history: Sequence[Dict[str, Any]] = ()) -> bool:
     """Whether a closure bears on a question, or on the one a short follow-up goes on from."""
+    if _THE_CLOSURE_RE.search(question or ""):
+        return True
     if _GONE_BY_RE.search(question or ""):
         return False
     if _CHANGES_THE_ANSWER_RE.search(_NOT_THE_HOURS_RE.sub(" ", question or "")):
@@ -190,6 +239,65 @@ def change_the_answer(question: str, history: Sequence[Dict[str, Any]] = ()) -> 
     return bool(asked) and bool(
         _CHANGES_THE_ANSWER_RE.search(_NOT_THE_HOURS_RE.sub(" ", asked[-1]))
     )
+
+
+#: The question is whether it is open, or is of now: the closure is the answer to it, or its start.
+_OF_BEING_OPEN_RE = re.compile(
+    r"\b(?:open\w*|re-?open\w*|clos(?:e|es|ed|ing|ures?)|shut|hours|holidays?|christmas|new\s+year|"
+    r"now|today|tonight|tomorrow|currently|at\s+the\s+moment|this\s+(?:morning|afternoon|evening|week\w*)|"
+    r"weekends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|free|available|vacant|empty|busy|quiet\w*|"
+    r"need|want|visit\w*|com(?:e|ing)|go(?:ing)?|get\s+in\w*|let\s+in|access|allowed|enter|stay\w*|"
+    r"work(?:ing)?|anyone|anybody|nobody|safe|why)\b",
+    re.IGNORECASE,
+)
+_A_TIME_BY_IT_RE = re.compile(
+    r"\b(?:before|since|until|after|during|in)\s+(?:the\s+)?(?:\w+\s+)?(?:closure|holidays?|christmas)\b",
+    re.IGNORECASE,
+)
+_IT_IS_CLOSED_RE = re.compile(
+    r"^\W{0,4}(?:(?:please\s+)?note\W+(?:that\s+)?|at\s+the\s+moment,?\s+|right\s+now,?\s+)?(?:the|this)\s+(?:whole\s+)?"
+    r"building\s+(?:is|remains|stays|has\s+been|will\s+be)\s+(?:\w+\s+){0,2}?(?:closed|shut)\b",
+    re.IGNORECASE,
+)
+_CLOSED_TO_RE = re.compile(
+    r"\b(?:to|until|till|through)\s+(\d{4})-(\d\d)-(\d\d)(?:[\sT]+(?:at\s+)?(\d\d:\d\d))?",
+    re.IGNORECASE,
+)
+#: What is left of an answer is an answer by itself, and does not lean on the sentence taken out.
+_LEANS_ON_IT_RE = re.compile(
+    r"^\W*(?:it|this|that|these|those|therefore|so|however|but|during|because|as\s+a\s+result|"
+    r"consequently|hence|then|only|no\s+rooms?|nobody)\b",
+    re.IGNORECASE,
+)
+_LEAST_LEFT = 60
+
+
+def said_last(question: str, answer: str) -> str:
+    """An answer that begins with the closure of the building, with that at its end.
+
+    "Where do I park my bike?" was answered in its second paragraph, after a holiday and "you
+    cannot use any internal facilities until the closure ends"; "what rooms can I book for ten
+    people?" began with "no rooms can be booked at this time" (30 December 2026). The closure is
+    said in one plain sentence, without what the model made of it. Whoever asks whether it is open,
+    or about now, is told of the closure first, as it was written.
+    """
+    text = (answer or "").strip()
+    # "The week before the closure" is a time, and asks of no door.
+    asked = _A_TIME_BY_IT_RE.sub(" ", question or "")
+    if not _IT_IS_CLOSED_RE.match(text) or _OF_BEING_OPEN_RE.search(asked):
+        return answer
+    cut = re.search(r"(?<=[.!])(?:\*\*)?\s+", text)
+    if not cut:
+        return answer
+    first, rest = text[: cut.start()], text[cut.end() :].strip()
+    if len(rest) < _LEAST_LEFT or _LEANS_ON_IT_RE.match(rest):
+        return answer
+    until = _CLOSED_TO_RE.search(re.sub(r"[\u2010-\u2014]", "-", first).replace("\u202f", " "))
+    if not until:
+        return answer
+    day = datetime(*(int(g) for g in until.groups()[:3]))
+    at = f", {until.group(4)}" if until.group(4) else ""
+    return f"{rest}\n\nThe building is closed until {day.day} {day:%B %Y}{at}."
 
 
 async def last_word(tools: Any, question: str, answer: str, steps: Sequence[Dict[str, Any]]) -> str:
@@ -362,6 +470,11 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
         ahead = tools._to_local(moment + _AHEAD)[:16]
     except Exception:  # a toolbox without a clock is a test's
         return ""
+    meant = ""
+    if _THE_CLOSURE_RE.search(question or ""):
+        meant = await _which_is_meant(tools, question, moment)
+        if meant and _GONE_BY_RE.search(question or ""):
+            return meant  # how things were before it; whether it is open now is not asked
     found = await between(tools, here, ahead)
     shut_now = any(c["_whole"] and c["from"] <= here for c in found)
     if shut_now and _ON_SUCH_DAYS_RE.search(question or ""):
@@ -403,4 +516,5 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
         "plant, alarms, Security or people on call have stopped: say that only if a record does."
         + (f"\n{later}" if later else "")
         + (f"\n{hours}" if hours else "")
+        + (f"\n{meant}" if meant else "")
     )

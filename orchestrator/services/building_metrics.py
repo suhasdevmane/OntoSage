@@ -16,7 +16,7 @@ import asyncio
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Awaitable, Callable, Collection, Dict, List, Optional, Tuple
 
 from shared.utils import get_logger
 
@@ -390,8 +390,10 @@ def _default_area_provider(building_id: str) -> List[Tuple[int, float, int]]:
     return out
 
 
-def _wide_table_for(storage_key: str) -> str:
+def _wide_table_for(storage_key: str, declared: Collection[str] = ()) -> str:
     """The wide table behind a store, from schema discovery.
+
+    It is the one whose columns are named by the sensors ``declared`` for the store, or by uuids.
 
     Returns "" when it cannot be established, which the caller reports as UNKNOWN freshness
     rather than as zero — an undiscovered table and a silent building are different facts.
@@ -408,7 +410,7 @@ def _wide_table_for(storage_key: str) -> str:
         tables = list(getattr(schema, "tables", []) or [])
         if not tables:
             return ""
-        # The wide table is the one whose COLUMNS are uuid-shaped. Picking the largest table
+        # The wide table is the one whose COLUMNS are sensors. Picking the largest table
         # would pick whichever happens to have most rows, which is not the same question.
         import re as _re
 
@@ -418,7 +420,7 @@ def _wide_table_for(storage_key: str) -> str:
         best, best_n = "", 0
         for t in tables:
             cols = [c[0] for c in (getattr(schema, "columns", {}) or {}).get(t, [])]
-            n = sum(1 for c in cols if shape.match(str(c)))
+            n = sum(1 for c in cols if str(c) in declared or shape.match(str(c)))
             if n > best_n:
                 best, best_n = t, n
         return best
@@ -498,7 +500,7 @@ async def reporting_uuids_by_store(window_hours: int = 24) -> Optional[Dict[str,
                 # The table name comes from schema DISCOVERY, not from a literal. `sensor_data`
                 # was hardcoded here, which is a building literal in core code (contract rule 3)
                 # and silently wrong for any building whose wide table is named differently.
-                wide = _wide_table_for(storage_key)
+                wide = _wide_table_for(storage_key, uuids)
                 if not wide:
                     logger.warning(
                         f"[building_metrics] no wide table discovered for '{storage_key}'; "

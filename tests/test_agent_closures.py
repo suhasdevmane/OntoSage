@@ -207,6 +207,8 @@ def test_what_changed_since_a_day_is_read_from_every_dated_record():
         ("Is the building open today?", True),
         ("Can I come in and use a study room this afternoon?", True),
         ("What should I know about the building right now?", True),
+        ("are there any access restrictions I should know about?", True),
+        ("Is there restricted access anywhere today?", True),
         ("Why is it so empty today?", True),
         ("I need a room for 30 on Thursday", True),
         ("Where can I sit and work today?", True),
@@ -227,6 +229,8 @@ def test_what_changed_since_a_day_is_read_from_every_dated_record():
         ("What are your hours over Christmas?", True),
         ("Can I get access at the weekend?", True),
         ("Could we have a look round?", True),
+        ("Can we automate an annual sustainability performance review?", False),
+        ("Can we reduce the heating bill?", False),
         ("Is anything going on today?", True),
         # Each of these was answered with the dates of the closure first (BUG-2162).
         ("Which rooms spend the most hours above 1,000 ppm of CO2?", False),

@@ -43,7 +43,7 @@ _MODALITY_ALIASES: Dict[str, Tuple[str, ...]] = {
     "occupancy": ("occupancy", "occupant", "people count", "motion", "presence"),
     "noise": ("noise", "sound level", "sound"),
     "illuminance": ("illuminance", "lux", "light level"),
-    "pm25": ("pm2.5", "pm25", "particulate"),
+    "pm25": ("pm2.5", "pm25", "pm 2.5", "particulate"),
     "energy_submeter": ("energy", "electricity", "power"),
     # V6-T43/T44: these were missing, so a false "this building has no water sensors"
     # claim sailed past the guard that exists precisely to catch it. The alias table
@@ -59,6 +59,20 @@ _MODALITY_ALIASES: Dict[str, Tuple[str, ...]] = {
     "waste_weight": ("waste weight", "waste tonnage", "recycling weight"),
     "lift_state": ("lift", "elevator"),
     "parking_free": ("parking", "parking space", "car park"),
+    # "High levels of VOC, ozone, NO2 or PM2.5" was told that no record of NO2 is held, in a
+    # building with 42 such sensors: only the long names were known (30 December 2026).
+    "tvoc": (
+        "tvoc",
+        "tvocs",
+        "voc",
+        "vocs",
+        "volatile organic compound",
+        "volatile organic compounds",
+    ),
+    "nitrogen_dioxide": ("nitrogen dioxide", "no2"),
+    "carbon_monoxide": ("carbon monoxide",),
+    "formaldehyde": ("formaldehyde", "hcho"),
+    "pm10": ("pm10", "pm 10"),
 }
 
 

@@ -63,6 +63,10 @@ def plain(text: Any) -> str:
     return " ".join(re.sub(r"[-_\s]+", " ", str(text or "").lower()).split())
 
 
+#: "WaterPoint_Floor2_b" holds "water point".
+_RUN_TOGETHER_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z][a-z])")
+
+
 def _joined(text: str) -> str:
     """A compared value without its spaces: a place is "Room 3.27" to a reader and "Room3.27"
     in the graph, and the two are one place."""
@@ -285,6 +289,11 @@ class Record:
     def id(self) -> str:
         return self.fields.get("recordId") or local_name(self.iri)
 
+    @property
+    def called(self) -> str:
+        """Its name as it is told: a function the building does not have begins with that."""
+        return in_this_building(self.fields) + (self.label or self.id)
+
     def value(self, key: str) -> str:
         """A field's value. ``id`` and ``name`` are fields too: every row is shown with them."""
         if key in self.fields:
@@ -295,7 +304,7 @@ class Record:
         """The row as a tool returns it: its amounts with their unit, unless asked ``as_stored``."""
         out = {"id": self.id, "register": self.register}
         if self.label and self.label != self.id:
-            out["name"] = self.label if as_stored else self.label + in_this_building(self.fields)
+            out["name"] = self.label if as_stored else self.called
         for key in sorted(self.fields):
             if key in _FILING or key in ("label", "recordId"):
                 continue
@@ -305,25 +314,29 @@ class Record:
         return {**out, **interval_ends(self.fields)}
 
 
-#: What is added to the name of a function that a building does not have, or has in some places.
-_NOT_ALL_OF_IT = {"no": " (NOT in this building)", "partly": " (only in part of this building)"}
+#: What is put before the name of a function that a building does not have, or has in some places.
+#: Behind the name it was passed over: "sockets switched off when nobody is there (NOT in this
+#: building)" was told as how the building keeps its standby load low.
+NOT_HERE = "NOT in this building: "
+_NOT_ALL_OF_IT = {"no": NOT_HERE, "partly": "In a part of this building only: "}
 
 
 def in_this_building(fields: Dict[str, str]) -> str:
-    """What the name of a function leaves out, or "" for one the building has.
+    """What the name of a function leaves out, to be put before it, or "" for one the building has.
 
     "Birds, insects and other animals watched" reads as a statement, and was told as one, of a
     building whose row says further on that nothing counts them (28 December 2026).
     """
-    held = next((v for k, v in fields.items() if k.endswith("InPlace")), "")
+    # A result can be keyed by the hour, and a number has no end to look at.
+    held = next((v for k, v in fields.items() if str(k).endswith("InPlace")), "")
     return _NOT_ALL_OF_IT.get(str(held).strip().lower(), "")
 
 
 def without_that(name: Any) -> Any:
     """A name as it is stored, when it was copied out of a row that ``shown`` gave."""
     for said in _NOT_ALL_OF_IT.values():
-        if isinstance(name, str) and name.endswith(said):
-            return name[: -len(said)]
+        if isinstance(name, str) and name.startswith(said):
+            return name[len(said) :]
     return name
 
 
@@ -691,7 +704,7 @@ class Registers:
             return {**newest.shown(), "records_like_it": len(naming)}
         return {
             "records_like_it": len(naming),
-            "names_of_all": [r.label or r.id for r in naming],
+            "names_of_all": [r.called for r in naming],
             "one_of_them": newest.shown(),
             "register": newest.register,
             "id": newest.id,
@@ -807,7 +820,7 @@ class Registers:
             }
             if odd:
                 of = next((r.fields[k] for k in sorted(r.fields) if _ABOUT_FIELD_RE.search(k)), "")
-                named = (r.label or of) + in_this_building(r.fields)
+                named = in_this_building(r.fields) + (r.label or of)
                 apart.append({"id": r.id, "name": named, **odd})
         if apart and len(apart) <= min(12, len(rows) // 2):
             out["rows_in_another_state_than_most"] = apart
@@ -822,7 +835,7 @@ class Registers:
             reverse=True,
         )
         return [
-            {"id": r.id, **(_what_it_is_of(r) or ({"name": r.label} if r.label else {})), key: at}
+            {"id": r.id, **(_what_it_is_of(r) or ({"name": r.called} if r.label else {})), key: at}
             for at, _, r in dated[:show]
             if at
         ]
@@ -1250,7 +1263,9 @@ class Registers:
 
     @staticmethod
     def _has(value: str, wanted: str, loose: bool) -> bool:
-        parts = [plain(p) for p in [value, *value.split("; ")]]
+        said = [value, *value.split("; ")]
+        parts = [plain(p) for p in said]
+        parts += [plain(_RUN_TOGETHER_RE.sub(" ", p)) for p in said if _RUN_TOGETHER_RE.search(p)]
         if wanted in parts or _joined(wanted) in [_joined(p) for p in parts]:
             return True
         return loose and any(re.search(rf"(?<!\w){re.escape(wanted)}(?!\w)", p) for p in parts)

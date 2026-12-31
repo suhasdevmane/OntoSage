@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import unicodedata
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import (
@@ -56,6 +57,7 @@ from typing import (
 )
 
 from orchestrator.services.deliberation.coverage_audit import load_modalities
+from orchestrator.services.store_names import has_series_id
 from shared.utils import get_logger
 
 logger = get_logger(__name__)
@@ -497,7 +499,7 @@ def detect_quantities(
     if found:
         return _stamp_medium(_dedupe_specs(_prefer_label_split(found)), medium_named)
 
-    q = (question or "").lower()
+    q = unicodedata.normalize("NFKC", question or "").lower()  # "NO\u2082" is NO2
     words = _modality_words(specs)
     by_name = {s.name: s for s in specs}
     for name, ws in words.items():
@@ -1460,14 +1462,8 @@ def drop_foreign_medium_rows(result: Dict[str, Any], question: str) -> Dict[str,
 
 def _has_timeseries_ids(result: Dict[str, Any]) -> bool:
     """Did the retrieval return at least one timeseries id?"""
-    uuid_re = re.compile(r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$", re.I)
     envelope = result.get("results") if isinstance(result, dict) else None
-    for row in _bindings(envelope):
-        for name, cell in row.items():
-            if ("uuid" in name.lower() or "id" in name.lower()) and isinstance(cell, dict):
-                if uuid_re.match(str(cell.get("value") or "")):
-                    return True
-    return False
+    return has_series_id(_bindings(envelope))
 
 
 #: Variable names of the result the "list all rooms" template returns: a COUNT of sensors per

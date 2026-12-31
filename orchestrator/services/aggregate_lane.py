@@ -552,6 +552,17 @@ class Threshold:
     unit: str
     standard: str
     measurand: str
+    #: Where the figure is from when it is not the standard's own.
+    source: str = ""
+
+
+def source_in_table(entry: Dict[str, Any], quantity: str) -> str:
+    """Where a figure of the standards table is from, when not from the standard it stands under.
+
+    The 1,000 ppm of CO2 stood under ASHRAE 55, which is about warmth and sets no limit for CO2,
+    and every verdict on CO2 named it (CAVEAT-1720).
+    """
+    return str((entry.get("sources") or {}).get(quantity) or "")
 
 
 #: Which standard the question named. Order: the specific before the general.
@@ -686,6 +697,7 @@ def cited_threshold(
                     _MEASURAND_UNITS.get(measurand, ""),
                     str(entry.get("name") or key),
                     measurand,
+                    source_in_table(entry, measurand),
                 )
             except (TypeError, ValueError):
                 continue
@@ -2563,7 +2575,8 @@ def render_exceedance(
     cite = (
         "the limit you gave"
         if threshold.standard == ASKED_LIMIT
-        else (
+        else threshold.source
+        or (
             f"the limit for {name} in the {threshold.standard} entry of this system's standards "
             "table"
         )

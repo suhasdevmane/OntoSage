@@ -80,6 +80,7 @@ _DECLINE_FIRST_SENTENCE_RE = re.compile(
 #: not carry (the response node matches the same literals for the same reason, CAVEAT-952).
 _DECLINE_LEADS = (
     "i couldn't answer that",
+    "i couldn't look that up",
     "i could not find this in",
     "i couldn't put an answer together",
     "i could not put an answer together",
@@ -253,6 +254,22 @@ def classify(known: Dict[str, Any]) -> Dict[str, Any]:
         label = known.get("relevance_label") or "incomplete"
         return _kind(AnswerKind.IN_PART, False, f"the relevance check objected ({label})")
     return _kind(AnswerKind.ANSWERED, True, "an answer was given and nothing objected")
+
+
+def worth_keeping(decided: Optional[Dict[str, Any]]) -> bool:
+    """Whether an answer may be given again from the cache; ``decided`` is what `stamp` returned.
+
+    The network was away for a minute, the turn ran out of time, and its answer said that asking
+    again usually helps. It was kept, so for an hour asking again gave the same failure back
+    (31 December 2026). What a turn could not find out is no fact about the building.
+    """
+    if not isinstance(decided, dict):
+        return True
+    known = decided.get("facts") if isinstance(decided.get("facts"), dict) else {}
+    return (
+        decided.get("kind") != AnswerKind.DID_NOT_ANSWER.value
+        and str(known.get("machinery") or "ok") == "ok"
+    )
 
 
 def stamp(results: Optional[Dict[str, Any]], text: str, intent: str = "") -> Dict[str, Any]:

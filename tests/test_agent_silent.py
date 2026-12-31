@@ -142,6 +142,19 @@ def test_the_silent_are_named_with_their_place_and_when_they_last_sent():
     assert got["still_sending_one_unchanging_value"].startswith("NOT CHECKED")
 
 
+def test_what_the_other_sensors_there_still_measure_is_said():
+    """Rooms with one silent sensor were said to have no air readings at all."""
+    sent = {"co2.1": _ago(TEN, minutes=2)}
+    got = asyncio.run(wrong_now.sensors(_tools(sent, declared=[*sent, "level.1"])))
+    assert got["other_sensors_there_still_send"] == {
+        "places_with_a_faulty_sensor": 1,
+        "of_them_still_measured_by_others": 1,
+        "what_they_measure": ["co2"],
+    }
+    alone = asyncio.run(wrong_now.sensors(_tools({}, declared=["level.1"])))
+    assert "other_sensors_there_still_send" not in alone
+
+
 def test_stores_that_were_not_asked_are_never_an_all_clear():
     tools = _tools({"co2.1": _ago(TEN, minutes=2)}, unread=["co2.1"])
     assert asyncio.run(wrong_now.sensors(tools))["status"] == tb.FAILED

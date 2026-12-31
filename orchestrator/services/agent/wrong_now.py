@@ -19,14 +19,14 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import Counter
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from orchestrator.services import fault_overview
 from orchestrator.services.agent import alike, by_meaning
 from orchestrator.services.agent import catalogue as cat
 from orchestrator.services.agent import closures
 from orchestrator.services.agent import registers as reg
-from orchestrator.services.agent import silent
+from orchestrator.services.agent import silent, upstairs
 
 #: OntoSage's own register of incidents; a building that keeps none simply has no line for it.
 _INCIDENTS = "IncidentRecord"
@@ -147,15 +147,31 @@ def _apart(lines: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict
     return [x for x in lines if x not in doubted], doubted
 
 
+#: What else a thing is called: read to find it, and never told.
+_ALSO = "_also_called"
+
+
 def _of_that_kind(about: str, lines: List[Tuple[str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """The lines that name the kind of thing asked about, by every word of it or else by any."""
+    """The lines that name the kind of thing asked about, by every word of it or else by any.
+
+    What else a thing is called counts for the first only: "refill" stands in the everyday words
+    of a water point, and one word of three is no reason to name it.
+    """
     wanted = by_meaning.stems(about) - _NO_KIND
     said = [
-        (kind, line, alike.things_in(" ".join(map(str, line.values())))) for kind, line in lines
+        (
+            kind,
+            line,
+            alike.things_in(" ".join(str(v) for k, v in line.items() if k != _ALSO)),
+            alike.things_in(line.get(_ALSO)),
+        )
+        for kind, line in lines
     ]
-    for enough in (len(wanted), 1):
+    for enough, by_any_name in ((len(wanted), True), (1, False)):
         fits = [
-            {"from": k, **line} for k, line, words in said if alike.fitting(wanted, words) >= enough
+            {"from": k, **line}
+            for k, line, words, more in said
+            if alike.fitting(wanted, words | more if by_any_name else words) >= enough
         ]
         if fits and wanted:
             # A door before the lift whose door is at fault.
@@ -218,15 +234,20 @@ _NO_NAME = _NO_KIND | by_meaning.stems(
 def _named_in(question: str, lines: List[Tuple[str, Dict[str, Any]]]) -> List[Dict[str, Any]]:
     """The lines whose own name has a word of the question."""
     words = by_meaning.stems(question) - _NO_NAME
-    return [
+    return _told(
         {"from": k, **x} for k, x in lines if alike.fitting(words, alike.things_in(x.get("what")))
-    ]
+    )
+
+
+def _told(rows: Iterable[Any]) -> List[Any]:
+    """The lines as they are given, without the names they were only found by."""
+    return [{k: v for k, v in x.items() if k != _ALSO} if isinstance(x, dict) else x for x in rows]
 
 
 def _first(rows: List[Any], show: int, in_all: int = 0) -> List[Any]:
     """The first rows, and how many follow: the five shown were given as the number there are."""
     more = max(in_all, len(rows)) - min(show, len(rows))
-    return [*rows[:show], *([f"and {more} more, not listed here"] if more > 0 else [])]
+    return [*_told(rows[:show]), *([f"and {more} more, not listed here"] if more > 0 else [])]
 
 
 def _day(tools: Any, at: Any) -> str:
@@ -295,6 +316,30 @@ async def _asked_of(tools: Any, about: str) -> Tuple[Optional[Set[str]], str]:
     return on, said + ("" if number is None else f" on floor {number}")
 
 
+def _still_told_there(held: Any, faulty: Set[str], unread: Set[str]) -> Dict[str, Any]:
+    """What other sensors still measure in the places of the faulty ones.
+
+    With 34 sensors of one kind silent, an answer said that nothing could be told about the air of
+    those rooms, whose carbon dioxide was being read (30 December 2026).
+    """
+    there = {p for u in faulty for p in getattr(held.by_uuid.get(u), "at", ()) or ()}
+    others = [
+        p
+        for u, p in held.by_uuid.items()
+        if u not in faulty | unread and silent.senses(p) and there.intersection(p.at)
+    ]
+    if not others:
+        return {}
+    kinds = Counter(q for p in others for q in sorted(held.quantities_of(p))[:1])
+    return {
+        "other_sensors_there_still_send": {
+            "places_with_a_faulty_sensor": len(there),
+            "of_them_still_measured_by_others": len(there & {a for p in others for a in p.at}),
+            "what_they_measure": [k.replace("_", " ") for k, _n in kinds.most_common(8)],
+        }
+    }
+
+
 async def sensors(tools: Any, about: str = "") -> Dict[str, Any]:
     """The sensors not to rely on: silent now, or sending one unchanging value.
 
@@ -338,13 +383,14 @@ async def sensors(tools: Any, about: str = "") -> Dict[str, Any]:
     not_sensed = {u for u, p in held.by_uuid.items() if not silent.senses(p)}
     meant = (set(held.by_uuid) if only is None else only) - not_sensed
     is_silent = {p.uuid for p, _at in quiet.stopped} | {p.uuid for p in quiet.long_silent}
-    stuck = 0
+    stuck, faulty = 0, set(is_silent)
     for one in found.items:
         if one["uuid"] in is_silent | not_sensed | again or (only and one["uuid"] not in only):
             continue
         since = _day(tools, fault_overview._parse_dt(str(one.get("since") or "")))
         lines.append(_line(held.by_uuid.get(one["uuid"]), one["uuid"], one["what"], since=since))
         stuck += one["what"] == _STUCK
+        faulty.add(one["uuid"])
     kinds = Counter(line["fault"] for line in lines)
     in_all = len(lines) + sum(p.store in as_one for p, _at in quiet.stopped)
     out: Dict[str, Any] = {
@@ -371,6 +417,8 @@ async def sensors(tools: Any, about: str = "") -> Dict[str, Any]:
         out["stopped_sending"] = f"NOT CHECKED: {quiet.why_not}"
     if as_one:
         out.update(_stopped_as_one(tools, held, quiet))
+    if quiet.checked:
+        out.update(_still_told_there(held, faulty, {p.uuid for p in quiet.unread}))
     if not found.checked:
         out["still_sending_one_unchanging_value"] = "NOT CHECKED: " + (
             found.note or "the log of the fault detector could not be read"
@@ -488,7 +536,11 @@ async def look(tools: Any, about: str = "") -> Dict[str, Any]:
 
     closed = await closures.between(tools, stamp, stamp)
     if closed:
-        counts["closures_in_force"] = len(closed)
+        # "One closure is in force (no date given)" was told from a number that stood here.
+        counts["closed_now"] = "; ".join(
+            f"{c.get('closed')}, {c.get('from')} to {c.get('to') or 'no end recorded'}"
+            for c in closures.shown(closed)
+        )
         out["closed_now"] = closures.shown(closed)
     equipment = _equipment(tools, ov.outages.items, ov.assets.working)
     every += [("the outage log", line) for line in equipment]
@@ -510,6 +562,7 @@ async def look(tools: Any, about: str = "") -> Dict[str, Any]:
                     "state": a["state"],
                     "why": a.get("reason", ""),
                     "as_of": _day(tools, a.get("since")),
+                    _ALSO: a.get("also_called", ""),
                 }.items()
                 if v
             }
@@ -575,8 +628,9 @@ async def look(tools: Any, about: str = "") -> Dict[str, Any]:
             return {"status": tb.FAILED, "error": "none of the records could be read"}
         out["note"] = "no record that could be read says that anything is wrong now"
     named = []
+    asked_in_words = getattr(tools, "question", "") or ""
     if not names_a_kind(about):
-        named = _named_in(getattr(tools, "question", "") or "", every)
+        named = _named_in(asked_in_words, every)
     if named:
         # "Are any doors faulty?": the door was the thirteenth of the lines, and twelve are shown.
         first = {"status": out["status"], "at": stamp, "named_in_the_question": named[:_SHOW_ABOUT]}
@@ -584,30 +638,44 @@ async def look(tools: Any, about: str = "") -> Dict[str, Any]:
             first["when_the_end_date_has_passed"] = _OF_THE_DOUBTED
         out = {**first, **out}
     floor = cat.floor_number(about)
-    if floor is not None:
-        there = _on_floor(floor, every, await _by_room(tools))
+    asked = [floor] if floor is not None else []
+    if floor is None and upstairs.said(about):
+        asked = await upstairs.floors(tools)
+    if asked:
+        rooms = await _by_room(tools)
+        there = []
+        for one in asked:
+            there += [x for x in _on_floor(one, every, rooms) if x not in there]
         kind = by_meaning.stems(about) - _NO_KIND - _NO_FLOOR
         kind = {w for w in kind if not w.isdigit()}
         if kind:  # "doors on floor 3"
             of_it = _of_that_kind(" ".join(kind), there)
             there = [(line.pop("from"), line) for line in of_it]
-        n, jobs = await _jobs_there(tools, stamp, floor) if not kind else (0, [])
-        got = _narrowed(about, out, there, all_of_them=True)
+        n, jobs = 0, []
+        for one in asked if not kind else ():
+            more, urgent = await _jobs_there(tools, stamp, one)
+            n, jobs = n + more, [*jobs, *urgent][:_SHOW]
+        got = _narrowed(about, out, there, all_of_them=True, question=asked_in_words)
         if n:
             got["status"] = tb.OK
             got["work_orders_not_finished_there"] = n
             got["work_orders_most_urgent_there"] = jobs
+        if floor is None:
+            got["read_as"] = "the floors above the ground floor: " + ", ".join(map(str, asked))
         return got
     if names_a_kind(about):
         every += [("the work orders", line) for line in await _jobs_by_issue(tools, stamp)]
-        return _narrowed(about, out, every)
+        return _narrowed(about, out, every, question=asked_in_words)
     return out
 
 
 _NO_FLOOR = by_meaning.stems(
     "floor level storey ground first second third fourth fifth sixth seventh eighth ninth tenth "
-    "top basement"
+    "top basement upstairs upper above"
 )
+
+
+_ALARMS_RE = re.compile(r"\b(?:alarms?|alerts?|warnings?)\b", re.IGNORECASE)
 
 
 def _narrowed(
@@ -615,6 +683,7 @@ def _narrowed(
     out: Dict[str, Any],
     every: List[Tuple[str, Dict[str, Any]]],
     all_of_them: bool = False,
+    question: str = "",
 ) -> Dict[str, Any]:
     """The overview of one kind of thing; what else is wrong stays as counts.
 
@@ -626,6 +695,18 @@ def _narrowed(
         [{"from": k, **line} for k, line in every] if all_of_them else _of_that_kind(about, every)
     )
     kept = {k: out[k] for k in ("at", "_series", "could_not_be_read") if k in out}
+    # A holiday is no fault of the thing asked about: "any fire alarms open?" began with it.
+    elsewhere = {k: v for k, v in out["counts"].items() if k != "closed_now"}
+    if _ALARMS_RE.search(question):
+        # Two open alarms stood fifth and sixth of fourteen lines, and the answer was that none is.
+        fits = sorted(fits, key=lambda x: x.get("from") != "the alarm log")
+        alarms = sum(x.get("from") == "the alarm log" for x in fits)
+        kept["open_in_the_alarm_log"] = alarms
+        if alarms:
+            kept["read_first"] = (
+                "what is 'from the alarm log' is an alarm that is open now; the other lines are "
+                "defects and states written in registers, and no alarms: keep the two apart"
+            )
     read = (
         "the outage and alarm logs, the asset status, the incidents, the work orders and the state"
     )
@@ -636,7 +717,7 @@ def _narrowed(
             "asked_about": about,
             "note": f"nothing that names '{about}' is marked as wrong in {read} column of every "
             "register. A sensor's own faults are under about='sensors'",
-            "wrong_elsewhere_in_the_building": out["counts"],
+            "wrong_elsewhere_in_the_building": elsewhere,
         }
     sure, doubted = _apart(fits)
     now: Dict[str, Any] = {"wrong_now": _first(sure, _SHOW_ABOUT)}
@@ -652,5 +733,5 @@ def _narrowed(
         "asked_about": about,
         **now,
         "how_it_is_known": f"from {read} column of every register, each as last recorded",
-        "wrong_in_the_whole_building": out["counts"],
+        "wrong_in_the_whole_building": elsewhere,
     }

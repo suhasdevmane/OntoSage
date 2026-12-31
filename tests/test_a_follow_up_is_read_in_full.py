@@ -568,3 +568,37 @@ def test_a_weekday_with_its_date_is_not_said_to_be_the_nearest_one(question, tol
     note = question_notes.dates_named(question, datetime(2026, 12, 30, 6, 30))
     assert [day for day in ("Monday", "Tuesday", "Friday", "Saturday", "Sunday")
             if f"the {day} before today" in note] == list(told)  # fmt: skip
+
+
+def _said(*turns):
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": t} for i, t in enumerate(turns)
+    ]
+
+
+@pytest.mark.parametrize(
+    "question, last_kept",
+    [
+        ("what about last week?", "and upstairs?"),
+        ("And what about yesterday?", "and upstairs?"),
+        ("what about room 2.53?", "why is that?"),  # another place, and not another time
+        ("who told you that?", "why is that?"),
+    ],
+)
+def test_another_time_is_asked_of_the_question_and_not_of_the_reason(question, last_kept):
+    """'What about last week?' after 'why is that?' became 'why was that upstairs last week?'."""
+    before = _said(
+        "Do you know how many people are in the meeting room?",
+        "Which meeting room do you mean?",
+        "and upstairs?",
+        "Which meeting room do you mean?",
+        "why is that?",
+        "There are 18 of them.",
+    )
+    kept = in_full.of_another_time(question, before)
+    assert [t["content"] for t in kept if t["role"] == "user"][-1] == last_kept
+
+
+def test_a_reason_asked_first_is_all_there_is_to_go_on_from():
+    before = _said("why is it so warm?", "The heating runs early.")
+    assert in_full.of_another_time("what about last week?", before) == before

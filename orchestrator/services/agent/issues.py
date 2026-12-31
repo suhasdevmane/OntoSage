@@ -18,7 +18,7 @@ _WRONG = (
 )
 _WHEN = (
     r"(?:right\s+now|now|today|at\s+the\s+moment|currently|recently|lately|at\s+present|"
-    r"this\s+(?:week|month)|in\s+(?:the|this)\s+building|here|yet|before)"
+    r"this\s+(?:week|month)|in\s+(?:the|this)\s+building|here|nearby|yet|before)"
 )
 _WITH_RE = one_sentence.compiled(
     rf"\b(?:{_WRONG}|(?:any|some)thing\s+(?:is\s+)?(?:wrong|broken|faulty)|what(?:['\u2019]s|\s+is)\s+wrong)"
@@ -29,6 +29,15 @@ _WITH_RE = one_sentence.compiled(
 _ANY_RE = one_sentence.compiled(
     rf"\b(?:any|ever\s+had(?:\s+any)?)\s+(?:(?:major|recent|current|known|serious|big|other|real|"
     rf"recurring|common)\s+)*(?P<what>[a-z][\w/&-]*(?:\s+[\w/&-]+)?)\s+{_WRONG}\b",
+    re.IGNORECASE,
+)
+#: "Any warnings related to equipment overheating nearby?" took seven lookups, and the alarms of
+#: four months were read out as the active ones.
+_ALARMS_ABOUT_RE = one_sentence.compiled(
+    r"\b(?:any|(?:is|are)\s+there(?:\s+an?)?)\s+(?:(?:active|current|open|new|live)\s+)*"
+    r"(?:warnings?|alarms?|alerts?)\s+(?:(?:that\s+(?:is|are)\s+)?relat(?:ed|ing)\s+to|about|regarding|"
+    rf"concerning|for|of|on)\s+(?:(?:the|our|any)\s+)?(?P<what>[a-z][\w/&-]*(?:\s+[\w/&-]+){{0,2}}?)"
+    rf"(?:\s+{_WHEN})*\s*(?:[?.!,;]|$)",
     re.IGNORECASE,
 )
 #: What to do about one, who mends it, why and what if are other questions.
@@ -55,10 +64,14 @@ _ALL_OF_IT = by_meaning.stems(
 def asked(question: str) -> Tuple[bool, str]:
     """(whether it asks what is wrong with a kind of thing, that kind or "" for all of it)."""
     text = question or ""
-    found = _WITH_RE.search(text) or _ANY_RE.search(text)
-    if not found or _ANOTHER_QUESTION_RE.search(text):
+    alarms = _ALARMS_ABOUT_RE.search(text)
+    found = alarms or _WITH_RE.search(text) or _ANY_RE.search(text)
+    rest = text.replace(alarms.group(0), "") if alarms else text
+    if not found or _ANOTHER_QUESTION_RE.search(rest):
         return False, ""
     what = " ".join(found.group("what").split())
+    if alarms:
+        what = " ".join(w for w in what.split() if by_meaning.stems(w) - _ALL_OF_IT)
     if _NO_THING_RE.match(what) or re.search(r"\d", what):
         return False, ""
     return True, what if by_meaning.stems(what) - _ALL_OF_IT else ""

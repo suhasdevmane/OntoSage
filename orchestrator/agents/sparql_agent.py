@@ -118,8 +118,6 @@ def redact_schema_documentation(bindings: List[Dict[str, Any]]) -> Tuple[List[Di
 
 
 RAG_SERVICE_URL = f"http://{settings.RAG_SERVICE_HOST}:{settings.RAG_SERVICE_PORT}"
-# GraphDB SPARQL endpoint (new architecture)
-GRAPHDB_QUERY_ENDPOINT = f"http://{settings.GRAPHDB_HOST}:{settings.GRAPHDB_PORT}/repositories/{settings.GRAPHDB_REPOSITORY}"
 # Fuseki fallback endpoint
 _base_fuseki = settings.FUSEKI_URL.rstrip("/")
 FUSEKI_QUERY_ENDPOINT = _base_fuseki + ("/query" if not _base_fuseki.endswith("/query") else "")

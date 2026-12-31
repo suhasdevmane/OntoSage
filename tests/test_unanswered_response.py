@@ -235,3 +235,26 @@ def test_the_reader_is_not_shown_an_internal_intent_name():
     assert _intent_in_plain_words("metadata") == "what the building records"
     # An intent nobody mapped still reads as words, never as snake_case.
     assert "_" not in _intent_in_plain_words("some_new_intent")
+
+
+# ------------------------------------------------------------------- the turn was cut short
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["timeout", "backend_unavailable"])
+async def test_a_turn_cut_short_does_not_speak_of_the_records(outcome):
+    """The network was away: "I couldn't answer that from this building's records" was untrue."""
+    from orchestrator.services import answer_kind
+    from orchestrator.workflow._orchestrator import _unanswered_response
+
+    class _State:
+        user_message = "What was the mean temperature in Room 1.01 on Monday?"
+        messages = []
+        intermediate_results = {
+            "intent": "sensor_data",
+            "lane_outcomes": [{"lane": "sparql", "outcome": outcome}],
+        }
+
+    text = await _unanswered_response(_State(), None)
+    assert text.startswith("I couldn't look that up")
+    assert "Ask about one of those" not in text and "nothing about what" in text
+    decided = answer_kind.stamp({"turn_outcome": {"outcome": outcome}}, text, "sensor_data")
+    assert decided["kind"] == "did_not_answer" and not answer_kind.worth_keeping(decided)

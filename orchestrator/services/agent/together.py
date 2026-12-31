@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import statistics
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: Fewer hours with both than this and a figure says more about the hours than the place.
 MIN_HOURS = 12
@@ -71,6 +71,66 @@ def _by_the_other(pairs: List[Tuple[float, float]]) -> Optional[Dict[str, float]
         "high_from": high[0][1],
         "average_at_the_high": statistics.fmean(p[0] for p in high),
     }
+
+
+_LESS = r"(?:lower|less|fewer|falls?|drops?|decreas\w+|reduc\w+|smaller)"
+_MORE = r"(?:higher|more|rises?|increas\w+|greater|larger|climbs?|peaks?)"
+_WARM = r"(?:warm\w*|hot\w*|mild\w*)"
+_COLD = r"(?:cold\w*|cool\w*|chill\w*|freez\w*)"
+_LESS_IN_THE_WARM_RE = re.compile(
+    rf"\b{_LESS}\b[^.;,]{{0,60}}\b{_WARM}\b|\b{_MORE}\b[^.;,]{{0,60}}\b{_COLD}\b", re.IGNORECASE
+)
+_MORE_IN_THE_WARM_RE = re.compile(
+    rf"\b{_MORE}\b[^.;,]{{0,60}}\b{_WARM}\b|\b{_LESS}\b[^.;,]{{0,60}}\b{_COLD}\b", re.IGNORECASE
+)
+#: What a saving or a heating record says of the weather is about another amount than the metered.
+_OF_ANOTHER_AMOUNT_RE = re.compile(
+    r"\b(?:gas|boilers?|heating|cooling|flow|water|sav\w+)\b", re.IGNORECASE
+)
+
+
+def told_the_other_way(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """That an answer turns round what a comparison with the temperature gave, or "".
+
+    "Lower daily totals on warmer days" stood above 100.88 kWh in the coldest third of the hours and
+    107.38 kWh in the warmest (30 December 2026).
+    """
+    for step in steps:
+        result = step.get("result") or {}
+        if step.get("tool") != "do_they_move_together" or "correlation_r" not in result:
+            continue
+        quantity, other = (str(q) for q in (result.get("quantities") or ["", ""])[:2])
+        averages = [
+            v
+            for k, found in result.items()
+            if k.startswith("average_") and isinstance(found, dict)
+            for v in found.values()
+            if isinstance(v, (int, float))
+        ]
+        if "temperature" not in other.lower() or len(averages) != 2:
+            continue
+        cold, warm = averages
+        named = [
+            w for w in re.findall(r"[a-z]{4,}", quantity.lower()) if w not in ("total", "main")
+        ]
+        for sentence in re.split(r"(?<=[.!?])\s+|\n+", answer or ""):
+            if not any(w in sentence.lower() for w in named):
+                continue
+            if _OF_ANOTHER_AMOUNT_RE.search(sentence) and not _OF_ANOTHER_AMOUNT_RE.search(
+                quantity
+            ):
+                continue
+            less, more = (r.search(sentence) for r in (_LESS_IN_THE_WARM_RE, _MORE_IN_THE_WARM_RE))
+            if bool(less) == bool(more):
+                continue
+            if (less and warm > cold) or (more and warm < cold):
+                return (
+                    f"it says that the {quantity} is {'lower' if less else 'higher'} when it is "
+                    f"warmer, and the comparison gave the other way: {cold} in the coldest third of "
+                    f"the hours and {warm} in the warmest ({result.get('in_words')}). Say what was "
+                    "measured, and that it does not follow what the plant is set to do, if so"
+                )
+    return ""
 
 
 async def look(

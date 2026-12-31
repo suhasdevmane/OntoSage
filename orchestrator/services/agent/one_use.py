@@ -15,8 +15,9 @@ is read from the active one.
 from __future__ import annotations
 
 import re
+import statistics
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import catalogue as cat
@@ -216,8 +217,8 @@ def _none(tools: Any, book: cat.Catalogue, use: Use, quantity: str, on: str) -> 
 
 async def _figures(
     tools: Any, meters: Sequence[Meter], window: Optional[Tuple[Any, Any]]
-) -> Tuple[List[Dict[str, Any]], List[Tuple[float, str]]]:
-    """Each meter's own line, and the figures that may be added up with their units."""
+) -> Tuple[List[Dict[str, Any]], List[Tuple[float, str, float]]]:
+    """Each meter's own line, and the figures that may be added up: unit, and share covered."""
     points = [m.point for m in meters]
     lines, sums = [], []
     if window is None:
@@ -231,7 +232,7 @@ async def _figures(
                 continue
             value = round(float(read.value), 2)
             lines.append({**line, "value": value, "unit": m.unit, "time": tools._to_local(read.at)})
-            sums.append((float(read.value), m.unit))
+            sums.append((float(read.value), m.unit, 1.0))
         return lines, sums
     found, _failed = await tools._reader.stats(points, *window, above=None)
     for m in meters:
@@ -251,8 +252,68 @@ async def _figures(
             lines[-1][
                 "covers"
             ] = f"{100 * used.covered:.0f}% of the period; the rest has no reading"
-        sums.append((used.amount, used.unit))
+        sums.append((used.amount, used.unit, used.covered))
     return lines, sums
+
+
+#: "How much of our electricity is from the solar panels?" was told that no such reading is kept,
+#: with a meter on each of the two arrays and the building's own (30 December 2026).
+_SHARE_RE = re.compile(
+    r"\b(?:how\s+much\s+of|(?:what|which)\s+(?:share|proportion|part|percent(?:age)?|fraction|%)(?:\s+of)?|"
+    r"(?:share|proportion|percentage|fraction)\s+of)\b[^.?!]{0,40}\b(?:electric\w*|energy|power|use|"
+    r"consumption|usage)\b",
+    re.IGNORECASE,
+)
+_SHARE_DAYS = 14
+
+
+def share_asked(question: str) -> str:
+    """The use whose share of the building's electricity a question asks for, as a quantity."""
+    text = question or ""
+    if not _SHARE_RE.search(text):
+        return ""
+    for said, asked, _model in _ASKED:
+        if asked.search(text) and not re.search(r"\b(?:water|gas)\b", text, re.IGNORECASE):
+            return "solar generation" if said in _MAKES else asked_in(text)
+    return ""
+
+
+def lookups(question: str, now: datetime) -> List[Tuple[str, Dict[str, Any]]]:
+    """The meters of the use and those of the building over the last two whole weeks."""
+    of = share_asked(question)
+    if not of:
+        return []
+    span = {
+        "start": f"{now - timedelta(days=_SHARE_DAYS):%Y-%m-%d}",
+        "end": f"{now - timedelta(days=1):%Y-%m-%d}",
+    }
+    return [("read_period", {"place": "the building", "quantity": of, **span})]
+
+
+async def _share(
+    tools: Any, given: Dict[str, Any], sums: Sequence[Tuple[float, str, float]]
+) -> Dict[str, Any]:
+    """What part of the building's electricity the use is, for a question that asks for it."""
+    asked = f"{getattr(tools, 'question', '') or ''} {getattr(tools, 'in_full', '') or ''}"
+    if not share_asked(asked) or len({u for _, u, _ in sums}) != 1:
+        return {}
+    whole = await tools.read_period(
+        place="the building", quantity="electricity", start=given["start"], end=given["end"]
+    )
+    total, unit = whole.get("total"), whole.get("total_unit") or whole.get("unit")
+    if whole.get("status") != "ok" or not total or unit != sums[0][1]:
+        return {}
+    covered = statistics.fmean(c for _, _, c in sums)
+    theirs = re.match(r"(\d+)%", str(whole.get("total_covers") or ""))
+    if abs(covered - (int(theirs.group(1)) / 100 if theirs else 1.0)) > 0.05:
+        return {"the_buildings_electricity": {"total": total, "unit": unit},
+                "share_not_given": "the two were not read over the same part of the period"}  # fmt: skip
+    share = 100.0 * sum(v for v, _, _ in sums) / float(total)
+    return {
+        "the_buildings_electricity": {"total": total, "unit": unit},
+        "as_a_share_of_it": f"{share:.1f}%" if share >= 0.1 else f"{share:.2f}%",
+        "read_first": "give the share, the two amounts it is made of, and the period",
+    }
 
 
 async def read(tools: Any, name: str, given: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -317,7 +378,7 @@ async def read(tools: Any, name: str, given: Dict[str, Any]) -> Optional[Dict[st
     if refused:
         return refused
     lines, sums = await _figures(tools, here[:_MOST], window)
-    units = {u for _, u in sums}
+    units = {u for _, u, _ in sums}
     out: Dict[str, Any] = {
         "status": OK if sums else "no_rows_in_window",
         "quantity": quantity,
@@ -327,11 +388,24 @@ async def read(tools: Any, name: str, given: Dict[str, Any]) -> Optional[Dict[st
     if window is not None:
         out["from"] = tools._to_local(window[0])
         out["to"] = tools._to_local(window[1] + timedelta(seconds=1))
+    if len(units) == 1 and window is not None and not use.makes:
+        # "What's the carbon cost of running the lifts?" was told that no factor is held.
+        all_of_it = metered.Used(
+            sum(v for v, _, _ in sums), min(units), "", statistics.fmean(c for _, _, c in sums)
+        )
+        asked = f"{getattr(tools, 'question', '')} {getattr(tools, 'in_full', '')}"
+        out.update(
+            await metered.priced(
+                all_of_it, asked, window, tools.tz, getattr(tools, "_sparql", None), False
+            )
+        )
     if len(units) == 1 and len(sums) > 1:
-        out["together"] = round(sum(v for v, _ in sums), 2)
+        out["together"] = round(sum(v for v, _, _ in sums), 2)
         out["unit"] = units.pop()
     if len(here) > _MOST:
         out["not_shown"] = len(here) - _MOST
+    elif window is not None and use.kinds == _ELECTRIC and floor is None and sums:
+        out.update(await _share(tools, given, sums))
     on_floors = {m.place.floor for m in here if m.place.kind == "floor"}
     if on_floors and len(on_floors) < len(book.floors()):
         out["only_on"] = "these floors only: " + ", ".join(

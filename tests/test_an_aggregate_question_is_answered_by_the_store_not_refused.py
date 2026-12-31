@@ -507,7 +507,8 @@ async def test_has_it_been_high_answers_against_the_cited_limit_and_names_its_so
     res = await ask("Has CO2 been high anywhere this week?", adapter)
     text = res["formatted_response"]
     assert text.startswith("**Yes.** CO2 was above 1,000 ppm")
-    assert "ASHRAE Standard 55 entry of this system's standards table" in text
+    # ASHRAE 55 is about warmth and sets no limit for CO2 (CAVEAT-1720).
+    assert "common guide value for a ventilated room" in text and "Standard 55" not in text
     assert "on 2 of 5 sensors" in text and "45 of 500 readings (9.0%)" in text
     assert "Room 2.01 - Office" in text and "By floor: Floor 2 45 readings above the limit" in text
     assert "SUM(`value` > 1000.0)" in adapter.sql[0]

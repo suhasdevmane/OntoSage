@@ -29,6 +29,8 @@ _MACHINE = (
     r"air[\s-]con(?:ditioning|ditioners?)?|a/?c|ventilation|heating|cooling|generators?|ups|"
     r"compressors?|(?:water\s+)?heaters?|radiators?|extractors?|solar\s+panels?|cooling\s+towers?"
 )
+#: "Is the lift working?" is answered from the logs alone; its status is that and what it draws.
+_LIFT = r"(?:passenger\s+|goods\s+|main\s+)?(?:lifts?|elevators?|escalators?)"
 _RUNS = (
     r"(?:(?:turned|switched)\s+)?(?:on|off|active|running|working|operating|operational|functioning|"
     r"functional|idle|on-?line|off-?line|in\s+(?:operation|use|standby))"
@@ -40,6 +42,18 @@ _ASKED_RE = one_sentence.compiled(
     r"(?:\s+(?:of|on|in|for|at)\s+(?P<where>(?:the\s+)?(?:[\w.]+\s+){0,2}?[\w.]+))?"
     r"\s+(?:(?:currently|still|now|actually|even|all|fully|properly|correctly|right\s+now)\s+)*"
     rf"{_RUNS}\b(?P<rest>[^.?!]*)",
+    re.IGNORECASE,
+)
+#: "What is the current HVAC status?" was told that no status is recorded, with the state of
+#: every air handler's fan stored each minute (30 December 2026).
+_STATUS_RE = one_sentence.compiled(
+    r"^\W*(?:(?:and|so|hi|hello|please|but)\W+)*(?:(?:what|how)(?:['\u2019]?s|\s+is|\s+are)\s+|"
+    r"(?:tell|show|give)\s+me\s+)?(?:(?:the|our|your)\s+)?(?:(?:current|present|live|latest|overall|"
+    r"operating|operational|running)\s+)*"
+    rf"(?:(?P<what>{_MACHINE}|{_LIFT})(?:\s+(?:system|unit|plant|equipment|set)s?)?\s+"
+    r"(?:(?:operating|operational|operation|running)\s+)?(?:status|state)"
+    rf"|(?:status|state)\s+of\s+(?:(?:the|our|your|all)\s+)*(?P<of>{_MACHINE}|{_LIFT})"
+    r"(?:\s+(?:system|unit|plant|equipment|set)s?)?)\b(?P<rest>[^.?!]*)",
     re.IGNORECASE,
 )
 #: How well, how long, by what rule or when is not whether it runs now.
@@ -74,6 +88,13 @@ _MOVES_RE = re.compile(r"\bflow\b|speed|frequency", re.IGNORECASE)
 
 def asked(question: str) -> str:
     """The machine a question asks about, when it asks whether that machine runs now, or ""."""
+    state = _STATUS_RE.match(question or "")
+    if state and not _ANOTHER_QUESTION_RE.search(state.group("rest") or ""):
+        if re.search(r"\d\.\d", question):
+            return ""
+        there = _A_FLOOR_RE.search(state.group("rest") or "")
+        what = state.group("what") or state.group("of")
+        return f"{what} {there.group(0)}" if there else what
     found = _ASKED_RE.match(question or "")
     if not found or _ANOTHER_QUESTION_RE.search(found.group("rest") or ""):
         return ""
@@ -225,7 +246,7 @@ def lookups(question: str) -> List[Tuple[str, Dict[str, Any]]]:
     if not what:
         return []
     known: List[Tuple[str, Dict[str, Any]]] = [("is_it_running", {"what": what})]
-    if re.search(r"\b(?:work|function|operational)\w*", question or "", re.IGNORECASE):
+    if re.search(r"\b(?:work|function|operational|status|state)\w*", question or "", re.IGNORECASE):
         # Whether it works is also what the logs say of it.
         known.append(("what_is_wrong_now", {"about": what}))
     return known

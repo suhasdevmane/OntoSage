@@ -511,6 +511,13 @@ def goes_round(point: Any) -> bool:
     return any(_IN_A_LOOP_RE.search(c) for c in point.classes)
 
 
+def _of_water(point: Any) -> bool:
+    """Whether a point is of water, and no temperature or pressure of it."""
+    return any(re.search(r"Water", c) for c in point.classes) and not any(
+        re.search(r"Temperature|Pressure|Level|Quality|Setpoint", c) for c in point.classes
+    )
+
+
 def is_a_sensor(point: Any) -> bool:
     """Whether a point is of a class of sensors."""
     return any(c.endswith("Sensor") for c in point.classes)
@@ -933,6 +940,9 @@ class Catalogue:
                 return Match(FOUND, asked, out or [self.outside])
         want = tokens(asked)
         exact = [p for p in self.places.values() if want in p.names]
+        if len(exact) > 1 and all(p.kind == "building" for p in exact):
+            # One building is served. A model that holds it under two identifiers was asked which.
+            exact = [self.whole() or exact[0]]
         if not exact and _OUTSIDE_RE.match(asked):
             return Match(NONE, asked, note="the building model holds no reading of the outside")
         number = floor_number(asked)
@@ -1217,8 +1227,12 @@ class Catalogue:
 
         A PM1 sensor is a kind of particulate sensor, as a PM2.5 sensor is, and stood first by
         its label: "PM2.5 on floor 3" was the PM1 reading (BUG-1915). A chilled-water meter is a
-        kind of water meter, and is not the floor's water.
+        kind of water meter, and is not the floor's water: beside a meter of what is drawn, it is
+        left out ("is the water supply upstairs okay?" was answered from the chiller's loop).
         """
+        drawn = [c for c in chosen if not goes_round(c.point)]
+        if drawn and len(drawn) < len(chosen) and all(_of_water(c.point) for c in drawn):
+            chosen = drawn
         if len(chosen) < 2 or not self.quantities:
             return chosen
         names = [self.quantities_of(c.point) for c in chosen]

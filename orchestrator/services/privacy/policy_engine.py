@@ -62,6 +62,7 @@ class PolicyVerdict:
     resolution_s: Optional[float] = None  # restrict: coarsest resolution allowed
     min_sensors: int = 1
     min_spaces: int = 1
+    floor_unmet: bool = False  # restrict: fewer sensors or rooms than the policy asks for
     alternative: str = ""  # deny: the nearest allowed ask
     parameters: Dict[str, Any] = field(default_factory=dict)
 
@@ -315,6 +316,7 @@ class PolicyEngine:
                 resolution_s=resolution_clamp,
                 min_sensors=policy.min_sensors,
                 min_spaces=policy.min_spaces,
+                floor_unmet=clamps_needed,
                 parameters={
                     **params,
                     "data_age_minutes": data_age_minutes,

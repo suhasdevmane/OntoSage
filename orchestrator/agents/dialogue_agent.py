@@ -18,7 +18,7 @@ import httpx
 
 from orchestrator.llm_manager import TaskType, llm_manager
 from orchestrator.redis_manager import redis_manager
-from orchestrator.services.agent import first_attempt
+from orchestrator.services.agent import asked_once, first_attempt
 from orchestrator.services.context_manager import ContextManager
 from shared.config import settings
 from shared.models import ConversationState, Message
@@ -842,6 +842,7 @@ class DialogueAgent:
             resolve_compare_with_before,
             resolve_counted_instruments,
             resolve_elliptical_superlative,
+            resolve_have_that_thing,
             resolve_location_statement,
             resolve_ordinal,
             resolve_pair_reference,
@@ -878,6 +879,8 @@ class DialogueAgent:
             (resolve_relative_day_followup, _previous_user_q),
             # "what did they record?" after "how many water meters?" (CAVEAT-1628)
             (resolve_counted_instruments, _previous_user_q),
+            # "do we have that here?" after a general question about a thing (2026-12-30)
+            (resolve_have_that_thing, _previous_user_q),
             # "which floor used the most?" after a question naming the quantity (2026-10-11)
             (resolve_elliptical_superlative, _earlier_user),
             # "how does that compare with the week before?" (2026-10-11)
@@ -1249,6 +1252,8 @@ class DialogueAgent:
             _deixis
             and not names_a_specific_space(user_query)
             and not _conversation_named_a_space(state.messages)
+            # Asked once and not told: the lookups read every room of that kind.
+            and not (first_attempt.enabled() and asked_once.kind_asked_about(state.messages[:-1]))
         ):
             logger.info(f"[dialogue] unbound spatial deixis {_deixis!r} — asking which space")
             return {

@@ -866,6 +866,41 @@ def in_its_telling_words(text: str) -> str:
     return " ".join(kept) if kept and len(kept) < 0.7 * len(said) else ""
 
 
+#: What a building does when something happens, and not what stands in it or what was measured.
+_WHAT_IT_DOES_RE = re.compile(
+    r"\b(?:how|does|do|did|can|could|will|would)\s+(?:(?:does|do|will|would|can|is|are)\s+)?"
+    r"(?:the|this|that|your|our|its?)\b[^?.!]{0,50}?\b(?:respon(?:d|ds|se)|react\w*|adapt\w*|"
+    r"adjust\w*|cope\w*|deals?|handles?|behaves?|compensat\w+|automatic\w*|by\s+itself|"
+    r"on\s+its\s+own|learn(?:s|ing)?)\b"
+    r"|\bwhat\s+(?:happens|(?:does|will|would)\s+(?:the|this|your|it)\b[^?.!]{0,30}?\bdo)\s+"
+    r"(?:when|if|once|in\s+case)\b",
+    re.IGNORECASE,
+)
+#: Of the functions, how many are shown to such a question, and how much less near than the first.
+_FUNCTIONS, _ALMOST_AS_NEAR = 4, 0.1
+
+
+def with_what_it_does(
+    text: str, near: Sequence[Tuple[Entry, float]], ranked: Sequence[Tuple[Entry, float]]
+) -> List[Tuple[Entry, float]]:
+    """The entries chosen, and for "how does it respond to ...?" the functions nearest to it.
+
+    "How does the system respond to high occupancy?" found the counting of people and not the
+    fresh air that follows the CO2, nor that nobody is stopped at the door, and the answer had
+    the fire roll-call start by itself (30 December 2026).
+    """
+    if not _WHAT_IT_DOES_RE.search(text or ""):
+        return list(near)
+    functions = [(e, s) for e, s in ranked if any(k.endswith("InPlace") for k in e.shown)]
+    have = {id(e) for e, _ in near}
+    more = [
+        (e, s)
+        for e, s in functions[:_FUNCTIONS]
+        if id(e) not in have and s >= functions[0][1] - _ALMOST_AS_NEAR
+    ]
+    return sorted([*near, *more], key=lambda found: -found[1])
+
+
 async def _ranked(tools: Any, held: Shelf, embed: Embed, text: str) -> List[Tuple[Entry, float]]:
     """Every entry by its likeness to a question, as it is spelled and by its telling words."""
     said = " ".join(as_spelled_here(held, text, getattr(tools, "is_a_word", None)).split())
@@ -882,6 +917,7 @@ async def nearest(tools: Any, text: str, least: float = 0.0) -> List[Tuple[Entry
         return []
     ranked = await _ranked(tools, held, embed, text)
     near = [(e, s) for e, s in chosen(ranked) if s >= least]
+    near = with_what_it_does(text, near, ranked)
     return _with_the_rows_like_them(near, held.entries)
 
 

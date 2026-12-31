@@ -281,7 +281,7 @@ def test_ids_do_not_depend_on_when_or_how_often_they_are_derived(enabled):
 
 
 def test_a_lifecycle_change_updates_the_row_in_place(enabled):
-    """A booking that has started stops being 'confirmed'; it does not become a second row."""
+    """A booking that is over stops being 'confirmed'; it does not become a second row."""
     conn = _Conn()
     morning = datetime(2026, 9, 16, 6, 0)
     publisher.publish_events(conn, now_dt=morning, now_s=0.0, force=True)
@@ -314,7 +314,8 @@ def test_generated_timestamps_never_exceed_now_except_future_bookings(enabled):
     for r in conn.table.rows.values():
         if r[1] == "booking":
             # A calendar holds the future, but never as something that already happened.
-            if r[3] > now_s:
+            # One that is running is not over either.
+            if r[4] > now_s:
                 assert r[5] == "confirmed", r
             else:
                 assert r[5] != "confirmed", r

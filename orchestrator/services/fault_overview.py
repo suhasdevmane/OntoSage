@@ -260,10 +260,10 @@ async def _asset_states(sparql_exec: Callable, namespace: str) -> Source:
     src = Source("the asset status records")
     q = f"""PREFIX o: <{O}>
 PREFIX rdfs: <{RDFS}>
-SELECT ?s ?asset ?label ?v ?reason ?at WHERE {{
+SELECT ?s ?asset ?label ?v ?reason ?at ?lay WHERE {{
   ?s a o:AssetStatus ; o:statusOf ?asset ; o:statusValue ?v .
   OPTIONAL {{ ?asset rdfs:label ?label }} OPTIONAL {{ ?s o:statusReason ?reason }}
-  OPTIONAL {{ ?s o:statusObservedAt ?at }}
+  OPTIONAL {{ ?s o:statusObservedAt ?at }} OPTIONAL {{ ?asset o:layTerms ?lay }}
   FILTER(STRSTARTS(STR(?s), "{namespace}"))
 }} LIMIT 5000"""
     try:
@@ -286,7 +286,8 @@ SELECT ?s ?asset ?label ?v ?reason ?at WHERE {{
             "since": _parse_dt(r.get("at", "")),
         }
         if _FAULTY_STATE_RE.search(r.get("v") or ""):
-            src.items.append(one)
+            # What else it is called: a "Bottle-filling station" is a water point (BUG-2690).
+            src.items.append({**one, "also_called": f"{local} {r.get('lay', '')}".strip()})
         elif re.search(
             r"operational|working|normal|in[_ ]service|available", r.get("v") or "", re.I
         ):
@@ -535,7 +536,7 @@ async def answer(
     # Without them the guard rightly withheld the whole answer: the text quoted 16 Sep 2026 and
     # "Room 0.19" and the payload held nothing but four totals.
     def _shown(item: Dict[str, Any]) -> Dict[str, Any]:
-        out = {k: v for k, v in item.items() if k != "since"}
+        out = {k: v for k, v in item.items() if k not in ("since", "also_called")}
         if item.get("since") is not None:
             out["since"] = item["since"].isoformat()
             out["since_shown"] = _day(item["since"], fmt_local)

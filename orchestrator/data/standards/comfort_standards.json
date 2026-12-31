@@ -4,7 +4,10 @@
     "description": "Thermal Environmental Conditions for Human Occupancy",
     "temperature": [20.0, 26.0],
     "humidity": [30.0, 60.0],
-    "co2": [0, 1000]
+    "co2": [0, 1000],
+    "sources": {
+      "co2": "the common guide value for a ventilated room, which older editions of ASHRAE Standard 62 gave"
+    }
   },
   "well": {
     "name": "WELL Building Standard v2",
@@ -34,9 +37,6 @@
   },
   "iso50001": {
     "name": "ISO 50001:2018",
-    "description": "Energy management systems — comfort within energy efficiency targets",
-    "temperature": [19.0, 26.0],
-    "humidity": [30.0, 65.0],
-    "co2": [0, 1000]
+    "description": "Energy management systems; it sets no range for the air of a room"
   }
 }

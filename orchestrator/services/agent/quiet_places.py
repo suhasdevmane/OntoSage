@@ -39,9 +39,39 @@ _ANOTHER_QUESTION_RE = re.compile(
 )
 
 
+#: Several people at one thing, and not a desk to be alone at.
+_TOGETHER_RE = re.compile(
+    r"\b(?:collaborat\w*|(?:group|team)[\s-]?(?:work\w*|stud(?:y|ies|ying)|projects?|tasks?)|"
+    r"brain\s?storm\w*|(?:work|study|sit)(?:ing)?\s+(?:together|(?:in|as|with)\s+(?:a|my|our)\s+"
+    r"(?:small\s+)?(?:group|team)))\b",
+    re.IGNORECASE,
+)
+
+
+def to_work_together(question: str) -> List[Tuple[str, Dict[str, Any]]]:
+    """What is read first for "which zones are best for collaborative work?", or nothing.
+
+    It was answered with the heating zone of one floor: the search found no place meant for a
+    group, and the register of workspaces says of each whether a group can work there
+    (30 December 2026).
+    """
+    text = question or ""
+    if not _TOGETHER_RE.search(text) or not _A_PLACE_RE.search(text):
+        return []
+    if not _WANTS_ONE_RE.search(text) or _ANOTHER_QUESTION_RE.search(text):
+        return []
+    return [
+        ("query_records", {"register": "Workspace profile", "where": {"groupFriendly": "true"}}),
+        ("search_everything", {"text": text}),
+    ]
+
+
 def lookups(question: str) -> List[Tuple[str, Dict[str, Any]]]:
     """What is read first for "is there a quiet place to work?", or nothing."""
     text = question or ""
+    together = to_work_together(text)
+    if together:
+        return together
     like = _LIKE_THAT_RE.search(text)
     if not like or not _A_PLACE_RE.search(text) or not _WANTS_ONE_RE.search(text):
         return []

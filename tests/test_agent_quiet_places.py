@@ -42,3 +42,23 @@ def test_a_place_to_work_is_looked_for_among_the_study_areas(question: str, firs
 )
 def test_other_questions_about_quiet_are_left_alone(question: str) -> None:
     assert quiet_places.lookups(question) == []
+
+
+@pytest.mark.parametrize(
+    "asked, wanted",
+    [
+        ("which zones are best for collaborative work right now?", True),
+        ("Is there anywhere we can work together as a group?", True),
+        ("Where can I find a space for group study?", True),
+        ("Any rooms for teamwork?", True),
+        ("Which research groups are on floor 3?", False),
+        ("Who collaborates with the school?", False),
+        ("Is there a quiet place to work?", False),
+        ("Can I book Room 2.13 for group work?", False),
+    ],
+)
+def test_a_place_to_work_together_is_read_from_the_spaces_that_allow_it(asked, wanted):
+    """ "Best for collaborative work" was answered with the heating zone of floor 3."""
+    got = quiet_places.lookups(asked)
+    read = ("query_records", {"register": "Workspace profile", "where": {"groupFriendly": "true"}})
+    assert (read in got) is wanted

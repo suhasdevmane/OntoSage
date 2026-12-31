@@ -11,9 +11,11 @@ import pytest
 from orchestrator.services import building_files as bf
 from orchestrator.services import register_tables as rt
 from orchestrator.services import sheets
+from orchestrator.services.record_entity_links import PlaceIndex
 
 pytestmark = pytest.mark.unit
 
+NS = "http://example.com/mill#"
 KINDS = sorted(p.stem for p in bf.mappings_dir().glob("*.yaml"))
 
 
@@ -152,3 +154,64 @@ def test_a_date_is_read_as_spreadsheets_write_it_and_never_guessed(mill, written
         assert "read two ways" in made.wrong[0]
     else:
         assert made.wrong == [] and [r["raised_on"] for r in made.rows] == read_as
+
+
+# ── a place the model does not have ──────────────────────────────────────────
+
+_ROOMS = [
+    {"place": "http://example.com/mill#R101", "kind": "space", "label": "Room 101"},
+    {"place": "http://example.com/mill#L1", "kind": "floor", "label": "Level 1", "level": "1"},
+]
+
+
+def _booking(reference, room):
+    when = {"start": "2026-05-04T09:30", "end": "2026-05-04T10:30", "expected_attendees": "4"}
+    return {**_filled("booking"), **when, "reference": reference, "room": room}
+
+
+def _bookings(*places):
+    """Bookings, each of one place, in a form whose first record is on line 2."""
+    rows = [_booking(f"B {n}", place) for n, place in enumerate(places, 1)]
+    return sheets.as_csv(list(rows[0]), rows)
+
+
+def _said(content, **kw):
+    made = rt.take("booking", "b.csv", content, places=PlaceIndex.from_rows(NS, _ROOMS), **kw)
+    assert not made.wrong
+    return made, [n for n in made.notes if "of the model" in n]
+
+
+def test_a_place_the_model_does_not_have_is_said_with_its_line(mill):
+    _made, said = _said(_bookings("Room 101", "Room 110", "Level 1", "Room 110"))
+    assert len(said) == 1
+    assert '"Room 110" (line 3)' in said[0] and "Room 101" not in said[0]
+    assert said[0].count("Room 110") == 1  # once, however many rows name it
+
+
+def test_nothing_is_said_when_every_place_is_there_or_the_graph_cannot_say(mill):
+    assert _said(_bookings("Room 101"))[1] == []
+    made = rt.take("booking", "b.csv", _bookings("Room 110"), places=None)
+    assert not [n for n in made.notes if "of the model" in n]
+
+
+def test_a_row_added_later_is_not_blamed_for_the_rows_before_it(mill):
+    made, _ = _said(_bookings("Room 110"))
+    (mill / "documents" / made.name).write_text(made.text, encoding="utf-8")
+    row = _booking("B 99", "Room 101")
+    assert _said(sheets.as_csv(list(row), [row]), add=True)[1] == []
+
+
+def test_a_long_list_of_unknown_places_is_cut_and_counted(mill):
+    _made, said = _said(_bookings(*[f"Room {n}" for n in range(200, 212)]))
+    assert "and 4 more" in said[0]
+
+
+def test_the_name_of_equipment_is_not_called_an_unknown_room(mill):
+    rows = [{**_filled("work_order"), "asset_name": "Boiler"}]
+    made = rt.take(
+        "work_order",
+        "w.csv",
+        sheets.as_csv(list(rows[0]), rows),
+        places=PlaceIndex.from_rows(NS, _ROOMS),
+    )
+    assert not [n for n in made.notes if "of the model" in n]

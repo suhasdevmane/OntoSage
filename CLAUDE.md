@@ -421,7 +421,7 @@ First `Read` target for a task — go straight to the symbol (line numbers drift
 | SPARQL gen/exec + RAG fallback | `agents/sparql_agent.py` · `generate_query`, `_retrieve_context` |
 | SQL time-series | `agents/sql_agent.py`; adapter routing `services/adapters/registry.py` |
 | Analytics / forecast | `agents/analytics_agent.py`; `agents/forecast_agent.py` + `services/forecasting/` |
-| Visualization | `workflow/_orchestrator.py` · `_visualization_node` |
+| Visualization | `workflow/_orchestrator.py` · `_visualization_node`; a chart's title, axis and unit from the sensors drawn: `services/chart_words.py` · `title_and_axis` |
 | Floor plan / spatial | `services/floor_plan_registry.py`, `floor_plan_pipeline.py`, `dwg_pipeline.py`; `agents/spatial_agent.py` |
 | Conversation memory | `services/turn_memory.py`; `redis_manager.py` · `save_state`/`load_state` |
 | Capability triples (Amenity/KnowledgeTopic) | `services/capability_graph_resolver.py`; `agents/capability_agent.py`; author via `services/capability_admin.py` (`POST /api/v1/admin/capabilities`) / OCBV `input/ontosage_schema.ttl` |
@@ -438,6 +438,15 @@ First `Read` target for a task — go straight to the symbol (line numbers drift
 | Lookups made at once because a question's shape names them | `services/agent/first_attempt.py` · `lookups_known`; `running.py`, `savings.py`, `spikes.py`, `by_hour.py`, `quiet_places.py`, `wasted.py` · `lookups` |
 | What the building does and does not do (`ontosage:BuildingFunction`) | `ontology/record_documents/building_function.yaml`; `documents/building_function_register.md`; `services/agent/registers.py` · `in_this_building` |
 | Unseen question sets, two versions graded blind | `scripts/keyed_bench/fresh.py` · `draw`, `ask`, `pack`, `tally`; scores in `tasks/SCORES.csv` |
+| Rooms booked and standing empty now | `services/agent/booked_empty.py` · `asked`, `side_by_side`, `look` |
+| "Upstairs" and "the upper floors" as places | `services/agent/upstairs.py` · `floors`, `read` |
+| "Which room do you mean?" asked once only | `services/agent/asked_once.py` · `kind_asked_about`, `context` |
+| What the building does by itself, and what it does not, said the right way round | `services/agent/functions_here.py` |
+| When people arrive, how clean the air is, open safety alarms | `services/agent/arrivals_air_alerts.py` · `lookups` |
+| The busiest and the quietest day among those the building was open | `services/agent/open_days.py` · `beside` |
+| A holiday closure said last when nobody asked whether it is open | `services/agent/closures.py` · `said_last` |
+| One way out cannot be used: the procedure and the marked fire exits, never a refuge as the exit | `services/agent/way_out.py` · `lookups`, `objection` |
+| Is it safe to be here; whom to ring; leaks; ideal levels | `services/agent/first_attempt.py` · `lookups_known`; `second_attempt.py` · `calls_it_safe_or_not` |
 | When the generated building is empty (opening hours, closures) | `services/building_calendar.py` · `refresh_calendar`; `mysql-dummy-publish-dev/sensor_signal.py` · `shut`; `scripts/empty_while_closed.py` |
 | The console's building pages (files, model from lists, records, readings, opening hours, access, people) | `orchestrator/admin_building.py` · `router`; `services/building_files.py` · `save`, `check`, `unpack`; `config/building_files.yaml` (what every file is for); page `config-panel/html/building.js` |
 | A model from three lists; a register as a spreadsheet; an export of readings | `services/model_tables.py`; `services/register_tables.py`, `config/record_columns.yaml`; `services/readings_load.py`, `readings_admin.py` |

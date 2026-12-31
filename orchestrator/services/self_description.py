@@ -61,7 +61,9 @@ _SELF_RE = re.compile(
     r"[^?.!]{0,20}\b(?:do|can|have)\s+you\b"
     r"|\bwhat\b[^?.!]{0,30}\b(?:features?|capabilit\w+|abilit\w+|functions?)\b"
     r"[^?.!]{0,15}\bdo you have\b"
-    r"|\bintroduce yourself\b|\btell me about ontosage\b",
+    r"|\bintroduce yourself\b|\btell me about ontosage\b"
+    # "QUESTIOND ABOUT UR SELF" was answered "I'm ChatGPT, developed by OpenAI".
+    r"|\babout\s+(?:yo)?ur\s?-?self\b",
     re.IGNORECASE,
 )
 

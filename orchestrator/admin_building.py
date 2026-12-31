@@ -33,6 +33,9 @@ from orchestrator.services import (
 from orchestrator.services.agent import catalogue
 from orchestrator.services.building_calendar import refresh_calendar
 from orchestrator.services.deliberation.live import sparql_exec
+from orchestrator.services.evidence.spatial_facts import default_run_select
+from orchestrator.services.record_entity_links import PlaceIndex, load_place_index
+from orchestrator.services.shared_looks import looks
 from shared.config import settings
 from shared.models import APIResponse
 from shared.utils import get_logger
@@ -147,6 +150,13 @@ async def _sent(files: List[UploadFile]) -> List[tuple]:
 
 async def _book() -> Any:
     return await catalogue.current(sparql_exec, settings.BUILDING_NAMESPACE)
+
+
+async def _places() -> Optional[PlaceIndex]:
+    """The rooms and floors of the model, or None when the graph cannot say."""
+    return await looks.get(
+        "places", lambda: load_place_index(settings.BUILDING_NAMESPACE, default_run_select)
+    )
 
 
 def _said(result: Dict[str, Any]) -> APIResponse:
@@ -333,10 +343,11 @@ def _registers(api: APIRouter, admin: Any, service: Service) -> None:
         save: bool,
         dates: str = "",
     ) -> APIResponse:
+        places = await _places()
         made = await asyncio.get_event_loop().run_in_executor(
             None,
             lambda: register_tables.take(
-                kind, filename, content, add=add, about=about, dates=dates
+                kind, filename, content, add=add, about=about, dates=dates, places=places
             ),
         )
         data: Dict[str, Any] = {

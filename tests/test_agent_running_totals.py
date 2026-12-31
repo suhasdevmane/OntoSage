@@ -135,6 +135,14 @@ def test_the_use_of_each_day_is_what_was_counted_that_day(ask):
     assert "running total" not in str(got.get("note"))
 
 
+def test_of_days_that_are_all_the_same_none_is_named(ask):
+    # Eight days of the same figure, and two of them were given as the quietest.
+    days = {"start": "2026-08-09T00:00", "end": "2026-08-11T23:59", "every": "day"}
+    got = ask("read_over_time", STEADY, **days)
+    assert "2026-08" not in got["highest"]["when"] + got["lowest"]["when"]
+    assert got["highest"]["total"] == 96.0 and "name none" in got["all_are_the_same"]
+
+
 def test_days_that_used_the_same_are_all_told(ask):
     # Five days used the same, and one of them was given as the day that used the most.
     readings, stood = [], 1000.0

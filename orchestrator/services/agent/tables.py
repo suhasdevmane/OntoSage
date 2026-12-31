@@ -102,7 +102,7 @@ def of_registers(book: reg.Registers) -> Dict[str, Table]:
     for name, records in book.rows.items():
         rows = []
         for r in records:
-            row = {"id": r.id, "name": r.label or r.id}
+            row = {"id": r.id, "name": r.called}
             row.update(
                 {
                     k: v
@@ -431,6 +431,30 @@ def _shape(tables: Dict[str, Table]) -> Dict[str, Any]:
     return out
 
 
+_COUNTS_ROWS_RE = re.compile(r"\bcount\s*\((?!\s*distinct\b)", re.IGNORECASE)
+_ADDS_COUNTS_RE = re.compile(
+    r"\b(?:sum|total|avg|max|min)\s*\([^()]*\bcount\b(?!\s*\()", re.IGNORECASE
+)
+
+
+def rows_that_count(sql: str, tables: Dict[str, Table]) -> str:
+    """Why a SELECT that counts rows does not count what the rows count, or "".
+
+    "Is it different on Mondays?" was answered with 62 arrivals, of a day on which 4,172 people
+    came: a row of that log is what was counted at a door in ten minutes.
+    """
+    if not _COUNTS_ROWS_RE.search(sql) or _ADDS_COUNTS_RE.search(sql):
+        return ""
+    for name, (cols, rows) in tables.items():
+        if "count" in cols and "count" in _numbers(["count"], rows):
+            in_all = sum(int(float(r["count"])) for r in rows if r.get("count") not in (None, ""))
+            return (
+                f"a row of {name} is a count and not one of what is counted: its {len(rows)} rows "
+                f'hold {in_all}. Write it again with SUM("count") in place of COUNT(*)'
+            )
+    return ""
+
+
 async def look(tools: Any, sql: str) -> Dict[str, Any]:
     """The rows one SELECT gives over the building's registers, logs and rooms."""
     from . import toolbox as tb
@@ -490,6 +514,7 @@ async def look(tools: Any, sql: str) -> Dict[str, Any]:
             "the_column_holds": wrong,
         }
     partly = finished_too(said, tables, str(getattr(tools, "question", "") or ""))
+    partly = partly or rows_that_count(said, tables)
     if partly:
         return {"status": tb.BAD_ARGUMENTS, "error": partly}
     base = {

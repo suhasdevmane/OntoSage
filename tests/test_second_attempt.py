@@ -820,7 +820,7 @@ def test_nothing_is_attempted_unless_the_flag_is_on_and_the_kind_asks_for_it():
     src = _response_node_source()
     start = src.index("# Plan of 24 December 2026, W2")
     block = src[start : src.index("# D11 (QA-trial plan", start)]
-    assert "if _second.enabled()" in block and 'else (False, "")' in block
+    assert "if _second.enabled(" in block and 'else (False, "")' in block
     assert block.index("_second.wanted(") < block.index("await _second.run(")
     assert "[second_attempt] skipped" in block  # fails open: the first answer is still sent
 

@@ -166,6 +166,20 @@ def test_a_whole_buildings_people_are_counted_at_the_entrance():
     assert ("people", "the building") not in tools.asked
 
 
+@pytest.mark.parametrize("kind, metered", [("floor", True), ("building", True), ("room", False)])
+def test_the_reason_of_a_power_reading_is_that_of_the_meter(kind, metered):
+    """18 kW by the meter was given for a floor, and 3.74 kW of a few sensors was explained."""
+    read = {"electricity": (40.0, 60.0), "electric power": (3.7, 3.7)}
+    tools = Tools(kind=kind, people=(2.0, 9.0), arrivals=(20, 90), **read)
+    got = beside(tools, place="Floor 1", quantity="electric power")
+    assert got["the_reading"]["in_the_period"] == (40 if metered else 3.7)
+    assert got["asked_of"] == ("electricity" if metered else "electric power")
+    # A place whose meter says nothing is read as it was asked.
+    tools = Tools(kind=kind, people=(2.0, 9.0), **{"electric power": (3.7, 3.7)})
+    got = beside(tools, place="Floor 1", quantity="electric power")
+    assert got["the_reading"]["in_the_period"] == 3.7
+
+
 def test_what_cannot_be_read_is_named_and_is_no_reason():
     got = beside(Tools(temperature=(18.0, 12.0)))
     assert [r["what"] for r in got["differs"]] == ["outside temperature"]

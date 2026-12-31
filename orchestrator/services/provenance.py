@@ -95,6 +95,27 @@ def record_sql_stores(
         record(state, "live_sensors")
 
 
+def _database_entry(key: str) -> Dict[str, Any]:
+    """The entry of the database registry with this key, or nothing."""
+    try:
+        from orchestrator.services.adapters.registry import adapter_registry
+
+        config = adapter_registry._load_yaml_config() or {}
+        entry = (config.get("databases") or config).get(key)
+    except Exception:
+        return {}
+    return entry if isinstance(entry, dict) else {}
+
+
+def store_label(key: str) -> str:
+    """A store by the ``label`` its entry gives it, or by its key in words.
+
+    The panel under an answer named "Database1 Floors04" as the source of a room's temperature.
+    """
+    said = str(_database_entry(key).get("label") or "").strip()
+    return said or str(key).replace("_", " ").title()
+
+
 def _tag_from_database_key(key: str) -> Optional[ProvenanceTag]:
     """A tag from the DATABASE REGISTRY entry named ``key``, by its declared ``nature`` (WB-07).
 
@@ -103,14 +124,8 @@ def _tag_from_database_key(key: str) -> Optional[ProvenanceTag]:
     "Unknown Source" chip. Only an explicit declaration is trusted: no entry, or no
     ``nature``, still falls through to Unknown (BUG-145's rule stands).
     """
-    try:
-        from orchestrator.services.adapters.registry import adapter_registry
-
-        config = adapter_registry._load_yaml_config() or {}
-        entry = (config.get("databases") or config).get(key) or {}
-        nature = str(entry.get("nature") or "").strip().lower()
-    except Exception:
-        return None
+    entry = _database_entry(key)
+    nature = str(entry.get("nature") or "").strip().lower()
     if nature == "real":
         return BUILTIN_PROVENANCE["live_sensors"]
     if nature in ("synthetic", "simulated"):

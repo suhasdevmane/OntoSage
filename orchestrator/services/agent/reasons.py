@@ -134,6 +134,18 @@ async def look(
             return what, "the entrance log holds none for one of the two, and it can have gaps"
         return what, (both[0], both[1], what.split()[0])
 
+    async def _the_reading() -> Tuple[str, Any]:
+        """The reading itself; the power of a building or a floor is what its meter counted.
+
+        18 kW by the meter was given for a floor, and the reason was looked for in 3.74 kW, what
+        the few power sensors there read.
+        """
+        if "power" in asked and match.main and match.main.kind in ("building", "floor"):
+            got = await _reading("by the meter", place, "electricity")
+            if not isinstance(got[1], str):
+                return got
+        return await _reading("the reading", place, quantity)
+
     wanted = []
     if "people" not in asked and "occupan" not in asked:
         if whole and given and tools._events is not None:
@@ -151,7 +163,9 @@ async def look(
     same: List[Dict[str, Any]] = []
     against: List[Dict[str, Any]] = []
     unknown: List[str] = []
-    itself, *others = await asyncio.gather(_reading("the reading", place, quantity), *wanted)
+    itself, *others = await asyncio.gather(_the_reading(), *wanted)
+    if itself[0] != "the reading":
+        quantity = "electricity"
     moved = _moved(quantity, *itself[1][:2]) if not isinstance(itself[1], str) else 0
     for what, got in others:
         if isinstance(got, str):

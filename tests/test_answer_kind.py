@@ -256,3 +256,39 @@ def test_every_envelope_returns_the_kind():
     # /chat and the websocket carry it unprefixed, beside `turn_outcome`.
     assert src.count('"answer_kind": updated_state.intermediate_results.get("answer_kind")') == 1
     assert src.count('"answer_kind": final_state.intermediate_results.get("answer_kind")') == 1
+
+
+# ------------------------------------------------------- what may be given again from the cache
+@pytest.mark.parametrize(
+    "bus, text, kept",
+    [
+        ({}, "The mean temperature in Room 1.01 was 21.4 °C.", True),
+        ({"referent_resolution": "not_found"}, "There is no Room 9.99 in this building.", True),
+        ({}, "I couldn't answer that from the building's records.", False),
+        (
+            {"turn_outcome": {"outcome": "timeout"}},
+            "I couldn't answer that from the building's records.",
+            False,
+        ),
+        # Half of an answer, because a store was away, is not the answer of the next hour.
+        (
+            {"turn_outcome": {"outcome": "backend_unavailable"}},
+            "The mean temperature in Room 1.01 was 21.4 °C.",
+            False,
+        ),
+        ({"turn_outcome": {"outcome": "ok"}}, "Room 1.01 has three sensors.", True),
+    ],
+)
+def test_what_a_turn_could_not_find_out_is_not_kept(bus, text, kept):
+    assert ak.worth_keeping(ak.stamp(bus, text)) is kept
+    assert ak.worth_keeping(None) is True
+
+
+def test_the_answer_cache_asks_before_it_keeps():
+    import inspect
+
+    from orchestrator.workflow import _orchestrator
+
+    src = inspect.getsource(_orchestrator)
+    before = src[: src.index("await self.response_cache.put(")]
+    assert '_worth_keeping(results.get("answer_kind"))' in before[-600:]

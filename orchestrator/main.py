@@ -7139,7 +7139,7 @@ async def _resolve_datasource_uuids(db_key: str, table: Optional[str] = None) ->
     * **narrow** ``(uuid, datetime, value)`` — the UUIDs are values in a ``uuid`` column
       (``SELECT DISTINCT uuid``);
     * **wide** (e.g. ``sensor_data``) — each sensor is its own **column** named by its UUID,
-      so the UUIDs are the uuid-shaped column names.
+      so the UUIDs are the column names that are uuid-shaped or that the model declares.
 
     Discovers the right table/shape by introspection when the configured name doesn't
     resolve. Returns ``{ok, uuids, table?, wide?, error?}``.
@@ -7159,6 +7159,7 @@ async def _resolve_datasource_uuids(db_key: str, table: Optional[str] = None) ->
     # 2) introspect and pick the table with the most UUIDs — narrow (uuid column) OR
     #    wide (uuid-shaped column names). Auto-detects without a `table` in the registry.
     intro = await admin_config.introspect(*creds)
+    declared = await _declared_uuids_for_datasource(db_key) if intro.get("ok") else set()
     best: Dict[str, Any] = {"ok": False}
     for t in intro.get("tables", []) if intro.get("ok") else []:
         names = [(col.get("name") or "") for col in t.get("columns", [])]
@@ -7166,7 +7167,7 @@ async def _resolve_datasource_uuids(db_key: str, table: Optional[str] = None) ->
             r2 = await admin_config.distinct_uuids(*creds, t["name"])
             cand = {**r2, "table": t["name"]} if r2.get("ok") else {"ok": False}
         else:
-            uuid_cols = [nm for nm in names if _UUID_RE.match(nm)]
+            uuid_cols = [nm for nm in names if nm in declared or _UUID_RE.match(nm)]
             cand = (
                 {"ok": True, "uuids": uuid_cols, "table": t["name"], "wide": True}
                 if uuid_cols

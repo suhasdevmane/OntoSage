@@ -72,6 +72,7 @@ databases:
     password: "${MYSQL_PASSWORD:-mysql}"
     database: "${MYSQL_DATABASE:-sensordb}"
     nature: real          # the original abacws dataset — the only REAL data source
+    label: "Sensors on floor 5 and outdoors"
     # NO `measured_through` BOUNDARY — deliberately, by owner decision 2026-09-11.
     #
     # An earlier pass added one, having measured that this table holds a real snapshot
@@ -345,6 +346,7 @@ databases:
     password: "${MYSQL_PASSWORD:-mysql}"
     database: "${MYSQL_DATABASE:-sensordb}"
     nature: synthetic     # generated demo table (holds 522 real floor 0-4 sensors' readings)
+    label: "Room sensors, floors 0 to 4"
     note: "522 floor 0-4 sensors · generated demo table"
 
   # Synthetic enhancement sensors (106 placeholder UUIDs) — demo timeseries.
@@ -358,6 +360,7 @@ databases:
     password: "${MYSQL_PASSWORD:-mysql}"
     database: "${MYSQL_DATABASE:-sensordb}"
     nature: synthetic     # synthetic placeholder sensors + demo timeseries
+    label: "Other building sensors"
     note: "106 synthetic sensors · demo timeseries"
 
   # MariaDB (drop-in MySQL replacement)

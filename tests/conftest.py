@@ -285,6 +285,31 @@ def pytest_collection_finish(session):
         )
 
 
+@pytest.fixture(autouse=True, scope="module")
+def _no_graph_left_from_another_file():
+    """What the loop holds of a graph is kept by a building's name, and two files share a name.
+
+    The registers of one file were read by the next, in a run of the whole suite only.
+    """
+    toolbox = sys.modules.get("orchestrator.services.agent.toolbox")
+    if toolbox is not None:
+        toolbox.forget_graph()
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_figures_left_from_another_test():
+    """Start each test with no computed figures on file.
+
+    A lane files the figures it computes under the turn's trace id, and a test has none, so what
+    one test filed vouched for the next test's answer, or made a figure in it look unproven. One
+    test of the loop failed only when a test of the summary lane had run before it.
+    """
+    from orchestrator.services.evidence import computed
+
+    computed._STORE.clear()
+
+
 @pytest.fixture(autouse=True)
 def _semantic_concept_match_off_in_unit_tests(request, monkeypatch):
     """Keep the model's concept fallback out of the deterministic suite.

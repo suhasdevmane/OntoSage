@@ -73,11 +73,12 @@ held-out answers.
 | What was measured | Result |
 |---|---|
 | **Unseen real questions**, 60 at a time, hand-read (questions nobody building the system had asked) | **65%** and **68%** of answers acceptable on two independent sets, October 2026. *Acceptable* means a correct answer, or an honest decline that is itself correct |
-| **Fabricated figures** in those unseen sets | **None** across six independent sets of about 60 questions. The compound-question evaluation below then found one fabricated claim in a seventh body of answers; it is logged as an open defect |
+| **Unseen questions, December 2026**: two versions of the code answer the same new questions, and the answers are graded blind, side by side, by one person (the developer) | Round 3 of the work: 62% good before and **76%** after (110 turns, p = 0.005). Round 4: 67% before and 60% after on one set (88 turns, p = 0.33), 56% before and **64%** after on another (50 questions, p = 0.22). So round 3 raised the share of good answers and **round 4 is not shown to have**. *Good* is stricter than *acceptable* above: a right answer with something missing counts as partial |
+| **Fabricated figures** in the October sets | **None** across six independent sets of about 60 questions. The compound-question evaluation below then found one fabricated claim in a seventh body of answers; it is logged as an open defect |
 | **Compound, multi-criteria questions** — a pre-registered before/after on 91 held-out questions, version 1 against version 2 | **No statistically significant improvement.** 13.6% → 15.9% acceptable on the 44 answerable real questions (p = 1.00). Full report: [eval/compound/BEFORE_AFTER.md](./eval/compound/BEFORE_AFTER.md) |
 | **Regression gate** — 51 fixed real questions, re-asked against the running system after every change | 51 of 51 behave as recorded (one case is a known quirk of the test harness, not of the system) |
-| **Automated tests**, clean checkout, no building active | 15,157 pass and none fail (8 October 2026); GitHub's CI passes on Python 3.10, 3.11 and 3.12 |
-| **Speed** | Median about 25 seconds per answer, 90th percentile about 45 seconds, occasionally minutes |
+| **Automated tests**, clean checkout, no building active | 21,255 unit tests pass and none fail (31 December 2026) on the `development` branch; GitHub's CI runs on `main` only |
+| **Speed** | Median 6 to 10 seconds per answer on unseen questions in December, with the model on a server; most answers within half a minute, the longest about a minute. With the model on a laptop it was several times slower |
 
 **How to read these.** The two 60-question figures describe the system as a whole on questions it
 had not been tuned on; the earlier sets that *were* fixed against read higher and are not quoted.

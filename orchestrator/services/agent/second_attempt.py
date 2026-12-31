@@ -43,11 +43,12 @@ from typing import (
 )
 
 from orchestrator.services import live_progress
+from orchestrator.services.provenance import store_label
 from shared.utils import get_logger
 
-from . import abilities, another_period, at_hours, by_meaning
+from . import abilities, another_period, at_hours, booked_empty, by_meaning
 from . import catalogue as cat
-from . import closures, days_ahead, drawn, examples
+from . import closures, days_ahead, drawn, examples, functions_here
 from . import loop as agent_loop
 from . import (
     of_them,
@@ -57,7 +58,9 @@ from . import (
     question_notes,
     reread,
     supposed,
+    together,
     transcript,
+    way_out,
     whose,
     why_so,
 )
@@ -141,12 +144,15 @@ def counts() -> Dict[str, int]:
     return dict(_COUNTS)
 
 
-def enabled() -> bool:
+def enabled(lane: str = "") -> bool:
     """Whether a second attempt may be made at all (``SECOND_ATTEMPT_ENABLED``)."""
     try:
         from shared.config import settings
 
-        return bool(getattr(settings, "SECOND_ATTEMPT_ENABLED", False))
+        at_last = bool(getattr(settings, "AGENT_FIRST_ENABLED", False))
+        return bool(getattr(settings, "SECOND_ATTEMPT_ENABLED", False)) or (
+            at_last and lane in _LOOKED_UP_AT_LAST
+        )
     except Exception:  # pragma: no cover - a module loaded without the settings keeps it off
         return False
 
@@ -172,6 +178,12 @@ ELIGIBLE_LANES = frozenset(
         "asset_state",
     }
 )
+
+#: Lanes that make a thing of their own (a plan, a report) and may end with none of it, where a
+#: lookup has the answer. They are looked up after they failed, when the loop answers first
+#: elsewhere: "summarize environmental conditions across all floors" was taken for a floor plan,
+#: and the plan was thrown away as being about something else.
+_LOOKED_UP_AT_LAST = frozenset({"floor_plan", "report"})
 
 #: Lane results that mean a rule, not a lookup, decided this turn.
 _REFUSAL_KEYS = ("privacy_refusal_result", "control_result", "report_intake_result")
@@ -216,7 +228,7 @@ def wanted(
     rule = refused_by_a_rule(bus)
     if rule:
         return False, rule
-    if str(lane or "") not in ELIGIBLE_LANES:
+    if str(lane or "") not in ELIGIBLE_LANES | _LOOKED_UP_AT_LAST:
         return False, f"the {lane or 'unnamed'} lane does not answer by lookup"
     return True, str(kind.get("why") or "the first attempt did not answer")
 
@@ -514,8 +526,16 @@ _POWER_OR_ENERGY_RE = re.compile(
 )
 
 
+#: "321 L min⁻¹" of a meter that counts litres: how much is no speed.
+_SO_MUCH_A_MINUTE_RE = re.compile(
+    r"(?<![\w.,])(?P<n>\d[\d, \u2009\u202f\u00a0]*(?:\.\d+)?)(?P<gap>[\s\u202f\u00a0]*\**[\s\u202f\u00a0]*)"
+    r"(?P<unit>L|l|lit(?:re|er)s?)(?P<a_minute>[\s\u202f\u00a0\u00b7]*(?:/|per|a)?[\s\u202f\u00a0]*"
+    r"min(?:ute)?\b(?:\s?(?:\u207b\u00b9|\^?[-\u2212]1))?)"
+)
+
+
 def in_the_unit_read(text: str, steps: Sequence[Dict[str, Any]]) -> str:
-    """The answer with kW and kWh as the lookup that gave each figure has them.
+    """The answer with kW and kWh as the lookup that gave each figure has them, and litres so too.
 
     A day's total of 2,000.83 kWh was given as "the highest demand, 2,000.83 kW" (BUG-2330). Only a
     figure that one unit alone was read for is changed.
@@ -545,7 +565,11 @@ def in_the_unit_read(text: str, steps: Sequence[Dict[str, Any]]) -> str:
         other = m.group("unit")[:-1] if m.group("unit").endswith("h") else m.group("unit") + "h"
         return f"{m.group('n')}{m.group('gap')}{other}" if units == {other} else m.group(0)
 
-    return _POWER_OR_ENERGY_RE.sub(put_right, text or "")
+    def no_speed(m: "re.Match[str]") -> str:
+        units = read.get(round(float(re.sub(r"[^\d.]", "", m.group("n"))), 2)) or set()
+        return f"{m.group('n')}{m.group('gap')}{m.group('unit')}" if units == {"L"} else m.group(0)
+
+    return _SO_MUCH_A_MINUTE_RE.sub(no_speed, _POWER_OR_ENERGY_RE.sub(put_right, text or ""))
 
 
 #: "Parking is free to use", from a record that says no charge is recorded and none may be assumed.
@@ -1740,7 +1764,7 @@ _ROOM_SAID_RE = re.compile(
 
 
 def absence_not_looked_for(steps: List[Dict[str, Any]], answer: str) -> str:
-    """A room the answer says has no reading, when no lookup asked for one, or "".
+    """A room or a floor the answer says has no reading, when no lookup asked for one, or "".
 
     "I don't have a noise reading for Room 3.08" was said after reading four other rooms: an
     absence is a finding, and nothing had looked (BUG-1930).
@@ -1770,6 +1794,10 @@ def absence_not_looked_for(steps: List[Dict[str, Any]], answer: str) -> str:
         for name in _ROOM_SAID_RE.findall(sentence):
             if not re.search(rf"(?<![\d.]){re.escape(name.lower())}(?!\w|\.\d)", looked):
                 return name
+        # "No readings are available for floors 3 or 4", after floors 1 and 2 were read.
+        unread = _floors_in(sentence) - _floors_in(looked)
+        if unread:
+            return f"floor {min(unread, key=int)}"
     return ""
 
 
@@ -2082,7 +2110,11 @@ def without_where_it_looked(text: str) -> str:
 
 
 _WHICH_BUILDING_RE = re.compile(
-    r"\b(?:which|what)\s+building\b[^.!?\n]*\?|\bname\s+of\s+the\s+building\b[^.!\n]*\?", re.I
+    r"\b(?:which|what)\s+building\b[^.!?\n]*\?|\bname\s+of\s+the\s+building\b[^.!\n]*\?"
+    # "I'm not sure which building you mean. Could you tell me the building's name?"
+    r"|\b(?:which|what)\s+building\s+(?:you|is|was|it)\b|"
+    r"\b(?:tell|give)\s+me\s+the\s+(?:building['\u2019]?s\s+name|name\s+of\s+the\s+building)\b",
+    re.IGNORECASE,
 )
 _WHICH_ONE_RE = re.compile(r"\b(?:which|what)\s+([a-z]{4,})\b[^.!?\n]*\?", re.IGNORECASE)
 _MEANT_RE = re.compile(
@@ -2116,6 +2148,150 @@ def which_was_left_unsaid(question: str, answer: str) -> str:
         "it gives the figures and does not say which one it is that was asked for. Begin with that "
         "one, by its name or its day, then the figures of both"
     )
+
+
+_ASKS_IF_SAFE_RE = re.compile(r"\b(?:safe|unsafe|safely|dangerous)\b", re.IGNORECASE)
+#: "The building is not safe to occupy", "the upper floors cannot be considered safe".
+_CALLS_IT_SAFE_RE = re.compile(
+    r"\b(?:is|are|remains?)\s+(?:(?:not|\w+ly|now|still)\s+){0,3}(?:un)?safe\s+(?:to|for)\s+"
+    r"(?:occup\w+|enter|use|be\s+in|stay\w*|work\w*|go\s+in\w*|people|everyone)\b"
+    # "Several problems that make the upstairs area (Floor 3) unsafe to occupy".
+    r"|\bmak(?:es?|ing)\s+[^.!?\n]{2,60}?\s(?:un)?safe\s+(?:to|for)\s+(?:occup\w+|enter|people|everyone)\b"
+    r"|\b(?:can(?:not|['\u2019]t)?|could(?:\s+not)?|should(?:\s+not)?)\s+be\s+considered\s+(?:un)?safe\b"
+    r"|\b(?:is|are)\s+(?:not\s+)?considered\s+(?:un)?safe\b",
+    re.IGNORECASE,
+)
+#: "The upstairs area is flagged as unsafe because ...", "these defects make the upper floors unsafe".
+_A_PLACE = r"(?:building|floors?|area|levels?|place|upstairs|downstairs|stor(?:e?y|eys|ies))"
+_CALLS_A_PLACE_SAFE_RE = re.compile(
+    rf"\b{_A_PLACE}\b(?:\s*\([^)\n]*\))?\s+(?:is|are|remains?)\s+(?:(?:not|\w+ly|now|still)\s+){{0,3}}"
+    r"(?:(?:flagged|deemed|classed|rated|marked|judged|regarded|considered|recorded|listed)\s+"
+    r"(?:as\s+)?(?:being\s+)?)?(?:not\s+)?(?:un)?safe\b"
+    rf"|\b(?:mak(?:es?|ing)|render(?:s|ing)?|leav(?:es?|ing))\s+(?:[\w-]+\s+){{0,4}}?{_A_PLACE}\b"
+    r"(?:\s*\([^)\n]*\))?\s+(?:not\s+|\w+ly\s+)?(?:un)?safe\b",
+    re.IGNORECASE,
+)
+_NOT_ITS_TO_SAY_RE = re.compile(
+    r"\b(?:no\s+record|records?\s+(?:do(?:es)?\s+not|cannot|can['\u2019]t)|whether|if|can(?:not|"
+    r"['\u2019]t)\s+(?:say|tell|confirm|judge|promise)|not\s+(?:recorded|for\s+me)|decides?)\b",
+    re.IGNORECASE,
+)
+
+
+#: Such a verdict is one whatever was asked: "why is that?" had it a second time. A rule for when
+#: people may go back in is no verdict.
+_OF_PEOPLE_BEING_THERE_RE = re.compile(
+    r"\b(?:un)?safe\s+(?:to\s+(?:occupy|enter)|for\s+occup\w+)\b", re.IGNORECASE
+)
+_A_RULE_RE = re.compile(r"\b(?:only|until|unless|once|after|when|before)\b", re.IGNORECASE)
+
+
+def calls_it_safe_or_not(question: str, answer: str) -> str:
+    """That an answer gives its own verdict on whether people may be here, in words, or "".
+
+    "Is this building safe to occupy?" was told that the upper floors are not, from a list of fire
+    doors with something to repair. No record says that, and none says the opposite.
+    """
+    asks = bool(_ASKS_IF_SAFE_RE.search(question or ""))
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", answer or ""):
+        rule = bool(_A_RULE_RE.search(sentence))
+        of_a_place = bool(_CALLS_A_PLACE_SAFE_RE.search(sentence)) and not rule
+        of_people = bool(_OF_PEOPLE_BEING_THERE_RE.search(sentence)) and not rule
+        said = of_a_place or ((asks or of_people) and _CALLS_IT_SAFE_RE.search(sentence))
+        if said and not _NOT_ITS_TO_SAY_RE.search(sentence):
+            return (
+                "it decides by itself whether the place is safe, and no record says that it is or "
+                "that it is not. Say that this is not in the records and who decides it, then what "
+                "is recorded as wrong, each with its place and date, and any closure"
+            )
+    return ""
+
+
+_NOT_MINE_TO_SAY = (
+    "I cannot tell you whether it is safe: no record says so either way, and whoever is responsible for "
+    "safety in the building decides that."
+)
+
+
+def without_its_own_verdict(question: str, answer: str) -> str:
+    """An answer without a verdict on safety that the model kept after it was sent back.
+
+    The rest of it, what is recorded as wrong and where, stands.
+    """
+    if not calls_it_safe_or_not(question, answer):
+        return answer
+    lines, told = [], False
+    for line in (answer or "").split("\n"):
+        kept = []
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if not calls_it_safe_or_not(question, sentence):
+                kept.append(sentence)
+                continue
+            # "It is not safe to occupy because two doors have open defects:" goes on in a list.
+            if not told:
+                kept.append(_NOT_MINE_TO_SAY)
+                told = True
+            if sentence.rstrip().endswith(":"):
+                kept.append("What is recorded:")
+        lines.append(" ".join(kept))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+#: "The safest exit route is the refuge of level 1".
+_THE_SAFEST_WAY_RE = re.compile(
+    r"\b(?:safest|best|quickest|fastest)\s+(?:\w+\s+){0,2}?(?:exits?|routes?|way\s+out|escape)\b"
+    r"[^.!?\n]{0,60}?\b(?:is|are|would\s+be)\b",
+    re.IGNORECASE,
+)
+_A_WAY_OUT_RE = re.compile(r"\b(?:exits?|escape|evacuat\w+|way\s+out|fire)\b", re.IGNORECASE)
+
+
+#: "No limit is recorded for this quantity, so the flow is within normal operating conditions."
+_NO_LIMIT_SO_FINE_RE = re.compile(
+    r"\bno\s+(?:[\w-]+\s+){0,3}?(?:limits?|ranges?|thresholds?|targets?|guidelines?|standards?)\b[^.!?\n]*?"
+    r"\b(?:so|therefore|thus|hence|meaning|indicat\w+|suggest\w*|which\s+means)\b[^.!?\n]*?"
+    r"\b(?:normal(?:ly)?|within|fine|ok(?:ay)?|acceptable|safe|healthy|good|adequate|no\s+(?:problem|issue|"
+    r"concern)s?)\b",
+    re.IGNORECASE,
+)
+
+
+def fine_for_want_of_a_limit(answer: str) -> str:
+    """That an answer calls a reading normal because no limit is recorded for it, or "".
+
+    A water point stood out of service, and the supply was "within normal operating conditions".
+    """
+    if not _NO_LIMIT_SO_FINE_RE.search(answer or ""):
+        return ""
+    return (
+        "it calls a reading normal because no limit is recorded for it. That there is none says "
+        "nothing of whether it is right: give the reading, say that no limit is recorded, and look "
+        "up with what_is_wrong_now whether anything of this kind is marked as wrong"
+    )
+
+
+def names_the_safest_way_out(answer: str, steps: Sequence[Dict[str, Any]]) -> str:
+    """That an answer picks one way out of a building as the safest, in words, or "".
+
+    One refuge route of a dozen surveyed was given as "the safest exit route" to somebody who had
+    not said where they were (30 December 2026).
+    """
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", answer or ""):
+        if not (_THE_SAFEST_WAY_RE.search(sentence) and _A_WAY_OUT_RE.search(sentence)):
+            continue
+        if re.search(r"\b(?:not|nearest|closest|whichever|depends?)\b", sentence, re.IGNORECASE):
+            continue
+        if any(
+            re.search(r"\bsafest\b", json.dumps(s.get("result"), default=str), re.I) for s in steps
+        ):
+            return ""
+        return (
+            "it picks one way out as the safest, and no record says which one is: that depends on where "
+            "the person is and on where the danger is. Say so first. Then give what the records say on "
+            "leaving the building: the fire exits and stairs of each floor, the lifts, the refuges "
+            "for people who cannot use stairs and the assembly point. Ask on which floor they are"
+        )
+    return ""
 
 
 def asks_what_was_asked(question: str, answer: str) -> str:
@@ -2565,6 +2741,36 @@ def only_that_it_is_closed(
 _IS_CLOSED_RE = re.compile(r"\b(?:closed|closure|shut|not\s+open)\b", re.IGNORECASE)
 
 
+def _denied_and_not_read(
+    answer: str, steps: Sequence[Dict[str, Any]], measured: Dict[str, int]
+) -> Dict[str, int]:
+    """Of several quantities asked about, those that nobody read; and, when one of them was
+    read, only those that a sentence says there is nothing of.
+
+    "The highest VOC reading was 857 ppb. No records of NO2 or PM2.5 were found": one of the
+    three had been read, and that was taken for all of them (30 December 2026).
+    """
+    from orchestrator.services.sensor_binder import detect_quantities
+
+    def named(text: str) -> Set[str]:
+        return {str(s.name).replace("_", " ") for s in detect_quantities(text)}
+
+    not_made = ("bad_arguments", "lookup_failed")
+    looked = [
+        s for s in steps if s.get("tool") in _READ_SENSORS and s.get("status") not in not_made
+    ]
+    if not looked:
+        return measured
+    asked = " ; ".join(
+        str(v) for s in looked for k, v in (s.get("arguments") or {}).items() if "quantity" in k
+    )
+    denied = " ; ".join(
+        s for s in re.split(r"(?<=[.!?])\s+|\n+", answer or "") if agent_loop._says_not_recorded(s)
+    )
+    left = named(denied) - named(asked)
+    return {name: n for name, n in measured.items() if name in left}
+
+
 def measured_and_not_read(
     answer: str, steps: Sequence[Dict[str, Any]], measured: Dict[str, int]
 ) -> str:
@@ -2577,10 +2783,14 @@ def measured_and_not_read(
             "it says that no usual or normal figure is held, and what_is_usual works that out from "
             "the readings, for one place, for the rooms or for the floors. Look it up"
         )
-    if not measured or any(s.get("tool") in _READ_SENSORS for s in steps):
-        return ""
     if any((s.get("result") or {}).get("rooms_with_the_nearest_numbers") for s in steps):
         return ""  # the room asked about does not exist, so there is nothing to read of it
+    if len(measured) > 1:
+        measured = _denied_and_not_read(answer, steps, measured)
+    elif any(s.get("tool") in _READ_SENSORS for s in steps):
+        return ""
+    if not measured:
+        return ""
     if not agent_loop._says_not_recorded(answer):
         return ""
     what = " and ".join(f"{name} ({n} sensors)" for name, n in measured.items())
@@ -2683,6 +2893,9 @@ def objection_to(
         )
     unsaid = (
         asks_what_was_asked(question, answer)
+        or calls_it_safe_or_not(full or question, answer)
+        or names_the_safest_way_out(answer, steps)
+        or fine_for_want_of_a_limit(answer)
         or asks_which_though_each_was_read(answer, steps)
         or a_mention_left_out(answer, steps)
         or one_figure_for_many_days(question, answer, steps)
@@ -3052,7 +3265,9 @@ async def run(
                 places = [str((f.get("arguments") or {}).get("place") or "") for f in earlier_focus]
                 turns = [str(t.get("content") or "") for t in reversed(list(history))]
                 named.append(await toolbox.rooms_beside(question, [*places, context, *turns]))
-            if hasattr(toolbox, "_book"):
+            if hasattr(toolbox, "_book") and not way_out.asks(full or question):
+                # Told of a step-free route under the word "exit", the model gave that route, which
+                # ends at a refuge, as the way out of a fire.
                 named.append(await _what_is_held(toolbox, full or question))
             named.append(await _solved_before(toolbox, question, earlier_focus, begin_with))
             if by_meaning_on() and all(tool == _ABILITIES for tool, _ in begin_with):
@@ -3110,8 +3325,12 @@ async def run(
                         text, done, question, stated, measured, kinds, full
                     )
                     or of_them.objection(question, text, history)
+                    or way_out.objection(full or question, text)
                     or _of_a_supposed_thing(full or question, text, done, theirs)
                     or whose.objection(text, theirs)
+                    or booked_empty.left_out(text, done)
+                    or functions_here.told_as_done(text, done, context)
+                    or together.told_the_other_way(text, done)
                     or supposed.the_only_of_a_few(text, done),
                     begin_with=begin_with,
                     may_ask=bool(place_unsaid or thing_unsaid or history or earlier_focus),
@@ -3132,6 +3351,7 @@ async def run(
             out = {"outcome": agent_loop.TIME_LIMIT, "answer": "", "steps": [], "established": {}}
         steps = out.get("steps") or []
         out["answer"] = in_plain_words(str(out.get("answer") or ""), steps)
+        out["answer"] = without_its_own_verdict(full or question, out["answer"])
         binding = bind(str(out.get("answer") or ""), steps, question, stated)
         verdict = decide(out, binding, place_unsaid, thing_unsaid)
         if verdict["tally"] == "rejected_unbound_figure":
@@ -3185,6 +3405,7 @@ async def run(
                 lambda t: without_a_count_nobody_kept(t, steps),
                 lambda t: without_a_who_nobody_recorded(question, t),
                 lambda t: abilities.said_that_nothing_changed(question, t),
+                lambda t: closures.said_last(asked, t),
                 with_the_dates_gone_by,
                 with_the_right_weekday,
                 lambda t: without_a_verdict_in_law(asked, t),
@@ -3400,6 +3621,19 @@ def with_the_words_to_say(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", _LOG_A_FAULT_RE.sub(lambda _m: next(first, ""), text)).rstrip()
 
 
+#: "`hazardKind`: COSHH substance", "the field **responsibleRole** is". A unit is no such name:
+#: "kWh" has one small letter before the capital. A part of a web address, of a mail address or of
+#: a file name stays as it is.
+_RECORD_FIELD_RE = re.compile(
+    r"(?<![\w/.@#=&?%-])`?(?P<name>[a-z]{3,}(?:[A-Z][a-z]+)+)\b`?(?![/@#=&%-]|\.\w)"
+)
+
+
+def _record_field_in_words(found: "re.Match[str]") -> str:
+    words = re.sub(r"(?=[A-Z])", " ", found.group("name")).lower()
+    return re.sub(r"\s+(?:text|value)$", "", words)
+
+
 def in_plain_words(text: str, steps: Sequence[Dict[str, Any]]) -> str:
     """An answer without the names of tools and of the fields in their results.
 
@@ -3410,7 +3644,7 @@ def in_plain_words(text: str, steps: Sequence[Dict[str, Any]]) -> str:
     text = closures.not_the_reason(without_where_it_looked(without_the_working(text)))
     text = with_the_words_to_say(text)
     text = _THE_TOOL_RE.sub(lambda m: "The lookup" if m.group(0)[0] == "T" else "the lookup", text)
-    text = _RUN_ON_RE.sub(" ", text)
+    text = _RECORD_FIELD_RE.sub(_record_field_in_words, _RUN_ON_RE.sub(" ", text))
     if "_" not in text:
         return text
     fields: Set[str] = set()
@@ -3506,7 +3740,7 @@ def sources_from(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             continue
         tool, result = step.get("tool"), step.get("result") or {}
         for store in result.get("_series") or []:
-            add(f"store:{store}", str(store).replace("_", " ").title(), "sensor")
+            add(f"store:{store}", store_label(str(store)), "sensor")
         if tool == "search_documents":
             for passage in result.get("passages") or []:
                 name = str(passage.get("document") or "")

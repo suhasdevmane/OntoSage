@@ -633,6 +633,48 @@ def resolve_counted_instruments(latest: str, previous_user_question: str) -> Opt
     return text[: m.start(pro)] + f"the {kind}" + text[m.end(pro) :]
 
 
+#: "Do we have that here?", "is there one in this building?"
+_HAVE_THAT_HERE_RE = re.compile(
+    r"^\W*(?:(?:and|so|but|ok(?:ay)?)\s*,?\s+)?(?:(?:do|does|have)\s+(?:we|you|they|"
+    r"(?:this|the|our|your)\s+building)\s+(?:(?:even|also|actually|already)\s+)?"
+    r"(?:(?:have|got|use)\s+)?(?:that|it|this|one|those|them|any|some)|(?:is|are)\s+there\s+"
+    r"(?:one|any|some))(?:\s+of\s+(?:that|those|them|these))?"
+    r"(?:\s+(?:here|installed|too|as\s+well|at\s+all|in\s+(?:here|(?:this|the|our)\s+building)))*\W*$",
+    re.IGNORECASE,
+)
+_A_WORD = r"(?!(?:the|this|that|these|those|my|our|your|here|now|is|are|do|does)\b)[a-z][a-z0-9-]*"
+_A_THING = rf"(?:an?\s+)?{_A_WORD}(?:\s+{_A_WORD}){{0,4}}?"
+#: A question about a kind of thing in general, with the thing in it.
+_OF_A_THING_RE = re.compile(
+    r"^\W*(?:(?:hi|hello|please|and|so|ok(?:ay)?)\W+)*(?:what(?:['\u2019]?s|\s+is|\s+are)\s+(?:the\s+)?"
+    r"(?:(?:main|typical|usual|key|biggest|general)\s+)?(?:advantages?|disadvantages?|drawbacks?|"
+    r"benefits?|pros(?:\s+and\s+cons)?|cons|downsides?|upsides?|limits?|limitations?|features?|"
+    r"characteristics?|strengths?|weaknesses|purpose|point|uses?|risks?)\s+of\s+(?:having\s+|using\s+)?"
+    rf"(?P<of>{_A_THING})|what(?:['\u2019]?s|\s+is|\s+are)\s+(?P<is>{_A_THING})|how\s+(?:do|does)\s+"
+    rf"(?P<works>{_A_THING})\s+work|(?:explain|describe|define)\s+(?:what\s+)?(?P<told>{_A_THING})"
+    r"(?:\s+(?:is|are|does|do))?)\W*$",
+    re.IGNORECASE,
+)
+
+
+def resolve_have_that_thing(latest: str, previous_user_question: str) -> Optional[str]:
+    """'do we have that here?' after 'what are the drawbacks of underfloor heating?'.
+
+    The model's rewrite asked for "records of the drawbacks", and the answer was that no record
+    describes them (30 December 2026). The thing the general question was about is what is meant.
+    None when the question before was about something of this building.
+    """
+    if not _HAVE_THAT_HERE_RE.match(latest or ""):
+        return None
+    before = _OF_A_THING_RE.match(re.sub(r"\s+", " ", previous_user_question or "").strip())
+    thing = next((g.strip() for g in before.groups() if g), "") if before else ""
+    if not thing or re.search(
+        r"\b(?:current|building|rooms?|floors?|status|average)\b", thing, re.I
+    ):
+        return None
+    return f"Do we have {thing} in this building?"
+
+
 #: "which floor used the most?" -- a superlative with its quantity left to the conversation.
 _ELLIPTICAL_SUPERLATIVE_RE = re.compile(
     r"^\W*(?:(?:and|so|ok(?:ay)?)\s*,?\s*)?which\s+(?P<kind>floor|room|zone|space|meter|area|storey|"

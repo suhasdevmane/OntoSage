@@ -73,7 +73,7 @@ def test_the_range_is_the_one_the_other_lanes_use():
     for quantity, unit in (("temperature", "°C"), ("humidity", "%"), ("co2", "ppm")):
         limit = cited_threshold(quantity)
         held = judgement.recommended(quantity, unit, {})
-        assert (held["to"], held["source"]) == (limit.value, limit.standard)
+        assert (held["to"], held["source"]) == (limit.value, limit.source or limit.standard)
 
 
 @pytest.mark.parametrize(

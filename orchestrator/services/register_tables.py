@@ -18,13 +18,14 @@ import tempfile
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 import yaml
 
 from orchestrator.services import building_files as files
 from orchestrator.services import record_documents as records
 from orchestrator.services import sheets
+from orchestrator.services.record_entity_links import PlaceIndex
 from shared.config import settings
 
 _REPO = Path(__file__).resolve().parents[2]
@@ -284,6 +285,9 @@ class Taken:
     ask_dates: bool = False
 
 
+#: How many names of unknown places a note gives before it counts the rest.
+_PLACES_SHOWN = 8
+
 _DATE = re.compile(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?:[ T]+(\d{1,2}):(\d{2})(?::\d{2})?)?")
 
 
@@ -318,11 +322,14 @@ def take(
     add: bool = False,
     about: Optional[Dict[str, str]] = None,
     dates: str = "",
+    places: Optional[PlaceIndex] = None,
 ) -> Taken:
     """Read a filled-in form and make the document of it. Nothing is written here.
 
     ``add`` keeps the rows there are and puts the form's rows with them; a row with the same first
     column takes the place of the one before. Otherwise the form is the whole register.
+    ``places`` are the rooms and floors of the model; with them, a name in the form that is none
+    of these is said.
     """
     held, about = register(kind), about or {}
     known = [c.name for c in held.columns]
@@ -362,26 +369,56 @@ def take(
     else:
         out.text = _new_document(kind, held.title, table, about)
     if not out.wrong:
-        out.wrong, notes = _checked(out, sent if not add else None)
+        given = {v.strip() for r in after.values() for v in r.values() if v}
+        out.wrong, notes = _checked(out, sent if not add else None, places, given)
         out.notes += notes
     return out
 
 
-def _checked(taken: Taken, sent: Optional[sheets.Sheet]) -> Tuple[List[str], List[str]]:
+def _not_in_the_model(issues: Sequence[records.LinkIssue], line_of: Callable[[int], str]) -> str:
+    """The places named in a form that are no room or floor of the model, or ''.
+
+    Such a row is kept, and it is linked to nothing: a room number with a slip in it made a row
+    that no question about the room found, and only the server's log said so.
+    """
+    first: Dict[str, int] = {}
+    for issue in issues:
+        # The name of a piece of equipment is looked for among the rooms too, and is seldom one.
+        if not issue.column.endswith("name"):
+            first.setdefault(issue.value.strip(), issue.row)
+    if not first:
+        return ""
+    shown = [f'"{name}" ({line_of(row)})' for name, row in list(first.items())[:_PLACES_SHOWN]]
+    more = len(first) - len(shown)
+    said = ", ".join(shown) + (f" and {more} more" if more else "")
+    return (
+        f"no room or floor of the model has this name, so a question about the place may miss "
+        f"its row: {said}"
+    )
+
+
+def _checked(
+    taken: Taken,
+    sent: Optional[sheets.Sheet],
+    places: Optional[PlaceIndex] = None,
+    given: Optional[Set[str]] = None,
+) -> Tuple[List[str], List[str]]:
     """What the lifting says of the document; its row numbers put as the spreadsheet's lines."""
     with tempfile.TemporaryDirectory() as made:
         path = Path(made) / taken.name
         path.write_text(taken.text, encoding="utf-8")
-        read_as = records.lift_document(path, settings.BUILDING_NAMESPACE, files.mappings_dir())
+        read_as = records.lift_document(
+            path, settings.BUILDING_NAMESPACE, files.mappings_dir(), places=places
+        )
+
+    def line_of(number: int) -> str:
+        if sent is None or number > len(sent.lines):
+            return f"row {number}"
+        return f"line {sent.lines[number - 1]}"
 
     def by_line(said: str) -> str:
         found = re.match(r".*? row (\d+)(.*)", said, re.S)
-        if not found:
-            return said
-        number = int(found[1])
-        if sent is None or number > len(sent.lines):
-            return f"row {number}{found[2]}"
-        return f"line {sent.lines[number - 1]}{found[2]}"
+        return f"{line_of(int(found[1]))}{found[2]}" if found else said
 
     if read_as.errors:
         return [by_line(e) for e in read_as.errors], []
@@ -391,4 +428,7 @@ def _checked(taken: Taken, sent: Optional[sheets.Sheet]) -> Tuple[List[str], Lis
     lost = len(taken.rows) - read_as.instances - read_as.unanswered
     if lost > 0:
         return [f"{lost} rows are not read; look for a row with more cells than the header"], []
-    return [], notes
+    # Of rows that were there before this form, nothing new is to be said.
+    issues = [i for i in read_as.unresolved if given is None or i.value.strip() in given]
+    astray = _not_in_the_model(issues, line_of)
+    return [], notes + ([astray] if astray else [])

@@ -590,8 +590,8 @@ class FloorPlanAgent:
                 md_lines.append(f"**Spaces:** {', '.join(summary_parts)}")
             if zone_count:
                 md_lines.append(f"**Sensor zones:** {zone_count}")
-            if manifest.warnings:
-                md_lines.append(f"⚠️ *{manifest.warnings[0]}*")
+            # What went wrong while the drawing was read is in the log and the console, not here:
+            # "LLM space extraction timed out" stood under four of six floors.
             md_lines.append("")
 
         md_lines.append(

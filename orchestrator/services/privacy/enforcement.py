@@ -25,7 +25,8 @@ settings and its own policy triples.
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Collection, Dict, Optional
 
 from orchestrator.services.privacy.policy_engine import (
     DENY,
@@ -38,6 +39,17 @@ logger = get_logger(__name__)
 
 #: modalities whose per-sensor readings can expose individual presence
 PRESENCE_ADJACENT = {"occupancy", "door_contact", "window_contact", "access", "presence"}
+_ABOUT_PEOPLE_RE = re.compile(
+    r"occupan|people|presence|person|motion|\bpir\b|footfall|head\s*count|door|window|contact|"
+    r"access|badge",
+    re.IGNORECASE,
+)
+#: Words with one of those inside that are not about people: "indoor" is no door, and a "two-hour
+#: window" is a time. They refused a visitor the air outside (BUG-2650).
+_NOT_ABOUT_PEOPLE_RE = re.compile(
+    r"(?<![a-z])(?:in|out)doors?|(?:time|minute|hour|day|week)s?[ -]window|accessib\w*",
+    re.IGNORECASE,
+)
 
 _engine: Optional[PolicyEngine] = None
 _engine_building: Optional[str] = None
@@ -126,26 +138,47 @@ async def consult(
     return verdict
 
 
-def should_block(verdict: Optional[PolicyVerdict], *, n_sensors: Optional[int] = None) -> bool:
+def about_people(*texts: Any) -> bool:
+    """Whether a question, or a sensor's class or name, is about where people are."""
+    return any(
+        _ABOUT_PEOPLE_RE.search(_NOT_ABOUT_PEOPLE_RE.sub(" ", str(text or ""))) for text in texts
+    )
+
+
+async def rooms_behind(uuids: Collection[str], modality: str) -> Optional[int]:
+    """How many places these sensors stand in; None when no floor asks for it or it is not known.
+
+    Counted as the tool loop counts them, so "at least 7 rooms" means the same in both.
+    """
+    if enforcement_mode() == "off" or (modality or "").lower() not in PRESENCE_ADJACENT:
+        return None
+    try:
+        from orchestrator.services.agent import catalogue
+        from orchestrator.services.deliberation.live import sparql_exec
+        from shared.config import settings
+
+        book = await catalogue.current(sparql_exec, settings.BUILDING_NAMESPACE)
+    except Exception as exc:
+        logger.warning(f"[protect] rooms not counted: {type(exc).__name__}: {exc}")
+        return None
+    wanted = set(uuids)
+    return len({at for p in book.points.values() if p.uuid in wanted for at in p.at})
+
+
+def should_block(verdict: Optional[PolicyVerdict]) -> bool:
     """True when enforcement is ON and serving raw rows would violate policy.
 
     Denials always block. A RESTRICT verdict blocks too when the k-anonymity
-    floor is UNMET for this fetch (n_sensors below the policy floor): the SQL
+    floor is UNMET for this fetch (too few sensors, or too few rooms): the SQL
     lane serves raw per-sensor rows, so an unmet floor cannot be "declared
     away" — the honest outcome is the aggregate alternative, not the rows.
-    Resolution-only restrictions do NOT block (window means satisfy them).
+    Resolution-only restrictions do NOT block (window means satisfy them). Whether
+    the floor was unmet is the verdict's to say: comparing the numbers again here
+    refused an occupant one room's temperature, to which no floor applies (BUG-2649).
     """
     if verdict is None or enforcement_mode() != "on":
         return False
-    if verdict.decision == DENY:
-        return True
-    if (
-        verdict.decision == "restrict"
-        and n_sensors is not None
-        and n_sensors < (verdict.min_sensors or 1)
-    ):
-        return True
-    return False
+    return verdict.decision == DENY or verdict.floor_unmet
 
 
 def refusal_payload(verdict: PolicyVerdict, lane: str, question: str = "") -> Dict[str, Any]:

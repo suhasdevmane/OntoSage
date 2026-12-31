@@ -20,6 +20,7 @@ from tests.test_agent_toolbox import Policy, Reader
 pytestmark = pytest.mark.unit
 
 MORE = """
+b:Mill <http://ontosage.org/capabilities#gridCarbonIntensity> 200.0 .
 b:Lift2 a brick:Elevator ; rdfs:label "Passenger Lift" ; brick:isPartOf b:Mill .
 b:p2 a brick:Electrical_Power_Sensor, brick:Active_Power_Sensor ; rdfs:label "Passenger Lift power" ;
   brick:isPointOf b:Lift2 ; brick:hasUnit unit:KiloW ; ref:hasExternalReference b:r7 .
@@ -64,7 +65,7 @@ def graph():
 
 @pytest.fixture
 def ask(graph):
-    def make(tool, reader, policy=None, **arguments):
+    def make(tool, reader, policy=None, question="", **arguments):
         box = tb.Toolbox(
             sparql=runner(graph),
             reader=reader,
@@ -74,6 +75,7 @@ def ask(graph):
             now=lambda: NOW,
             **({"policy": policy} if policy else {}),
         )
+        box.question = question
         return asyncio.run(box.call(tool, arguments))
 
     return make
@@ -120,6 +122,31 @@ def test_the_lifts_are_read_at_their_own_meters_and_added_up(ask):
         ("Passenger Lift", 24.0, "kWh"),
     ]
     assert (r["together"], r["unit"]) == (48.0, "kWh")
+
+
+def test_what_the_lifts_emit_is_worked_out_with_the_building_s_own_factor(ask):
+    """It was said that no carbon factor is held, which the model of the building gives."""
+    asked = "What's the carbon cost of running the lifts?"
+    lifts = dict(place="the building", quantity="lift energy", **DAY)
+    r = ask("read_period", _reader(), question=asked, **lifts)
+    factor = r["emissions"]["grams_per_kwh"]
+    assert r["emissions"]["kg_co2e"] == round(48.0 * factor / 1000, 1)
+    assert "emissions" not in ask("read_period", _reader(), question="lift energy?", **lifts)
+
+
+@pytest.mark.parametrize(
+    "question, reads",
+    [
+        ("what's the carbon cost of running the lifts", "lifts electricity"),
+        ("How much does it cost to run the lighting?", "lighting electricity"),
+        ("How much do the lifts cost to maintain?", ""),
+        ("Would new lights cost less to run?", ""),
+        ("What is the carbon footprint of the building?", ""),
+    ],
+)
+def test_what_running_a_use_costs_reads_its_meters(question, reads):
+    known = first_attempt._what_a_use_costs(question)
+    assert [a["quantity"] for _t, a in known] == ([reads] if reads else [])
 
 
 def test_the_building_itself_is_still_its_floors(ask):

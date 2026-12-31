@@ -41,6 +41,13 @@ _WHAT_COULD_WE_RE = one_sentence.compiled(
 _PAYS_BACK_RE = re.compile(
     r"\b(?:pay[\s-]*back|roi|return\s+on\s+investment|pays?\s+for\s+itself)\b", re.IGNORECASE
 )
+#: "The most cost-effective upgrades" are the open ones, in the order in which they pay back. A
+#: measure that was done a year ago was recommended (30 December 2026).
+_PAYS_BEST_RE = one_sentence.compiled(
+    r"\b(?:cost[\s-]*(?:effective|efficient)|cheapest|best\s+(?:value|return))\b[^.?!]{0,40}"
+    r"\b(?:upgrades?|measures?|improvements?|investments?|retrofits?|options?|projects?)\b",
+    re.IGNORECASE,
+)
 #: A longer message tells a story, and asks something of its own at the end of it.
 _LONG = 130
 #: What was done, one person's own habits, and one reading or period are other questions.
@@ -103,7 +110,7 @@ def lookups(question: str) -> List[Tuple[str, Dict[str, Any]]]:
         return []
     less, ways = _ABOUT_LESS_RE.search(text), _WAYS_RE.search(text)
     quick = re.search(r"\bquick\s+wins?\b", text, re.IGNORECASE)
-    ranked = ways and _PAYS_BACK_RE.search(text)
+    ranked = (ways and _PAYS_BACK_RE.search(text)) or _PAYS_BEST_RE.search(text)
     if not (quick or ranked or (less and (ways or _WHAT_COULD_WE_RE.search(text)))):
         return []
     where = {"status": list(STILL_OPEN), **_of_which_supply(text)}
