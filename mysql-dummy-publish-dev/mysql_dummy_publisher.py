@@ -145,6 +145,10 @@ def load_narrow_sensors(filepath=None):
                 "table": e["table"],
                 "label": e.get("label"),
                 "value_col": e.get("value_col", "generic"),
+                # What it measures, which its column does not always say (CAVEAT-2579).
+                "quantity": _signal.quantity_of(
+                    e.get("value_col", "generic"), e.get("sensor") or e.get("label") or ""
+                ),
                 # The point's own ordinary range, where the ontology declares one. Dropping
                 # these here is what left every gas sharing the `voc` column's range.
                 "lo": e.get("lo"),
@@ -315,7 +319,9 @@ def publish_narrow(conn, verbose=False, at: Optional[datetime] = None, sink=None
                     flush=True,
                 )
             continue
-        value, _raw = _signal.next_value(s["uuid"], s["value_col"], lo, hi, dec, now_dt)
+        value, _raw = _signal.next_value(
+            s["uuid"], s["value_col"], lo, hi, dec, now_dt, quantity=s.get("quantity")
+        )
         by_table.setdefault(s["table"], []).append((s["uuid"], now_dt, value))
         _signal.mark_written(s["uuid"], now_s)
         _NARROW_LAST[s["uuid"]] = float(value)
@@ -560,6 +566,8 @@ def load_waste_bins(filepath=None) -> int:
 
 def _occupancy_factor(now_dt) -> float:
     """Rubbish arrives when people do."""
+    if _signal.closed_for_days(now_dt):
+        return 0.0
     if now_dt.weekday() >= 5:
         return 0.15
     return 1.0 if 7 <= now_dt.hour < 19 else 0.12
@@ -881,7 +889,12 @@ def event_rows_for_window(
                 if e["end_dt"] <= now and not _signal.shut(e["start_dt"])
             ]
         elif kind == "booking":
-            events = gen.bookings_for_building_day(building_id, rooms, day, now)
+            # A building that is closed for days takes no bookings (CAVEAT-2579).
+            events = [
+                e
+                for e in gen.bookings_for_building_day(building_id, rooms, day, now)
+                if not _signal.closed_for_days(e["start_dt"])
+            ]
         elif kind == "workorder":
             events = [
                 e
@@ -1119,7 +1132,15 @@ def get_realistic_value(sensor_name, uuid, enum_opts=None, at: Optional[datetime
             pass
 
     # The row's own time, not the clock: a replayed 03:00 row must carry 03:00's diurnal value.
-    value, _raw = _signal.next_value(str(uuid), key, lo, hi, dec, at or datetime.utcnow())
+    value, _raw = _signal.next_value(
+        str(uuid),
+        key,
+        lo,
+        hi,
+        dec,
+        at or datetime.utcnow(),
+        quantity=_signal.quantity_of(key, sensor_name),
+    )
     return value
 
 

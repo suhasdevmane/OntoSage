@@ -617,15 +617,18 @@ User receives answer
 
 **File:** `orchestrator/llm_manager.py`
 
-The `LLMManager` class abstracts all LLM calls. The active provider is selected by the `MODEL_PROVIDER` environment variable:
+Every call to a language model goes through `LLMManager`; the agents do not know which model answers.
 
-| Value | Provider | Default Model | Notes |
-|---|---|---|---|
-| `openai` | OpenAI API | `gpt-4o-mini` | Requires `OPENAI_API_KEY` |
-| `local` | Ollama | `deepseek-r1:32b` | Requires GPU; runs entirely offline |
-| `cloud` | Ollama Cloud | configurable | Managed Ollama hosting |
+| Part | File | What it does |
+|---|---|---|
+| The models an owner has set up | `services/saved_models.py`, `admin_models.py` | Kept in `.env` as `SAVED_MODEL_<n>_*`. The one in use is the one whose address and name stand in `HOSTED_LLM_*` or `OLLAMA_*` |
+| The services they come from | `config/model_services.yaml` | Address, key and protocol of each; a new service is a new entry |
+| The stand-in | `llm_manager.py` | A second manager that answers while the chosen model is gone, keeps failing or has no credit |
+| What a service does not take | `services/model_dialect.py` | Learnt from its refusals: a setting it refuses by name is left out or renamed, and the request sent again |
+| Trying a model | `services/model_check.py` | Reach it, get a word, have it call a lookup, have it answer from the result |
+| Two protocols | `llm_manager.py` | Chat completions for every service (`hosted`), Ollama's own for `local`, which lets OntoSage set the context |
 
-All agents call `llm_manager.generate(prompt)` — they are completely unaware of which provider is active. Switching providers requires only changing the `MODEL_PROVIDER` environment variable and restarting the orchestrator.
+[MODELS.md](MODELS.md) is the guide for owners, with how the models we tried did.
 
 ---
 

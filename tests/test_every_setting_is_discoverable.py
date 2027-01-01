@@ -43,6 +43,8 @@ from typing import Dict, Set
 
 import pytest
 
+from orchestrator.services import saved_models
+
 pytestmark = pytest.mark.unit
 
 REPO = Path(__file__).resolve().parent.parent
@@ -244,7 +246,8 @@ def test_every_documented_name_is_read_by_something():
 
     unread = []
     for name in sorted(_example_names() - fields):
-        if name in _READ_BY_NOTHING:
+        # SAVED_MODEL_<n>_...: read by the shape of its name, since there may be any number.
+        if name in _READ_BY_NOTHING or saved_models._KEY.match(name):
             continue
         if name not in corpus:
             unread.append(name)

@@ -39,6 +39,8 @@ def test_how_to_get_a_file_is_about_the_assistant():
         "Do you control the lifts?",
         "What capabilities do you have?",
         "Are you able to play music to one room?",
+        "Can the building generate a dashboard for the directors?",
+        "does the system offer an energy dashboard",
     ],
 )
 def test_a_question_about_what_it_can_do_is_known(text):
@@ -69,6 +71,9 @@ def test_a_question_about_what_it_can_do_is_known(text):
         # About the place, not about the assistant.
         "Does it feel crowded on floor 7?",
         "Does it open at the weekend?",
+        # Of something, so it is an order for it.
+        "Can the system create a dashboard of the energy use of floor 7?",
+        "Can you generate a report on energy?",
     ],
 )
 def test_a_reading_a_record_or_an_order_is_not(text):
@@ -153,3 +158,11 @@ def test_rules_that_cannot_be_read_are_not_said_to_be_none(monkeypatch):
     monkeypatch.setattr(abilities, "_rules", broken)
     got = asyncio.run(abilities.look(SimpleNamespace(_map=_map, building_id="bx")))
     assert got["status"] == "ok" and "warnings" not in got
+
+
+def test_a_dashboard_is_asked_of_the_assistant_and_not_looked_for_in_a_manual(monkeypatch):
+    """Told that nothing about it is on record, by something that draws charts when asked."""
+    from orchestrator.services.agent import first_attempt
+
+    assert not first_attempt._for_a_lane_that_makes_it("Can the building produce a dashboard?")
+    assert any("dashboard" in said for said in _look(monkeypatch, ["co2"])["it_cannot"])

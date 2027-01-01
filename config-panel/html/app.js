@@ -152,7 +152,6 @@ function switchTab(tab) {
   $("page-sub").textContent = TAB_META[tab][1];
   if (tab === "overview") loadOverview();
   if (tab === "ask" && !$("ask-suggestions").innerHTML) renderAskSuggestions();
-  if (tab === "ai") loadAiConfig();
   if (tab === "services") loadServices();
   if (tab === "integrations") loadIntegrations();
   if (tab === "settings") loadEnv();
@@ -1306,158 +1305,13 @@ async function askQuestion(q) {
   } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 
-// ── AI & Models tab ──────────────────────────────────────────────────────────
-let aiCfg = null;
+// ── AI & Models tab: models.js ────────────────────────────────────────────────
 // One place that names a provider. The Overview used to call anything that was not local or
 // cloud "OpenAI", which mislabelled a building running on the hosted gateway (BUG-1699).
-const PROVIDER_LABELS = { local: "Local Ollama", hosted: "Hosted gateway (OpenAI-compatible)", cloud: "Ollama Cloud", openai: "OpenAI" };
+const PROVIDER_LABELS = { local: "Ollama", hosted: "Model server", cloud: "Ollama Cloud", openai: "OpenAI" };
 const providerLabel = (p) => PROVIDER_LABELS[p] || String(p || "unknown");
 function providerModel(d) {
   return { local: d.ollama_model, hosted: d.hosted_llm_model, cloud: d.ollama_cloud_model, openai: d.openai_model }[d.model_provider] || "";
-}
-async function loadAiConfig() {
-  if (!state.token) { $("ai-body").innerHTML = '<p class="hint">Sign in as admin to view.</p>'; return; }
-  try {
-    const { body } = await api("/api/v1/admin/ai-config");
-    const runs = body.data || {}, saved = runs.saved || {};
-    aiCfg = { ...runs, ...saved };
-    renderAiConfig();
-    if (Object.keys(saved).length) {
-      showRecreateNotice(`Saved and waiting for a restart. Until then ${providerLabel(runs.model_provider)} answers.`);
-    }
-  } catch (e) { $("ai-body").innerHTML = `<p class="err">${e.message}</p>`; }
-}
-function renderAiConfig() {
-  const c = aiCfg;
-  const providerRadios = (c.providers || []).map((p) =>
-    `<label class="radio"><input type="radio" name="ai-provider" value="${p}" ${p === c.model_provider ? "checked" : ""}/> ${providerLabel(p)}</label>`).join("");
-  const embLabel = (p) => {
-    if (p === "openai") return `OpenAI${c.embedding_dimension_openai ? ` (${c.embedding_dimension_openai}-d)` : ""}`;
-    const name = c.embedding_model_local ? ` — ${esc(embModelShort(c.embedding_model_local))}` : "";
-    return `Local${name}${c.embedding_dimension_local ? ` (${c.embedding_dimension_local}-d)` : ""}`;
-  };
-  const embRadios = (c.embedding_providers || []).map((p) =>
-    `<label class="radio"><input type="radio" name="ai-emb" value="${p}" ${p === c.embedding_provider ? "checked" : ""}/> ${embLabel(p)}</label>`).join("");
-  const dimSwap = c.embedding_dimension_local && c.embedding_dimension_openai
-    ? ` (${c.embedding_dimension_local} ↔ ${c.embedding_dimension_openai})` : "";
-  $("ai-body").innerHTML = `
-    <div class="ai-card">
-      <h3>LLM provider</h3>
-      <div class="ai-radios">${providerRadios}</div>
-      <div id="ai-provider-fields" class="ai-fields"></div>
-      <div class="ai-actions">
-        <button class="btn small" id="ai-test">Test connection</button>
-        <span class="restart-status" id="ai-test-status"></span>
-      </div>
-    </div>
-    <div class="ai-card">
-      <h3>Embedding backend</h3>
-      <div class="ai-radios">${embRadios}</div>
-      <p class="warn-inline">⚠ Switching the embedding provider changes vector dimensions${dimSwap} and
-        <b>invalidates the existing Qdrant index</b>. Re-index after changing this.</p>
-    </div>
-    <div class="ai-save">
-      <button class="btn primary" id="ai-save">Save to .env</button>
-      <span class="hint">Applies after a restart.</span>
-    </div>`;
-  renderProviderFields(c.model_provider);
-  document.querySelectorAll('input[name="ai-provider"]').forEach((r) =>
-    r.addEventListener("change", () => renderProviderFields(r.value)));
-}
-function renderProviderFields(prov) {
-  const c = aiCfg;
-  const keyChip = (set) => (set ? '<span class="chip ok-chip">set ✓</span>' : '<span class="chip">not set</span>');
-  const keyPh = (set) => (set ? "leave blank to keep current" : "paste key");
-  let html = "";
-  if (prov === "local") {
-    html = `
-      <label>Ollama base URL <input id="ai-ollama-url" value="${esc(c.ollama_base_url || "")}" /></label>
-      <label>Model
-        <span class="model-row">
-          <input id="ai-ollama-model" list="ai-model-list" value="${esc(c.ollama_model || "")}" />
-          <button class="btn ghost small" id="ai-fetch-models" type="button">Fetch installed</button>
-        </span>
-      </label>
-      <datalist id="ai-model-list"></datalist>`;
-  } else if (prov === "hosted") {
-    html = `
-      <label>Gateway base URL <input id="ai-hosted-url" value="${esc(c.hosted_llm_base_url || "")}" placeholder="https://gateway.example.org/v1" /></label>
-      <label>Model
-        <span class="model-row">
-          <input id="ai-hosted-model" list="ai-model-list" value="${esc(c.hosted_llm_model || "")}" />
-          <button class="btn ghost small" id="ai-fetch-models" type="button">Fetch served</button>
-        </span>
-      </label>
-      <datalist id="ai-model-list"></datalist>
-      <label>Gateway API key ${keyChip(c.hosted_llm_api_key_set)}
-        <input id="ai-hosted-key" type="password" placeholder="${keyPh(c.hosted_llm_api_key_set)}" /></label>`;
-  } else if (prov === "cloud") {
-    html = `
-      <label>Ollama Cloud base URL <input id="ai-cloud-url" value="${esc(c.ollama_cloud_base_url || "")}" /></label>
-      <label>Model <input id="ai-cloud-model" value="${esc(c.ollama_cloud_model || "")}" /></label>
-      <label>Cloud API key ${keyChip(c.ollama_cloud_api_key_set)}
-        <input id="ai-cloud-key" type="password" placeholder="${keyPh(c.ollama_cloud_api_key_set)}" /></label>`;
-  } else {
-    html = `
-      <label>Model
-        <input id="ai-openai-model" list="ai-model-list" value="${esc(c.openai_model || "")}" />
-      </label>
-      <datalist id="ai-model-list"><option>gpt-4o</option><option>gpt-4o-mini</option><option>gpt-4.1</option><option>gpt-4.1-mini</option></datalist>
-      <label>Fast model <input id="ai-openai-model-fast" value="${esc(c.openai_model_fast || "")}" /></label>
-      <label>OpenAI API key ${keyChip(c.openai_api_key_set)}
-        <input id="ai-openai-key" type="password" placeholder="${keyPh(c.openai_api_key_set)}" /></label>`;
-  }
-  $("ai-provider-fields").innerHTML = html;
-}
-async function testAiProvider() {
-  const prov = document.querySelector('input[name="ai-provider"]:checked')?.value;
-  if (!prov) return;
-  const st = $("ai-test-status");
-  st.innerHTML = `<span class="dot warn"></span>testing…`;
-  const payload = { provider: prov };
-  if (prov === "local" && $("ai-ollama-url")) payload.base_url = $("ai-ollama-url").value.trim();
-  if (prov === "cloud") { if ($("ai-cloud-url")) payload.base_url = $("ai-cloud-url").value.trim(); const k = $("ai-cloud-key")?.value; if (k) payload.api_key = k; }
-  if (prov === "hosted") { if ($("ai-hosted-url")) payload.base_url = $("ai-hosted-url").value.trim(); const k = $("ai-hosted-key")?.value; if (k) payload.api_key = k; }
-  if (prov === "openai") { const k = $("ai-openai-key")?.value; if (k) payload.api_key = k; }
-  try {
-    const { body } = await api("/api/v1/admin/ai-config/test", { method: "POST", body: JSON.stringify(payload) });
-    const d = body.data || {};
-    if (body.success && d.ok) {
-      st.innerHTML = `<span class="dot ok"></span>ok · ${d.latency_ms ?? "?"}ms · ${(d.models || []).length} model(s)`;
-      const dl = $("ai-model-list");
-      if (dl && (d.models || []).length) dl.innerHTML = d.models.map((m) => `<option>${esc(m)}</option>`).join("");
-    } else {
-      st.innerHTML = `<span class="dot bad"></span>${esc((body.error || "unreachable")).slice(0, 90)}`;
-    }
-  } catch (e) { st.innerHTML = `<span class="dot bad"></span>${esc(e.message)}`; }
-}
-async function saveAiConfig() {
-  const prov = document.querySelector('input[name="ai-provider"]:checked')?.value;
-  const emb = document.querySelector('input[name="ai-emb"]:checked')?.value;
-  const changes = { MODEL_PROVIDER: prov, EMBEDDING_PROVIDER: emb };
-  if (prov === "local") {
-    if ($("ai-ollama-url")) changes.OLLAMA_BASE_URL = $("ai-ollama-url").value.trim();
-    if ($("ai-ollama-model")) changes.OLLAMA_MODEL = $("ai-ollama-model").value.trim();
-  } else if (prov === "hosted") {
-    if ($("ai-hosted-url")) changes.HOSTED_LLM_BASE_URL = $("ai-hosted-url").value.trim();
-    if ($("ai-hosted-model")) changes.HOSTED_LLM_MODEL = $("ai-hosted-model").value.trim();
-    const k = $("ai-hosted-key")?.value; if (k) changes.HOSTED_LLM_API_KEY = k;
-  } else if (prov === "cloud") {
-    if ($("ai-cloud-url")) changes.OLLAMA_CLOUD_BASE_URL = $("ai-cloud-url").value.trim();
-    if ($("ai-cloud-model")) changes.OLLAMA_CLOUD_MODEL = $("ai-cloud-model").value.trim();
-    const k = $("ai-cloud-key")?.value; if (k) changes.OLLAMA_CLOUD_API_KEY = k;
-  } else if (prov === "openai") {
-    if ($("ai-openai-model")) changes.OPENAI_MODEL = $("ai-openai-model").value.trim();
-    if ($("ai-openai-model-fast")) changes.OPENAI_MODEL_FAST = $("ai-openai-model-fast").value.trim();
-    const k = $("ai-openai-key")?.value; if (k) changes.OPENAI_API_KEY = k;
-  }
-  try {
-    const { body } = await api("/api/v1/admin/env", { method: "PUT", body: JSON.stringify({ changes }) });
-    if (body.success) {
-      toast("AI config saved to .env", "ok");
-      showRecreateNotice("Provider and model saved. Restart the service to apply them.", body.data.needs_new_containers);
-    } else toast(body.error || "save failed", "err");
-  } catch (e) { toast(e.message, "err"); }
 }
 
 // ── Integrations tab (feeds + notification channels) ─────────────────────────
@@ -1999,8 +1853,6 @@ document.addEventListener("click", (e) => {
   if (gotoEl) switchTab(gotoEl.dataset.goto);
   if (t.dataset.wizard !== undefined) openConnectWizard();
   if (t.dataset.askQ) askQuestion(t.dataset.askQ);
-  if (t.id === "ai-test" || t.id === "ai-fetch-models") testAiProvider();
-  if (t.id === "ai-save") saveAiConfig();
   if (t.dataset.testChannel) testChannel(t.dataset.testChannel);
 });
 document.addEventListener("change", (e) => {
@@ -2024,7 +1876,6 @@ $("enable-all").addEventListener("click", enableAll);
 $("reset-demo").addEventListener("click", resetDemo);
 $("ask-send").addEventListener("click", () => askQuestion());
 $("ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter") askQuestion(); });
-$("ai-refresh").addEventListener("click", loadAiConfig);
 $("int-refresh").addEventListener("click", loadIntegrations);
 $("services-refresh").addEventListener("click", loadServices);
 $("refresh-audit").addEventListener("click", loadAudit);

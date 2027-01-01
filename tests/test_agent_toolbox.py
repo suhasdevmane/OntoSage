@@ -330,6 +330,16 @@ def test_any_room_is_the_building(box, said):
     assert result["status"] == tb.OK and result["highest_room"]["room"] == "Room 7.32"
 
 
+def test_the_newest_readings_of_a_floor_say_when_they_were_taken(box):
+    """ "When was that last measured?" was told that no lookup gives the time."""
+    warm = {"00000001": Newest(22.0, NOW), "00000003": Newest(23.5, NOW)}
+    result = call(box(Reader(newest=warm)), "read_now", place="floor 7", quantity="temperature")
+    assert result["newest_reading_at"] and "oldest_of_these_readings_at" not in result
+    warm["00000001"] = Newest(22.0, NOW - timedelta(hours=5))
+    result = call(box(Reader(newest=warm)), "read_now", place="floor 7", quantity="temperature")
+    assert result["oldest_of_these_readings_at"] < result["newest_reading_at"]
+
+
 def test_a_floor_is_read_as_its_rooms(box):
     reader = Reader(stats={"00000001": stat(20.0), "00000003": stat(24.0)})
     result = call(box(reader), "read_period", place="floor 7", quantity="temperature", **WINDOW)

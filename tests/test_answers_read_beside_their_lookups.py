@@ -106,6 +106,9 @@ def test_a_long_sentence_that_nothing_is_recorded_is_read_as_one(text, nothing):
         ("How does the fan speed here affect air quality?", False),
         ("Why is my office cold?", False),
         ("What is the CO2 level on floor 3?", False),
+        ("How is brick manufactured?", True),
+        ("How is plaster cured before painting?", True),
+        ("How is our energy figure derived?", False),
         ("How do weekends compare to last week?", False),
     ],
 )

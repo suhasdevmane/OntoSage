@@ -61,8 +61,8 @@ cp .env.example .env
 For local development, key settings:
 
 ```bash
-MODEL_PROVIDER=openai         # or local if you have Ollama running
-OPENAI_API_KEY=sk-...
+MODEL_PROVIDER=local          # Ollama on this computer; other models: docs/MODELS.md
+OLLAMA_MODEL=gpt-oss:20b
 
 # These point to Docker containers on localhost
 MYSQL_HOST=localhost

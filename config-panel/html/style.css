@@ -497,7 +497,7 @@ button.ov-tile { width: 100%; font: inherit; color: inherit; text-align: left; c
 .prov-chip { font-size: 11px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--line); font-weight: 600; }
 
 /* ── AI & Models ──────────────────────────────────────────────────────────── */
-.ai-body { display: flex; flex-direction: column; gap: 16px; max-width: 720px; }
+.ai-body { display: flex; flex-direction: column; gap: 16px; max-width: 1080px; }
 .ai-card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; box-shadow: var(--shadow-sm); }
 .ai-card h3 { font-size: 13px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); margin-bottom: 14px; }
 .ai-radios { display: flex; gap: 18px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -507,6 +507,11 @@ button.ov-tile { width: 100%; font: inherit; color: inherit; text-align: left; c
 .ai-fields { display: flex; flex-direction: column; gap: 12px; }
 .ai-fields label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--muted); }
 .ai-fields input { padding: 9px 11px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--input-bg); color: var(--text); font-size: 13.5px; font-family: var(--font-mono); }
+.ai-fields select { padding: 9px 11px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--input-bg); color: var(--text); font-size: 13.5px; }
+.ai-fields label[hidden] { display: none; }
+.mod-steps { list-style: none; padding: 0; margin: 12px 0 8px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.mod-tried p { font-size: 12.5px; margin-top: 8px; }
+#mod-form .ai-card, .mod-search { max-width: 720px; }
 .ai-fields input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
 .model-row { display: flex; gap: 8px; align-items: center; }
 .model-row input { flex: 1; }

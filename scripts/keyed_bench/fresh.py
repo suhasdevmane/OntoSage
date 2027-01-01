@@ -5,6 +5,7 @@
     python -m scripts.keyed_bench.fresh ask --name d1 --tag start      # through the live endpoint
     python -m scripts.keyed_bench.fresh show --name d1 --tag start     # to be read and graded
     python -m scripts.keyed_bench.fresh pack --name held1 --a start --b end --seed 7
+    docker exec ontosage-orchestrator sh -c "cd /app && python -m scripts.keyed_bench.fresh reach --name held5r"
     python -m scripts.keyed_bench.fresh tally --name held1 --grades grades.csv
 
 Sets written by hand for one round and other sets written for the next cannot show that a system
@@ -16,6 +17,11 @@ same person, without seeing an answer, so nobody who changes the system chooses 
 A set whose name begins with ``held`` is asked before and after a round of work and read once, at
 the end: ``show`` refuses it, ``pack`` puts the two answers of a question in a random order, and
 the key to that order is in a file of its own.
+
+A change of which part answers touches few questions, and a plain draw then mostly asks both sides
+the same thing. ``draw --pool`` writes a larger draw to ``pool.jsonl``, and ``reach`` keeps of it
+the questions that ``ONE_ENGINE_ENABLED`` sends elsewhere, by running the reading and the routing of
+each and no more. It prints counts and no question; what it does not keep stays unused.
 """
 
 from __future__ import annotations
@@ -181,7 +187,7 @@ def _write_items(path: Path, items: Iterable[Dict[str, Any]]) -> None:
 
 
 def _draw(args: argparse.Namespace) -> int:
-    path = OUT / args.name / "questions.jsonl"
+    path = OUT / args.name / ("pool.jsonl" if args.pool else "questions.jsonl")
     if path.exists():
         print(f"{path} is drawn already; a second draw would let a choice be made")
         return 2
@@ -228,6 +234,76 @@ def _follow(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _routed(item: Dict[str, Any], orchestrator: Any) -> Dict[str, str]:
+    """How a question is read and who answers it, today and with the one engine; nothing is run."""
+    from orchestrator.services.agent import first_attempt, one_engine
+    from shared.models import ConversationState, Message
+
+    question = item["turns"][0]
+    state = ConversationState(
+        conversation_id=f"rehearsal-kb-{uuid.uuid4().hex[:12]}",
+        title="a scan of the routing",  # a conversation with a name of its own is not named again
+        user_message=question,
+        messages=[Message(role="user", content=question)],
+        intermediate_results={"user_role": "occupant"},
+    )
+    state = await orchestrator._dialogue_node(state)
+    target = orchestrator._route_to_lane(state)
+    lane, bus = str(state.current_intent or ""), state.intermediate_results
+    now, why = first_attempt._wanted_in_its_lanes(lane, target, question, bus, True)
+    code = "" if now else one_engine.decided_by_code(lane, question, bus)
+    return {
+        "lane": lane, "node": str(target), "now": "loop" if now else "lane", "why": why,
+        "then": "loop" if now or not code else "lane", "code": code,
+    }  # fmt: skip
+
+
+async def _scan(folder: Path, at_once: int) -> int:
+    from orchestrator.redis_manager import redis_manager
+    from orchestrator.workflow import WorkflowOrchestrator
+    from shared.config import settings
+
+    settings.AGENT_FIRST_EARLY = False  # the loop itself is not to start
+    await redis_manager.connect()
+    orchestrator = WorkflowOrchestrator(redis_manager=redis_manager)
+    out = folder / "reach.jsonl"
+    done = {r["id"]: r for r in _rows(out)} if out.is_file() else {}
+    left = [x for x in _rows(folder / "pool.jsonl") if x["id"] not in done]
+    ours = asyncio.Semaphore(at_once)
+
+    async def read(item: Dict[str, Any], fh: Any) -> None:
+        async with ours:
+            try:
+                routed = await _routed(item, orchestrator)
+            except (ImportError, NameError, AttributeError, TypeError):
+                raise  # a fault of this script, the same for every question
+            except Exception as exc:
+                print(f"{item['id']}: {type(exc).__name__}")
+                return
+        done[item["id"]] = {**item, **routed}
+        fh.write(json.dumps(done[item["id"]], ensure_ascii=False) + "\n")
+        fh.flush()
+
+    with out.open("a", encoding="utf-8", newline="\n") as fh:
+        await asyncio.gather(*(read(x, fh) for x in left))
+    rows = list(done.values())
+    if not rows:
+        print("no question was read")
+        return 1
+    moved = [r for r in rows if r["now"] != r["then"]]
+    keep = ("id", "kind", "who", "email", "turns")
+    _write_items(folder / "questions.jsonl", [{k: r[k] for k in keep} for r in moved])
+    stay = Counter(r["code"].split(" (")[0] for r in rows if r["then"] == "lane")
+    print(f"{len(rows)} questions read; {sum(r['now'] == 'loop' for r in rows)} are the loop's now")
+    print(f"{len(moved)} move to it: {dict(Counter(r['lane'] for r in moved))}")
+    print(f"{sum(stay.values())} stay with code: {dict(stay)}")
+    return 0
+
+
+def _reach(args: argparse.Namespace) -> int:
+    return asyncio.run(_scan(OUT / args.name, args.at_once))
+
+
 def _ask(args: argparse.Namespace) -> int:
     folder = OUT / args.name
     items = _rows(folder / "questions.jsonl")
@@ -244,6 +320,8 @@ def _ask(args: argparse.Namespace) -> int:
     done = {r["id"] for r in _rows(out)} if out.is_file() else set()
     key, quiet = asking.pipeline_key(), args.name.startswith(HELD)
     asking.flush(args.redis_container, (asking._ROW_CACHE,))
+    if not done:
+        asking.forget_askers(args.redis_container, [x["email"] for x in items])
     with out.open("a", encoding="utf-8", newline="\n") as fh:
         for item in items:
             if f"{item['id']}.{len(item['turns'])}" in done:
@@ -343,13 +421,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sub = ap.add_subparsers(dest="command", required=True)
     parts = {
         name: sub.add_parser(name)
-        for name in ("draw", "follow", "ask", "show", "paths", "pack", "tally")
+        for name in ("draw", "follow", "reach", "ask", "show", "paths", "pack", "tally")
     }
     for part in parts.values():
         part.add_argument("--name", required=True, help="the set, such as d1 or held1")
     parts["draw"].add_argument("--seed", type=int, required=True)
     parts["draw"].add_argument("--singles", type=int, default=30)
     parts["draw"].add_argument("--talks", type=int, default=10)
+    parts["draw"].add_argument("--pool", action="store_true", help="for reach: to pool.jsonl")
+    parts["reach"].add_argument("--at-once", type=int, default=2)
     for name in ("ask", "show", "paths"):
         parts[name].add_argument("--tag", required=True, help="which code or setting answered")
     for name in ("ask", "show"):

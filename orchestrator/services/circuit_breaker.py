@@ -158,6 +158,17 @@ def note_model_reachable() -> None:
     _model_down_until = 0.0
 
 
+#: Monotonic time until which another model is known to answer in the chosen one's place. A reader
+#: is then not told that the language model is down: for them it is not.
+_other_answers_until: float = 0.0
+
+
+def note_another_answers(seconds: float) -> None:
+    """Record that the stand-in answered, or with 0 that it no longer does. Never raises."""
+    global _other_answers_until
+    _other_answers_until = time.monotonic() + float(seconds) if seconds else 0.0
+
+
 def circuit_breaker_for(
     name: str,
     failure_threshold: int = 5,
@@ -204,6 +215,8 @@ def model_is_unavailable() -> bool:
     explaining a failure.
     """
     try:
+        if time.monotonic() < _other_answers_until:
+            return False
         if time.monotonic() < _model_down_until:
             return True  # a provider said so without tripping the breaker (CAVEAT-1459)
         with _registry_lock:

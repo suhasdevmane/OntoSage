@@ -257,6 +257,14 @@ def test_what_only_the_buildings_people_know_is_named(clone):
     listed = about.read_text(encoding="utf-8").replace("    - readings\n", "    - bms\n")
     about.write_text(listed, encoding="utf-8")
     assert left() == ["PG_PASSWORD"]
+    # With a value of its own beside it the building starts: one was said to and did not need to.
+    told = registry.replace("${PG_PASSWORD}", '"${PG_PASSWORD:-its own}"')
+    (folder / "database_registry.yaml").write_text(told, encoding="utf-8")
+    assert left() == []
+    (folder / "database_registry.yaml").write_text(
+        told.replace(":-its own", ":-"), encoding="utf-8"
+    )
+    assert left() == ["PG_PASSWORD"]  # an empty one is none
 
 
 def test_a_building_that_came_with_the_repository_is_used_with_one_command(clone):

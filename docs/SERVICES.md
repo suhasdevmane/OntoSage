@@ -81,17 +81,15 @@ graph LR
 - Coordinates the 22+ intent pipeline across the specialised agents
 - Manages conversation state in Redis (count-bounded, no time-expiry by default) plus long-term `turn_memory` in PostgreSQL
 - Provides OpenAI-compatible `/v1/chat/completions` endpoint for Open WebUI
-- Switches transparently between OpenAI and Ollama based on `MODEL_PROVIDER`
+- Asks the language model chosen on the console's **AI & Models** page, and its stand-in while that one cannot be reached ([MODELS.md](MODELS.md))
 
 ### Key Environment Variables
 
 | Variable | Default | Description |
 |---|---|---|
-| `MODEL_PROVIDER` | `openai` | `openai` \| `local` \| `cloud` |
-| `OPENAI_API_KEY` | — | Required when `MODEL_PROVIDER=openai` |
-| `OPENAI_MODEL` | `gpt-4o-mini` | OpenAI model name |
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | Ollama endpoint |
-| `OLLAMA_MODEL` | `deepseek-r1:32b` | Local model name |
+| `MODEL_PROVIDER` | `local` | `hosted` \| `local` (older: `openai`, `cloud`) |
+| `HOSTED_LLM_BASE_URL`, `HOSTED_LLM_MODEL`, `HOSTED_LLM_API_KEY` | — | The model, for `hosted` |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | `http://host.docker.internal:11434`, `gpt-oss:20b` | The model, for `local` |
 | `REDIS_HOST` | `redis` | Redis hostname |
 | `REDIS_PORT` | `6379` | Redis port |
 | `GRAPHDB_HOST` | `graphdb` | GraphDB hostname |
@@ -591,39 +589,23 @@ The following services run inside the orchestrator process (not separate Docker 
 
 ---
 
-## Ollama (Local LLM — Optional)
+## The Language Model
+
+It is not one of the containers. It runs in Ollama on this computer, on a server of your own, or at a
+hosted service; [MODELS.md](MODELS.md) has all three.
+
+### `model-tunnel` (optional)
 
 | Property | Value |
 |---|---|
-| **Container name** | `ollama-deepseek-r1` |
-| **Port** | `11435` (host) → `11434` (container) |
-| **Image** | `ollama/ollama:latest` |
-| **Profile** | `local-gpu` (not in default stack) |
-| **Health check** | `ollama list` |
+| **Container name** | `model-tunnel` |
+| **Built from** | `model-tunnel/` |
+| **Port** | none on this computer; the other containers use `http://model-tunnel:18100/v1` |
+| **Profile** | `model-tunnel` (`COMPOSE_PROFILES=model-tunnel` in `.env`) |
+| **Health check** | the port answers inside the container |
 
-### Responsibilities
-
-- Serves local LLM inference when `MODEL_PROVIDER=local`
-- Keeps the model loaded in VRAM for 24 hours (`OLLAMA_KEEP_ALIVE=24h`)
-- Provides 100% offline operation — no data leaves the server
-
-### Key Environment Variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `OLLAMA_MODEL` | `deepseek-r1:32b` | Model to serve |
-| `OLLAMA_NUM_CTX` | `4096` | Context window size |
-| `OLLAMA_GPU_LAYERS` | `-1` | GPU layers (-1 = all) |
-| `OLLAMA_NUM_PARALLEL` | `1` | Parallel inference requests |
-| `OLLAMA_KEEP_ALIVE` | `24h` | Model VRAM retention |
-
-### Volume
-
-| Host path | Container path | Purpose |
-|---|---|---|
-| `./volumes/ollama` | `/root/.ollama` | Downloaded model weights |
-
-> **Note:** Ollama requires an NVIDIA GPU with the NVIDIA Container Toolkit installed. See [Deployment Guide](DEPLOYMENT.md) for GPU setup instructions.
+Keeps one port of a model server open through SSH and makes the link again when it breaks. Its settings
+are `MODEL_TUNNEL_TO`, `MODEL_TUNNEL_PORT`, `MODEL_TUNNEL_KEY_FILE` and `MODEL_TUNNEL_HOST_KEY`.
 
 ---
 

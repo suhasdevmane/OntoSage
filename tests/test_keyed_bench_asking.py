@@ -125,3 +125,12 @@ def test_a_streamed_answer_is_read_without_its_panel_and_sent_back_with_it(tmp_p
     assert sent[1] == ["How warm is it?", raw, "And now?"]
     turn = json.loads(out.read_text(encoding="utf-8"))["turns"][0]
     assert turn["answer"] == "It is 21 \u00b0C." and turn["streamed"] and "sent_back" not in turn
+
+
+def test_a_run_forgets_only_what_its_own_askers_left(monkeypatch):
+    """An alert set in one run made the next one answer that it exists already (CAVEAT-2757)."""
+    gone = []
+    monkeypatch.setattr(ask, "flush", lambda box, patterns: gone.extend(patterns) or True)
+    emails = ["occupant01@example.com", "a.person@university.edu", "*@example.com"]
+    assert ask.forget_askers("redis", emails) == ["occupant01"]
+    assert gone == ["user:alert:*:occupant01:*", "user:pref:occupant01:*"]

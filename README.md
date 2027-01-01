@@ -45,10 +45,10 @@ Ask a follow-up — *"and what about humidity there?"* — and it remembers you 
 | **Docker Desktop / Engine + Compose v2** | Every service runs in compose. For the three buildings in this repository, the database with their readings does not (next row) | `docker compose version` |
 | **Python 3.9 or later** | For the scripts that make and switch a building's folder and its settings, the file `.env`. They need no packages | `python --version` |
 | **MySQL on the host, port 3306**, for `bldg1`, `bldg2` and `bldg3` only | Their readings are kept there, and the orchestrator reaches it through `host.docker.internal:3306`. Without it every question about readings returns no rows while the graph answers normally. **A building of your own does not need it**: its readings go into the PostgreSQL that starts with OntoSage, or stay in the database you already have | `mysql -h 127.0.0.1 -P 3306 -e "SHOW DATABASES"` |
-| **A language model, one of these** | The model reads the question and writes the reply; it never does the arithmetic. **Local**: Ollama on the host, port 11434, with `gpt-oss:20b` (about 16 GB of GPU memory keeps it on the GPU; a processor alone is several times slower). **OpenAI** or **Ollama Cloud**: a key. **Any service that speaks the OpenAI protocol**: its address and key | local: `curl -s http://127.0.0.1:11434/api/tags`; any: **AI & Models** in the console, **Test connection** |
+| **A language model, one of these** | The model reads the question and writes the reply; it never does the arithmetic. **Local**: Ollama on the host, port 11434, with `gpt-oss:20b` (about 16 GB of GPU memory keeps it on the GPU; a processor alone is several times slower). **OpenAI** or **Ollama Cloud**: a key. **Any service that speaks the OpenAI protocol**: its address and key | local: `curl -s http://127.0.0.1:11434/api/tags`; any: **AI & Models** in the console, **Try it** |
 
-**The shared gateway, and what to expect from it.** The hosted gateway is shared and generates a
-few requests at once; the rest queue, so a request can wait minutes before its first word. The
+**A shared model server, and what to expect from it.** One card generates a
+few answers at once; the rest queue, so a request can wait minutes before its first word. The
 workflow deadline is *derived* from the model timeout — a model slower than the deadline cannot
 serve this pipeline, and the system warns at boot when that is the case. When the gateway cannot
 be reached, the answer says exactly that, and says it is not a gap in the building's records,
@@ -74,11 +74,13 @@ held-out answers.
 |---|---|
 | **Unseen real questions**, 60 at a time, hand-read (questions nobody building the system had asked) | **65%** and **68%** of answers acceptable on two independent sets, October 2026. *Acceptable* means a correct answer, or an honest decline that is itself correct |
 | **Unseen questions, December 2026**: two versions of the code answer the same new questions, and the answers are graded blind, side by side, by one person (the developer) | Round 3 of the work: 62% good before and **76%** after (110 turns, p = 0.005). Round 4: 67% before and 60% after on one set (88 turns, p = 0.33), 56% before and **64%** after on another (50 questions, p = 0.22). So round 3 raised the share of good answers and **round 4 is not shown to have**. *Good* is stricter than *acceptable* above: a right answer with something missing counts as partial |
+| **A stronger model**, 31 December 2026: the same code answers 108 new messages with two models, graded blind | `gpt-oss:20b` 52% good, `qwen3.8:27b` **82%** (41 good only with the second, 8 only with the first, p < 0.0001). `qwen3.8:27b` is the standard model since. Four models were compared: [tasks/MODEL_COMPARISON_2026-12-31.md](./tasks/MODEL_COMPARISON_2026-12-31.md) |
+| **One engine**, 1 January 2027: every question is looked up, whatever it was classified as | No harm found and **no gain shown**: 72 and 71 good of 88 with the setting alone; 77 and 83 of 88 with the faults mended as well (p = 0.11). [tasks/ONE_ENGINE_2027-01-01.md](./tasks/ONE_ENGINE_2027-01-01.md) |
 | **Fabricated figures** in the October sets | **None** across six independent sets of about 60 questions. The compound-question evaluation below then found one fabricated claim in a seventh body of answers; it is logged as an open defect |
 | **Compound, multi-criteria questions** — a pre-registered before/after on 91 held-out questions, version 1 against version 2 | **No statistically significant improvement.** 13.6% → 15.9% acceptable on the 44 answerable real questions (p = 1.00). Full report: [eval/compound/BEFORE_AFTER.md](./eval/compound/BEFORE_AFTER.md) |
 | **Regression gate** — 51 fixed real questions, re-asked against the running system after every change | 51 of 51 behave as recorded (one case is a known quirk of the test harness, not of the system) |
-| **Automated tests**, clean checkout, no building active | 21,255 unit tests pass and none fail (31 December 2026) on the `development` branch; GitHub's CI runs on `main` only |
-| **Speed** | Median 6 to 10 seconds per answer on unseen questions in December, with the model on a server; most answers within half a minute, the longest about a minute. With the model on a laptop it was several times slower |
+| **Automated tests**, clean checkout, no building active | 21,620 unit tests pass and none fail (1 January 2027) on the `development` branch; GitHub's CI runs on `main` only |
+| **Speed** | With `qwen3.8:27b` on a server and one person asking: median 13 to 16 seconds per answer on unseen questions, nine of ten within about 35 seconds, the longest a minute and a half. `gpt-oss:20b` is quicker (5 seconds against 19 to 29 on twelve open questions) and gives fewer good answers. A model on a laptop is several times slower |
 
 **How to read these.** The two 60-question figures describe the system as a whole on questions it
 had not been tuned on; the earlier sets that *were* fixed against read higher and are not quoted.
@@ -162,9 +164,10 @@ commitment, not an accident of implementation:
    different databases: one active building runs MySQL and PostgreSQL side by side, some sensors read
    from each. A new backend technology is a new adapter, nothing more; the registry ships connection
    templates for ~50 stores (MySQL, PostgreSQL, TimescaleDB, MongoDB, InfluxDB, Cassandra, Redis, …).
-10. **Local or API models, independently.** The language model is switchable between a hosted GPU
-    gateway, local Ollama and OpenAI, and the embedding model is chosen separately, so you can run
-    fully offline for privacy or on an API for capability.
+10. **Local or API models, independently.** The language model is chosen in the console: Ollama on the
+    same computer, a model server of your own, or a hosted service with a key, all by one protocol, with
+    a second model standing in when the first cannot be reached ([docs/MODELS.md](./docs/MODELS.md)). The
+    embedding model is chosen separately, so you can run fully offline or on an API.
     The local embedding model (`bge-large-en-v1.5`) is baked into the image and runs offline; its
     vector width and retrieval threshold are read from the model itself, and a boot-time sweep repairs
     any vector store left at a mismatched width — so the model can never silently drift.
@@ -550,7 +553,7 @@ random passwords of its own, and says what is still yours to do. `.env` is ignor
 |---|---|
 | `ADMIN_USERNAME`, `ADMIN_PASSWORD` | Note them: your account for the console; the password opens the chat too |
 | `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE` | Give this account to your MySQL, or put in the one it has already |
-| `MODEL_PROVIDER` | `local` is Ollama. Another model is chosen later in the console, on **AI & Models** |
+| `MODEL_PROVIDER` | `local` is Ollama. Another model is chosen later in the console, on **AI & Models** ([docs/MODELS.md](./docs/MODELS.md)) |
 
 The readings of `bldg1` are not in the repository. [Quick start](https://suhasdevmane.github.io/docs/quickstart/) has the commands that
 prepare MySQL and says how to generate readings to try it with.
@@ -1101,7 +1104,7 @@ routing-decision cache and the compiled-plan cache. The last survives a restart.
 | **Follow-ups that point backwards** | *"The second one"*, *"that report"*, *"the two"*, *"I'm in room X"* and *"how do you know that?"* are resolved from the previous answer before classification |
 | **Honesty fixes found by reading answers** | A total is no longer an average (people per floor); water and room-air temperatures are no longer pooled; a decline about the model is no longer reported as a gap in the data; a sampling note no longer decorates an answer that contains no figure |
 | **One clock** | All stores hold UTC; answers display the building's local time |
-| **Hosted model gateway** | A third provider alongside local and OpenAI, with outage handling that tells the reader what happened |
+| **Any model that speaks the OpenAI protocol** | Set up, tried and changed in the console, with a second one standing in; an outage is told to the reader as one |
 | **Process watchdog** | Memory and event-loop lag are logged every 30 seconds from a separate thread, so a wedged service can be told from an idle one |
 | **Quality gates and measurement discipline** | CI parity with the commit gate; a 51-question regression gate; hand-read held-out sets; pre-registered evaluation with a stated protocol deviation |
 
@@ -1252,8 +1255,8 @@ Measured, current as of October 2026, and not softened.
 | **Multi-criteria questions are only partly reliable** | A question needing a kind-of-room filter *and* a cross-source comparison in one sentence succeeds some of the time. The model's reading of such a sentence varies from one ask to the next. Single-criterion operations are consistent |
 | **One fabricated answer was observed** | In the compound evaluation, an alarm-correlation question was answered with air-quality alarms that the building's records do not contain. It is an open defect. None was found in six hand-read sets of about 60 unseen questions each |
 | **The reference building's own data disagrees with itself in places** | Floors 0–4 are synthetic (see above). Many declared room capacities are physically impossible, live people counts exceed stated capacities in many rooms, and the graph's idea of what some rooms are differs from the architect's drawings. Capacity-based answers inherit all of this |
-| **Speed and concurrency** | Median about 25 seconds, 90th percentile about 45, occasionally minutes. Built for one user at a time; simultaneous users queue |
-| **A model provider is a dependency** | The hosted gateway needs the Cardiff VPN and is shared; local needs a GPU. When the model is unreachable the answer says so |
+| **Speed and concurrency** | Median about 13 to 16 seconds and nine of ten within about 35 seconds, with one person asking. A 24 GB graphics card writes two answers of the standard model at a time, so more people wait. Nothing has been measured under load |
+| **A model provider is a dependency** | A local one needs a graphics card, a hosted one a key and credit. A stand-in takes over when the chosen model cannot be reached; without one the answer says so |
 | **The example buildings need MySQL on the host** | The compose MySQL service is commented out; the orchestrator reaches the host on port 3306. A new building uses the PostgreSQL that starts with OntoSage, or a database of yours |
 | **Redis `FLUSHDB` signs everyone out** | It removes session tokens, so users must log in again. To clear stale answers, delete only the four cache families, never the whole database |
 | **Trial access setting** | For the QA trial every role may draw on every data source. Restore the per-role lists before any other deployment (see [Security & RBAC](#security--rbac)) |

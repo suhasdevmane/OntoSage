@@ -25,7 +25,9 @@ This guide walks you through deploying OntoSage from scratch on a new server or 
 | CUDA | 11.8 | 12.x |
 | NVIDIA Container Toolkit | Latest | Latest |
 
-If you do not have a GPU, use OpenAI mode (`MODEL_PROVIDER=openai`) — it runs on any hardware.
+A card with 16 GB holds `gpt-oss:20b`; `qwen3.8:27b`, which gave the best answers of the models we
+tried, needs 24 GB. Without a card, use a model on another machine or a hosted service with a key: see
+[MODELS.md](MODELS.md).
 
 ---
 
@@ -80,10 +82,7 @@ cp .env.example .env
 Open `.env` in a text editor and set at minimum:
 
 ```bash
-# ── LLM Provider ─────────────────────────────────────────────────────────
-MODEL_PROVIDER=openai           # or: local (requires GPU + Ollama)
-OPENAI_API_KEY=sk-...           # Your OpenAI API key (required if MODEL_PROVIDER=openai)
-OPENAI_MODEL=gpt-4o-mini        # or gpt-4o, gpt-4-turbo
+# The language model is chosen later, in the console (docs/MODELS.md).
 
 # ── Database ──────────────────────────────────────────────────────────────
 MYSQL_ROOT_PASSWORD=changeme
@@ -104,74 +103,22 @@ GRAPHDB_SIMILARITY_INDEX=bldg_index
 
 ---
 
-## Deployment Modes
-
-OntoSage supports two primary deployment modes. Choose based on your infrastructure.
-
-### Mode A: Cloud Mode (OpenAI — Recommended for Getting Started)
-
-No GPU required. Uses OpenAI's API for LLM inference.
-
-**`.env` settings:**
-```bash
-MODEL_PROVIDER=openai
-OPENAI_API_KEY=sk-your-key-here
-OPENAI_MODEL=gpt-4o-mini
-```
-
-**Start the stack:**
-```bash
-docker-compose up -d
-```
-
-This starts all services except Ollama (which requires the `local-gpu` profile).
-
-**Expected startup time:** 2–5 minutes on first run (pulling images). Under 30 seconds on subsequent starts.
-
----
-
-### Mode B: Local GPU Mode (Ollama — Privacy-First)
-
-Runs entirely offline. No data leaves your server. Requires an NVIDIA GPU.
-
-**Prerequisites:**
+## Start the stack
 
 ```bash
-# Install NVIDIA Container Toolkit (Ubuntu)
-distribution=$(. /etc/os-release;echo $ID$VERSION_ID)
-curl -s -L https://nvidia.github.io/libnvidia-container/gpgkey | sudo apt-key add -
-curl -s -L https://nvidia.github.io/libnvidia-container/$distribution/libnvidia-container.list | \
-  sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list
-
-sudo apt-get update
-sudo apt-get install -y nvidia-container-toolkit
-sudo systemctl restart docker
+docker compose up -d
 ```
 
-**Verify GPU is visible to Docker:**
-```bash
-docker run --rm --gpus all nvidia/cuda:12.0-base-ubuntu22.04 nvidia-smi
-```
+**The language model** is a choice of its own and can be changed at any time, in the console on
+**AI & Models**:
 
-**`.env` settings:**
-```bash
-MODEL_PROVIDER=local
-OLLAMA_BASE_URL=http://ollama-deepseek-r1:11434
-OLLAMA_MODEL=deepseek-r1:32b
-OLLAMA_GPU_LAYERS=-1
-```
+| Where the model runs | Data that leaves your network | What it needs |
+|---|---|---|
+| Ollama on this computer | none | a card with 16 GB or more, and `ollama pull gpt-oss:20b` |
+| A server of your own | none | a Linux machine with an NVIDIA card, and [Ollama on it](MODELS.md#run-a-model-on-a-server-of-your-own) |
+| A hosted service (OpenAI, Ollama Cloud, Gemini, Mistral and others) | questions, and what is looked up for them | a key, and credit at the service |
 
-**Start the stack with GPU profile:**
-```bash
-docker-compose --profile local-gpu up -d
-```
-
-**Pull the model (first run only):**
-```bash
-docker exec ollama-deepseek-r1 ollama pull deepseek-r1:32b
-```
-
-> This downloads approximately 20 GB. Use a smaller model like `llama3.2:7b` if disk space is limited.
+[MODELS.md](MODELS.md) has the steps for each, and how the models we tried did.
 
 ---
 
@@ -241,26 +188,11 @@ Open `http://localhost:3000` in your browser.
 
 ---
 
-## Switching LLM Providers
+## Changing the Language Model
 
-You can switch between OpenAI and local Ollama at any time without rebuilding:
-
-```bash
-# Switch to local mode
-./switch-provider.ps1 local     # Windows PowerShell
-# or: set MODEL_PROVIDER=local in .env, then recreate the container
-docker compose up -d orchestrator
-
-# Switch to OpenAI mode
-./switch-provider.ps1 openai    # Windows PowerShell
-# or: set MODEL_PROVIDER=openai in .env, then recreate the container
-docker compose up -d orchestrator
-```
-
-> ⚠️ Use `up -d`, not `restart`. `docker compose restart` reuses the environment
-> captured when the container was created, so an edited `.env` is ignored and the
-> old provider stays live (CAVEAT-178). Verify what actually took effect:
-> `docker compose logs orchestrator | grep "Initialized.*LLM"`.
+In the console, on **AI & Models**: press **Use this one** on another model, then restart the service when
+the page offers it. The earlier model stays on the page, so the way back is the same. See
+[MODELS.md](MODELS.md).
 
 ---
 
@@ -419,18 +351,11 @@ ConnectionRefusedError: Cannot connect to graphdb:7200
 
 Ensure both services are on the same Docker network (`ontobot-agentic`) and GraphDB's health check passes before the orchestrator starts. Add `depends_on` with `condition: service_healthy` if needed.
 
-### Ollama Model Not Loading
+### The Model Does Not Answer
 
-```
-Error: model not found
-```
-
-Pull the model manually:
-
-```bash
-docker exec ollama-deepseek-r1 ollama pull deepseek-r1:32b
-docker-compose restart orchestrator
-```
+Open **AI & Models** in the console and press **Try it** on the model's card. It says which step fails:
+the address, the key, writing, or calling a lookup. For Ollama on this computer, `model not found` means
+that it has not been fetched yet: `ollama pull gpt-oss:20b`.
 
 ### Open WebUI Cannot Connect to Orchestrator
 

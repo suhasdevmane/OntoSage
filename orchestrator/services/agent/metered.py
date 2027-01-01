@@ -29,7 +29,8 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+import statistics
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -151,6 +152,35 @@ def in_each_slice(buckets: Sequence[Any], after: float = 0.0) -> List[Any]:
     return out
 
 
+#: A slice of more readings than this is out by little when it has one too many or too few.
+_FEW_READINGS = 20
+#: So many slices with one too many make an early meter. A single one is a reading that fell late.
+_AN_EARLY_METER = 2
+
+
+def evened(buckets: Sequence[Any], whole: Callable[[int], bool]) -> List[Any]:
+    """A meter's slices, those with one reading more or less than usual given the usual number.
+
+    A meter that sends every quarter of an hour, and a second late each time, puts five readings
+    in one hour and four in the next. The hour with five was a "spike" on all six floors at once,
+    and the others were told as hours "not all of whose readings are there" (31 December 2026).
+    ``whole`` says whether a slice has passed and lies in the period: one that is cut is left.
+
+    A meter that sends a little early has more readings in a day than the usual number for every
+    hour makes. Its hours get the average number then, so that they add up to what it counted:
+    with four for each, the day's average power was above its peak.
+    """
+    counts = [b.n for b in buckets if whole(b.index)]
+    usual = round(statistics.median(counts)) if len(counts) > 2 else 0
+    if not 0 < usual <= _FEW_READINGS:
+        return list(buckets)
+    # One of two is half of them, and no drift: that slice stays one that is read in part.
+    near = {usual, usual + 1, *((usual - 1,) if usual > 2 else ())}
+    early = counts.count(usual + 1) >= _AN_EARLY_METER
+    count = max(usual, statistics.fmean(n for n in counts if n in near)) if early else usual
+    return [replace(b, n=count) if b.n in near and whole(b.index) else b for b in buckets]
+
+
 #: Words that ask how fast, and not how much: "the electric power on Sunday" is in kilowatts.
 _A_RATE_RE = re.compile(r"\b(?:power|demand|load|draw|flow|rate|speed|kw|watts?)\b", re.IGNORECASE)
 
@@ -262,6 +292,20 @@ def share_less(question: str) -> Optional[float]:
     return share if 0 < share < 100 else None
 
 
+def _past_its_end(tariff: Dict[str, Any]) -> Dict[str, Any]:
+    """What a cost has to say beside it when its tariff has ended and has no successor; else {}."""
+    from orchestrator.services.utility_cost import ended_on
+
+    ended = ended_on(tariff)
+    if not ended:
+        return {}
+    return {
+        "tariff_ended": ended,
+        "say_of_the_tariff": f"give the cost, and say in a few words that it is at the last rate on "
+        f"record: that tariff ended on {ended} and no newer one is recorded yet",
+    }
+
+
 async def with_less_use(
     a_day: float,
     unit: str,
@@ -304,11 +348,100 @@ async def with_less_use(
                 "rate_per": tariff["rate_unit"],
                 "tariff": tariff["id"],
                 "note": "at today's tariff, excludes VAT; the standing charge stays the same",
+                **_past_its_end(tariff),
             }
             if got
             else f"no single {utility} tariff on record is in force today, so no money can be given"
         )
     return {"with_less_use": out}
+
+
+async def for_a_coming_period(
+    a_day: float,
+    unit: str,
+    question: str,
+    now: datetime,
+    tz: str,
+    sparql: Optional[Callable[[str], Awaitable[Dict[str, Any]]]],
+    whole_building: bool,
+) -> Dict[str, Any]:
+    """What the coming month, week, quarter or year would cost at the days just read; else {}.
+
+    "What will our electricity cost next month?" was refused with the use, the rate and the days
+    all at hand: the sum of the three was the model's own, and no lookup had given it.
+    """
+    from orchestrator.services import utility_cost as uc
+    from orchestrator.services.agent import tariffs
+    from orchestrator.services.requested_interval import to_local
+
+    ahead = tariffs.coming(question, to_local(now, tz))
+    utility = uc.utility_for(None, unit)
+    if not ahead or sparql is None or not utility or not uc.asks_for_cost(question):
+        return {}
+    name, first, last = ahead
+    rows = ((await sparql(uc.TARIFF_QUERY)) or {}).get("results", {}).get("bindings", [])
+    tariff = uc.pick_tariff(
+        rows,
+        utility,
+        datetime(first.year, first.month, first.day),
+        datetime(last.year, last.month, last.day),
+    )
+    days = (last - first).days + 1
+    got = uc.cost_of(a_day * days, unit, days, tariff) if tariff else None
+    if got is None:
+        return {"estimate_ahead": f"no single {utility} tariff on record can be used for {name}"}
+    return {
+        "estimate_ahead": {
+            "for": f"{name}, {first} to {last}",
+            "days": days,
+            "amount": round(a_day * days),
+            "unit": unit,
+            "cost": round(got["total"] if whole_building else got["energy_cost"]),
+            "currency": tariff["currency"],
+            "rate": tariff["rate"],
+            "rate_per": tariff["rate_unit"],
+            "tariff": tariff["id"],
+            "read_first": "answer with this cost and say that it is an estimate, as if every day "
+            "were like the average day of the period read here; closures, weather and how full the "
+            "building is will change it. It excludes VAT",
+            **_past_its_end(tariff),
+        }
+    }
+
+
+async def priced_each(
+    rows: Sequence[Dict[str, Any]],
+    unit: str,
+    question: str,
+    window: Tuple[datetime, datetime],
+    tz: str,
+    sparql: Optional[Callable[[str], Awaitable[Dict[str, Any]]]],
+) -> Dict[str, Any]:
+    """Gives each ranked amount its cost when the question asks that, and says at which rate."""
+    from orchestrator.services import utility_cost as uc
+    from orchestrator.services.requested_interval import to_local
+
+    utility = uc.utility_for(None, unit)
+    if sparql is None or not utility or kind_of(unit) not in AMOUNTS:
+        return {}
+    if not uc.asks_for_cost(question):
+        return {}
+    held = ((await sparql(uc.TARIFF_QUERY)) or {}).get("results", {}).get("bindings", [])
+    tariff = uc.pick_tariff(held, utility, *(to_local(t, tz) for t in window))
+    if not tariff or not uc.cost_of(1.0, unit, 0, tariff):
+        return {"cost_of_each": f"no single {utility} tariff on record covers this whole period"}
+    for row in rows:
+        row["cost"] = round(uc.cost_of(float(row["value"]), unit, 0, tariff)["energy_cost"], 2)
+    return {
+        "cost_of_each": {
+            "currency": tariff["currency"],
+            "rate": tariff["rate"],
+            "rate_per": tariff["rate_unit"],
+            "tariff": tariff["id"],
+            "note": f"{utility} only, excludes VAT and the building's standing charge",
+            **_past_its_end(tariff),
+        }
+    }
 
 
 async def priced(
@@ -351,6 +484,7 @@ async def priced(
                 "rate_per": tariff["rate_unit"],
                 "standing_charge_included": round(got["standing"], 2) if whole_building else 0,
                 "note": "excludes VAT",
+                **_past_its_end(tariff),
             }
             if 0 < amount.covered < 0.95:
                 # Told to give the cost of a day as well, the model divided by itself, and a

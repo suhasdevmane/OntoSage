@@ -58,6 +58,7 @@ from . import (
 )
 from . import loop as agent_loop
 from . import (
+    one_engine,
     one_sentence,
     one_use,
     open_days,
@@ -70,6 +71,7 @@ from . import (
     savings,
     second_attempt,
     spikes,
+    tariffs,
     upstairs,
     wasted,
     way_out,
@@ -151,10 +153,11 @@ _MAKES_SOMETHING_RE = re.compile(
 )
 
 
-#: "What does the building report on?" asks what it reports, and orders no report.
+#: "What does the building report on?" asks what it reports, and orders no report. "I need to report
+#: something: who do I get in touch with?" has something to tell, and got one line of a manual.
 _REPORTS_AS_A_VERB_RE = re.compile(
     r"\b(?:do(?:es)?\s+(?:[\w-]+\s+){1,4}?|(?:sensors?|systems?|buildings?|meters?|they|it)\s+)"
-    r"reports?\s+(?:on|about|for|of)\b",
+    r"reports?\s+(?:on|about|for|of)\b|\bto\s+report\s+(?!on\b|about\b|back\b|to\b)(?=\w)",
     re.IGNORECASE,
 )
 
@@ -171,6 +174,8 @@ def _for_a_lane_that_makes_it(question: str) -> bool:
     """Whether something is asked for that neither a lookup nor ``drawn`` makes."""
     if abilities.whether_it_makes_them(question):
         return False
+    if drawn.TO_BE_INSTALLED_RE.search(question or ""):
+        return False  # "do I need to download something to use this?" asks for no file
     return _makes_something(question) and not drawn.asked(question)
 
 
@@ -2536,6 +2541,9 @@ def lookups_known(
     running_cost = _what_a_use_costs(question)
     if running_cost:
         return running_cost
+    supply = tariffs.lookups(full or question, _on_the_clock_here())
+    if supply:
+        return supply
     spent = _WHAT_WAS_SPENT_RE.search(question or "")
     if spent and not re.search(r"\b(?:time|long|hours?|minutes?)\b", question, re.IGNORECASE):
         on = str(spent.group("on") or "").strip()
@@ -4099,6 +4107,24 @@ def _found_by_the_search(question: str, attempt: Dict[str, Any]) -> Dict[str, An
     return {**attempt, "reason": why, "kind": {"kind": "answered", "established": True, "why": why}}
 
 
+#: "The building's records don't cover the difference between a load-bearing wall and a partition".
+_THE_RECORDS_LACK_RE = re.compile(
+    r"\brecords?\s+(?:here\s+)?(?:do|does)(?:n['\u2019]t|\s+not)\s+(?:cover|hold|state|give|say|explain|"
+    r"define|describe|contain|mention|include|record|address|compare)\b",
+    re.IGNORECASE,
+)
+
+
+def _holds_nothing_on_it(text: str) -> bool:
+    """Whether an answer to a general question opens by saying that the records lack it.
+
+    Wider than ``_says_not_recorded``, which also decides about questions of this building, whose
+    answer goes on after such a sentence with what is recorded.
+    """
+    first = " ".join(re.split(r"(?<=[.!?])\s+", str(text or "").strip())[:1])
+    return agent_loop._says_not_recorded(text) or bool(_THE_RECORDS_LACK_RE.search(first))
+
+
 def _only_from_the_building(question: str, attempt: Dict[str, Any], lane: str) -> Dict[str, Any]:
     """An answer to a general question kept only when it says what the lookups returned.
 
@@ -4125,7 +4151,7 @@ def _only_from_the_building(question: str, attempt: Dict[str, Any], lane: str) -
         return attempt
     drawn = _drawn(question, attempt)
     attempt = {**attempt, "drawn_from_the_records": round(drawn, 2)}
-    nothing = agent_loop._says_not_recorded(str(attempt.get("text") or ""))
+    nothing = _holds_nothing_on_it(str(attempt.get("text") or ""))
     if kind == "answered" and drawn >= _DRAWN_FROM_THE_RECORDS and not nothing:
         return attempt
     why = f"a general question, and {drawn:.0%} of the answer's words are in what was looked up"
@@ -4164,7 +4190,8 @@ _HOW_THINGS_ARE_RE = re.compile(
     r"^\W*(?:how\s+(?:much\s+|often\s+|long\s+|quickly\s+|fast\s+)?(?:does|do|can|could|would|might|is|"
     r"are)\b[^?!]{0,90}?\b(?:affect|influence|impact|decrease|change|fall|drop|rise|fade|"
     r"improve|reduce|increase|help|relate|contribute|prevent|benefit|work|differ|save|measured|made|"
-    r"calculated|compare)|why\s+(?:do|does|is|are|should|would)\s|what\s+(?:is|are|causes?|makes?)\s)",
+    r"calculated|compare|seasoned|cured|manufactured|constructed|produced|formed|derived|defined|"
+    r"classified|graded)|why\s+(?:do|does|is|are|should|would)\s|what\s+(?:is|are|causes?|makes?)\s)",
     re.IGNORECASE,
 )
 _SOMEBODY_S_OWN_RE = re.compile(
@@ -4224,7 +4251,7 @@ def _left_to_general_knowledge(question: str, attempt: Dict[str, Any], lane: str
         return attempt
     text = str(attempt.get("text") or "")
     kind = str((attempt.get("kind") or {}).get("kind") or "")
-    nothing = kind == "not_in_model" or agent_loop._says_not_recorded(text)
+    nothing = kind == "not_in_model" or _holds_nothing_on_it(text)
     if attempt.get("accepted") and not nothing and not _A_GENERAL_LIST_RE.search(question):
         return attempt
     if not attempt.get("ran") or kind == "not_permitted":
@@ -4267,7 +4294,10 @@ def _asks_of_a_kind_of_space(question: str) -> bool:
     A model holds rooms, and its texts speak of more: "a green roof on the second-floor terrace"
     stood in one whose gate said that a terrace does not exist. The lookups search both.
     """
-    from orchestrator.services.referent_resolver import KIND_SPACE, detect_typed_referent
+    from orchestrator.services.referent_resolver import (
+        KIND_SPACE,
+        detect_typed_referent,
+    )
 
     named = detect_typed_referent(question or "")
     # The 2 of "CO2 on the terrace" numbers no place.
@@ -4365,6 +4395,16 @@ def wanted(
     lane: str, target: str, question: str, bus: Dict[str, Any], first_turn: bool = False
 ) -> Tuple[bool, str]:
     """(ask the loop first, why or why not), after every routing rule has decided the lane."""
+    ask, why = _wanted_in_its_lanes(lane, target, question, bus, first_turn)
+    if not ask and enabled() and one_engine.takes(lane, _as_it_begins(question), bus):
+        return True, f"a question, and the loop is the one engine ({why})"
+    return ask, why
+
+
+def _wanted_in_its_lanes(
+    lane: str, target: str, question: str, bus: Dict[str, Any], first_turn: bool
+) -> Tuple[bool, str]:
+    """The same for the lanes the loop was given, each by a rule of its own."""
     if not enabled():
         return False, "the loop does not answer first"
     question = _as_it_begins(question)
@@ -4597,7 +4637,10 @@ PERSONAL_KEY = "answer_is_personal"
 
 async def _ranges_of(bus: Dict[str, Any]) -> List[Dict[str, Any]]:
     """What the person asking has saved about their comfort; nothing for a guest."""
-    from orchestrator.services.user_preference_store import get_user_preference_store, identified
+    from orchestrator.services.user_preference_store import (
+        get_user_preference_store,
+        identified,
+    )
 
     user_id = str(bus.get("user_id") or "")
     if not identified(user_id, str(bus.get("user_role") or "")):
@@ -4922,7 +4965,10 @@ _ORDERS_RE = re.compile(
 
 def _for_somebody_to_do(question: str) -> bool:
     """Whether the words order something, or report a fault, a hazard or a complaint."""
-    from orchestrator.services.report_statement import asks_for_somebody, wants_to_find_out
+    from orchestrator.services.report_statement import (
+        asks_for_somebody,
+        wants_to_find_out,
+    )
     from orchestrator.services.semantic_router import SemanticRouter
 
     if _WHO_TO_CONTACT_RE.search(question or "") and not _ORDERS_RE.match(question or ""):
@@ -5076,12 +5122,17 @@ async def answered_alone(state: Any) -> bool:
     The classifier's prompt is long, and run beside the loop it made each of the loop's calls
     take 10 to 12 s instead of 4, for a reading that 15 turns of 15 did not use. So the loop has
     the model to itself for ``ALONE_S`` from its start; after that the two run side by side.
+
+    When the loop is the one engine it has the model until it has ended: a question that no rule
+    claims is the loop's whatever the classifier says, and 7 s of reading beside its last call
+    were 7 s added to it.
     """
     early = _early_of(state)
     if early is None:
         return False
     begun = _BEGUN.get(str(getattr(state, "conversation_id", "") or "_"), 0.0)
-    await asyncio.wait({early}, timeout=max(0.0, ALONE_S - (time.monotonic() - begun)))
+    alone = time_limit_s() if one_engine.enabled() else ALONE_S
+    await asyncio.wait({early}, timeout=max(0.0, alone - (time.monotonic() - begun)))
     return _has_answer(early)
 
 
@@ -5126,6 +5177,7 @@ def keeps_its_answer(lane: str, question: str, bus: Optional[Dict[str, Any]] = N
         or _asks_and_reports_nothing(lane, question)
         or _goes_on_from_its_answer(lane, question, bus or {})
         or _asks_of_the_whole_building(lane, question)
+        or one_engine.takes(lane, question, bus)
     )
     _COUNTS["waited_for_the_reading"] += int(not kept)
     return kept

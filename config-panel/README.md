@@ -25,10 +25,11 @@ building with it in [Set up a new building](https://suhasdevmane.github.io/docs/
 | Ask (test) | `app.js` | `/chat` |
 | Questions & reports | `building.js` | `unanswered`, `reports` |
 | Users & Access | `app.js` | `users`, `role-access` |
-| AI & Models, Settings, Services, Health, Audit | `app.js` | `ai-config`, `env`, `services`, `/health`, `audit` |
+| AI & Models | `models.js` | `models`, `models/names`, `models/check`, `models/use`, `models/stand-in` |
+| Settings, Services, Health, Audit | `app.js` | `env`, `services`, `/health`, `audit` |
 
-The server side of the building pages is `orchestrator/admin_building.py`; of the others,
-`orchestrator/main.py`.
+The server side of the building pages is `orchestrator/admin_building.py`, of AI & Models
+`orchestrator/admin_models.py`, and of the others `orchestrator/main.py`.
 
 ## Signing in
 

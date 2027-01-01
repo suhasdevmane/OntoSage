@@ -32,7 +32,8 @@ READS = frozenset(
 _JUDGES_RE = re.compile(
     r"\b(?:should|supposed|safe(?:ly)?|normal(?:ly)?|unusual(?:ly)?|too|ok(?:ay)?|all\s?right|right|"
     r"acceptable|allowed|within|limits?|range|set\s?points?|target|enough|fine|good|bad|wrong|"
-    r"problem|worr(?:y|ied|ying)|overheat\w*|(?:hott|warm|cold|cool|high|low|dri|damp|loud)i?er|why|"
+    r"problem|issues?|faults?|faulty|healthy|stable|unstable|(?:in)?efficien\w+|"
+    r"worr(?:y|ied|ying)|overheat\w*|(?:hott|warm|cold|cool|high|low|dri|damp|loud)i?er|why|"
     r"running\s+(?:hot|cold|high|low|warm))\b",
     re.IGNORECASE,
 )

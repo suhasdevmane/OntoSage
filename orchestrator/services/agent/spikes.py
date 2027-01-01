@@ -372,4 +372,5 @@ def _figures(buckets: Sequence[Any], amounts: bool, last: int) -> Dict[int, floa
         mean = {b.index: b.mean for b in buckets}
         return {i: v - mean[i - 1] for i, v in mean.items() if i - 1 in mean and i < last}
     usually = statistics.median(b.n for b in buckets)
-    return {b.index: b.mean * b.n for b in buckets if b.index < last or b.n >= usually}
+    even = metered.evened(buckets, lambda i: i < last)
+    return {b.index: b.mean * b.n for b in even if b.index < last or b.n >= usually}

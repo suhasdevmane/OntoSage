@@ -52,6 +52,14 @@ _OF_ANOTHER_LANE_RE = re.compile(
     re.IGNORECASE,
 )
 
+TO_BE_INSTALLED_RE = re.compile(
+    r"\bdownload\s+(?:something|anything|(?:an?|the|your|any|some)\s+(?:\w+\s+)?(?:app|application|"
+    r"software|program(?:me)?|client)s?)\b|"
+    r"\b(?:do|does|will|would|must|should)\s+(?:i|we|you|they|people|visitors|students|staff)\s+"
+    r"(?:(?:need|have)\s+to\s+)?(?:install\s+or\s+)?download(?:\s+it)?\s*[?.!]*$",
+    re.IGNORECASE,
+)
+
 #: What a picture is drawn from, and what a file of readings is written from.
 _OVER_TIME = "read_over_time"
 _READS_A_PLACE = ("read_period", "read_now", "compare_with_usual", "compare")
@@ -209,6 +217,8 @@ def asked(question: str) -> str:
         return ""
     if re.search(r"\b(?:where|how)\b[^.?!]*\bprint", text, re.IGNORECASE):
         return ""  # "where can I print this?" wants a printer
+    if TO_BE_INSTALLED_RE.search(text):
+        return ""  # "do I need to download something?" asks how the assistant is opened
     if _CHART_RE.search(text):
         return CHART
     return FILE if _FILE_RE.search(text) else ""

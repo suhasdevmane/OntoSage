@@ -990,3 +990,41 @@ def test_which_was_higher_is_answered_with_which(asked, said, unsaid):
 )
 def test_the_question_is_not_written_above_its_answer(said, sent):
     assert sa.without_the_question(said, "Which rooms are open?") == sent
+
+
+@pytest.mark.parametrize(
+    "said, held",
+    [
+        (
+            "The two arrays gave 7,516 and 7,515 kWh, so at 0.233 kg CO2e a kWh it is 3,502 kg.",
+            True,
+        ),
+        (
+            "The two arrays gave 7,516 and 7,515 kWh, so at 0.233 kg CO2e a kWh it is 3,902 kg.",
+            False,
+        ),
+        ("The first array gave 7,516 kWh: at 0.233 kg CO2e a kWh that is 1,751 kg.", True),
+        ("The first array gave 7,516 kWh: at 0.233 kg CO2e a kWh, 1,751 kg (\u2248 1.8 t).", True),
+        ("The first array gave 7,516 kWh: at 0.233 kg CO2e a kWh, 1,751 kg (\u2248 2.8 t).", False),
+        # By a factor that the lookups do not hold, and of no emissions at all.
+        ("The first array gave 7,516 kWh: at 0.412 kg CO2e a kWh that is 3,097 kg.", False),
+        ("The first array gave 7,516 kWh, which at 0.233 a unit is 1,751 pounds.", False),
+    ],
+)
+def test_emissions_are_an_energy_by_the_factor_of_the_building(said, held):
+    """The right figure was thrown away as one no lookup gave, with the answer it stood in."""
+    rows = {"status": "ok", "arrays": [{"kwh": 7516.0}, {"kwh": 7515.0}], "kg_per_kwh": 0.233}
+    steps = [{"tool": "read_period", "arguments": {}, "status": "ok", "result": rows}]
+    assert (sa.bind(said, steps, "What emissions did the panels avoid?")["unbound"] == []) is held
+
+
+@pytest.mark.parametrize(
+    "days, held", [(154, True), (155, True), (153, False), (156, False), (11, False)]
+)
+def test_how_long_a_job_has_been_open_is_counted_from_its_date_with_no_year(days, held):
+    """ "30 Jul 14:46 | 154 days" was refused twice, and two minutes of work went with it."""
+    job = {"id": "WO-7", "reported": "2026-07-30T14:46:00", "status": "open"}
+    steps = [{"tool": "query_records", "arguments": {}, "status": "ok", "result": {"rows": [job]}}]
+    said = f"WO-7 is open.\n\n| Job | Reported | Open for |\n|---|---|---|\n| WO-7 | 30 Jul 14:46 | {days} days |"
+    loose = sa.bind(said, steps, "How long has each job been open?", today="2027-01-01")["unbound"]
+    assert (loose == []) is held

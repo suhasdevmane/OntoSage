@@ -6323,6 +6323,16 @@ def _include_building_routes() -> None:
 _include_building_routes()
 
 
+def _include_model_routes() -> None:
+    """The routes of the console's AI & Models page."""
+    from orchestrator import admin_models
+
+    app.include_router(admin_models.router(require_permission, _after_graph_change))
+
+
+_include_model_routes()
+
+
 @app.post("/api/v1/datasources/reset-demo", response_model=APIResponse)
 async def reset_datasources_demo(
     user: UserContext = Depends(require_permission("config:write")),

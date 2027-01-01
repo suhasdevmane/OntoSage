@@ -118,9 +118,9 @@ class Settings(BaseSettings):
     MODEL_PROVIDER: Literal["local", "hosted", "cloud", "openai"] = Field(
         default="hosted",
         description=(
-            "LLM provider: 'local' = laptop GPU via Ollama, "
-            "'hosted' = COMAT GPU gateway (OpenAI-compatible, http://10.98.84.2:8000/v1), "
-            "'cloud' = Ollama Cloud, 'openai' = OpenAI API"
+            "Where the language model runs: 'hosted' = any service that speaks the OpenAI "
+            "protocol (HOSTED_LLM_*), 'local' = Ollama by its own protocol (OLLAMA_*); "
+            "'openai' and 'cloud' are older values that still work. docs/MODELS.md"
         ),
     )
 
@@ -143,19 +143,19 @@ class Settings(BaseSettings):
         ),
     )
 
-    # Hosted GPU gateway (OpenAI-compatible, COMAT server at 10.98.84.2)
+    # Any service that speaks the OpenAI protocol (docs/MODELS.md)
     HOSTED_LLM_BASE_URL: str = Field(
-        default="http://10.98.84.2:8000/v1",
-        description="OpenAI-compatible endpoint for the hosted COMAT GPU gateway",
+        default="",
+        description="Address of the hosted model, OpenAI protocol",
     )
     HOSTED_LLM_API_KEY: str = Field(
         default="",
-        description="API key for the COMAT GPU gateway (see client/.env LLM_API_KEY)",
+        description="Key of the hosted model's service",
         repr=False,
     )
     HOSTED_LLM_MODEL: str = Field(
         default="gpt-oss:20b",
-        description="Model served by the hosted GPU gateway",
+        description="Name of the hosted model at its service",
     )
     # A hosted request waits in the gateway's own queue before generation starts, so the
     # client deadline must outlast that wait, not just one generation (BUG-1191 shape).
@@ -1091,6 +1091,17 @@ class Settings(BaseSettings):
         ),
     )
 
+    ONE_ENGINE_ENABLED: bool = Field(
+        default=False,
+        description=(
+            "With AGENT_FIRST_ENABLED: every question is the tool loop's, whatever lane it was read "
+            "as, and AGENT_FIRST_LANES no longer limits it. Code still decides what is no question: "
+            "an order to a system, a report to file, an alert, a refusal by a privacy or access "
+            "rule, a floor plan, a file, 'this room' with no room named (services/agent/"
+            "one_engine.py). The lane answers when the loop does not. The question is not "
+            "classified beside the loop, and a correction is written without long thought."
+        ),
+    )
     AGENT_FIRST_LANES: str = Field(
         default=(
             "sensor_data,analytics,compare,anomaly,metadata,discovery,register,events,"

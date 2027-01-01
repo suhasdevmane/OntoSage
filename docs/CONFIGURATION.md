@@ -14,90 +14,45 @@ cp .env.example .env
 nano .env
 ```
 
-Required minimum for OpenAI mode:
+The required minimum is the passwords; `scripts/new_building.py` fills them in for a new building:
 ```bash
-MODEL_PROVIDER=openai
-OPENAI_API_KEY=sk-...
 MYSQL_PASSWORD=yourpassword
 POSTGRES_USER_PASSWORD=yourpassword
 ```
 
-Required minimum for local GPU mode:
-```bash
-MODEL_PROVIDER=local
-OLLAMA_MODEL=deepseek-r1:32b
-MYSQL_PASSWORD=yourpassword
-POSTGRES_USER_PASSWORD=yourpassword
-```
+The language model is chosen in the console afterwards, on **AI & Models**. Without a choice, Ollama on
+this computer is asked for `gpt-oss:20b`.
 
 ---
 
-## LLM Provider
+## Language Model
 
-### `MODEL_PROVIDER`
+**[MODELS.md](MODELS.md) is the guide:** how to choose a model in the console, connect a hosted service
+with a key, run one yourself, change back, and how the models we tried did.
 
-Selects the LLM backend for all inference tasks (intent classification, SPARQL generation, code generation, response synthesis).
+| Setting | Default | Description |
+|----------|---------|-------------|
+| `MODEL_PROVIDER` | `local` | `hosted`: any service that speaks the OpenAI protocol. `local`: Ollama's own protocol. `openai` and `cloud` are older values and still work |
+| `HOSTED_LLM_BASE_URL`, `HOSTED_LLM_MODEL`, `HOSTED_LLM_API_KEY` | | Address, model and key of the hosted model |
+| `HOSTED_LLM_MAX_CONCURRENCY` | `4` | Requests in flight at once: as many as the model's server works on together |
+| `HOSTED_PIPELINE_CONCURRENCY` | `4` | Chat turns at once |
+| `HOSTED_LLM_TIMEOUT_S` | `660` | Longest wait for one request, the queue at the server included |
+| `HOSTED_LLM_MAX_TOKENS` | `4096` | Smallest token budget of a call; hidden reasoning is paid from it |
+| `OLLAMA_BASE_URL` | `http://host.docker.internal:11434` | Where Ollama answers, for `local` |
+| `OLLAMA_MODEL` | `gpt-oss:20b` | Its model |
+| `OLLAMA_NUM_CTX` | `16384` | Tokens it reads at a time; too few cut the list of lookups off |
+| `SAVED_MODEL_<n>_*`, `SAVED_MODEL_STAND_IN` | | The models on the console's page, and the one that stands in |
 
-| Value | Description | Requirements |
-|-------|-------------|-------------|
-| `openai` | OpenAI API | `OPENAI_API_KEY` required |
-| `local` | Ollama running in Docker | NVIDIA GPU + CUDA recommended |
-| `cloud` | Ollama Cloud (external) | `OLLAMA_BASE_URL` pointing to remote |
+**A setting changed in the console** counts from the next restart, which the console offers.
 
-Default: `local`
+**A setting changed by hand in `.env`** needs the container made anew:
 
-You can switch providers without rebuilding — edit `.env`, then **recreate** the
-container:
 ```bash
-# 1. set MODEL_PROVIDER=openai in .env
 docker compose up -d orchestrator      # NOT `restart`
 ```
 
-> ⚠️ **`docker compose restart` does not re-read `.env`** (CAVEAT-178, verified
-> 2026-08-18). Compose injects `env_file` values into the container environment
-> when the container is *created*; a restart reuses that environment, and the
-> process env wins over the mounted `.env` file. The old value therefore stays
-> live and the change silently does nothing. Likewise, a shell prefix such as
-> `MODEL_PROVIDER=openai docker compose restart …` sets the variable for the
-> *compose CLI*, not inside the container. Always `up -d` after an `.env` edit.
-
----
-
-### OpenAI Settings
-
-Used when `MODEL_PROVIDER=openai`.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `OPENAI_API_KEY` | — | **Required.** Your OpenAI API key (starts with `sk-`) |
-| `OPENAI_MODEL` | `gpt-4-turbo-preview` | Model for LLM inference. Options: `gpt-4o`, `gpt-4o-mini`, `gpt-4-turbo`, `gpt-3.5-turbo` |
-| `OPENAI_TEMPERATURE` | `0.1` | Sampling temperature (0.0 = deterministic, 1.0 = creative). Keep at 0.0–0.2 for SPARQL generation |
-| `OPENAI_RETRY_DELAY_S` | `20` | Seconds to wait between retries on rate limit (429) errors |
-| `EMBEDDING_MODEL_OPENAI` | `text-embedding-3-small` | Embedding model for RAG. Options: `text-embedding-3-large`, `text-embedding-ada-002` |
-| `EMBEDDING_DIMENSION_OPENAI` | `1536` | Dimension of embedding vectors (must match model) |
-
----
-
-### Local Ollama Settings
-
-Used when `MODEL_PROVIDER=local`.
-
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `OLLAMA_BASE_URL` | `http://ollama:11434` | Internal Docker URL for the Ollama service |
-| `OLLAMA_MODEL` | `deepseek-r1:32b` | Model to use for inference. Pull with `docker exec ollama ollama pull <model>` |
-| `OLLAMA_GPU_LAYERS` | `-1` | Number of layers to offload to GPU. `-1` = all layers on GPU. `0` = CPU only |
-| `OLLAMA_NUM_CTX` | `8192` | Context window size (tokens). Larger = more conversation history but slower |
-| `OLLAMA_KEEP_ALIVE` | `5m` | How long to keep the model loaded after last request. `0` = unload immediately |
-
-**Recommended models by VRAM:**
-
-| VRAM | Recommended Model | Quality |
-|------|-------------------|---------|
-| 8 GB | `llama3.2:7b` or `mistral:7b` | Good |
-| 16 GB | `llama3.1:13b` or `deepseek-r1:14b` | Very Good |
-| 24 GB | `deepseek-r1:32b` | Excellent |
-| 48 GB+ | `llama3.1:70b` | Best |
+> `docker compose restart` does not read `.env` again (CAVEAT-178): a container is given its settings when
+> it is made. The same holds for a variable typed before the command.
 
 ---
 

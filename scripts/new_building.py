@@ -47,8 +47,11 @@ _OUR_OWN = ("POSTGRES_USER_PASSWORD", "GRAPHDB_PASSWORD", "SECRET_KEY", "WEBUI_S
 _CHAT_ADMIN = "admin@ontosage.local"
 #: Which language model answers, and how it is reached: the same for every building on a computer.
 _MODEL_SERVICE = re.compile(
-    r"(?:MODEL_PROVIDER|(?:HOSTED_LLM|OPENAI|OLLAMA)_(?:\w+_)?(?:KEY|URL|MODEL|MODEL_FAST))"
+    r"(?:MODEL_PROVIDER|(?:HOSTED_LLM|OPENAI|OLLAMA)_(?:\w+_)?(?:KEY|URL|MODEL|MODEL_FAST)"
+    r"|HOSTED_(?:LLM_MAX|PIPELINE)_CONCURRENCY|SAVED_MODEL_\w+|MODEL_TUNNEL_\w+)"
 )
+#: The part of the compose file that reaches a model server through SSH; it starts when it is named.
+_TUNNEL = "model-tunnel"
 #: Shared by every building and needed to know that a Conference_Room is a Room.
 _SCHEMAS = ("Brick_v1.4.ttl", "Brick+extensions.ttl")
 _PUBLISHER = "  data-publisher:\n"
@@ -137,7 +140,10 @@ def _model_service(root: Path) -> Tuple[str, Dict[str, str]]:
         provider = held.get("MODEL_PROVIDER", "")
         key = KEY_OF.get(provider)
         if provider and (key is None or held.get(key, "") not in ("", shipped.get(key, ""))):
-            return path.name, {k: v for k, v in held.items() if _MODEL_SERVICE.fullmatch(k) and v}
+            taken = {k: v for k, v in held.items() if _MODEL_SERVICE.fullmatch(k) and v}
+            if _TUNNEL in held.get("COMPOSE_PROFILES", ""):
+                taken["COMPOSE_PROFILES"] = _TUNNEL  # and no other part that building starts
+            return path.name, taken
     return "", {"MODEL_PROVIDER": "local"}
 
 

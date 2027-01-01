@@ -1,0 +1,15 @@
+# The rooms in which six items of plant stand. The asset engineering register
+# (documents/asset_engineering_register.md, AEP records, verified on site 2026-06-08) gives the
+# room of each, and the model had none, so "which floor is the main meter on?" was answered "on no
+# floor" (31 December 2026). Where a thing stands is not what it serves: the meters and the panel
+# serve the whole building.
+
+@prefix brick: <https://brickschema.org/schema/Brick#> .
+@prefix bldg:  <http://abacwsbuilding.cardiff.ac.uk/abacws#> .
+
+bldg:Building_Electrical_Meter brick:hasLocation bldg:Room0.08 .
+bldg:Battery_Storage_1         brick:hasLocation bldg:Room0.08 .
+bldg:Building_Water_Meter      brick:hasLocation bldg:Room0.07 .
+bldg:Emergency_Generator_1     brick:hasLocation bldg:Room0.07 .
+bldg:Pump_Chilled_1            brick:hasLocation bldg:Room0.04 .
+bldg:Fire_Alarm_Control_Panel  brick:hasLocation bldg:Room0.10 .

@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 from orchestrator.services import live_progress
 from shared.utils import get_logger
 
+from . import one_engine
 from .toolbox import (
     ABOUT_THE_BUILDING,
     AMBIGUOUS,
@@ -46,6 +47,9 @@ from .toolbox import (
 logger = get_logger(__name__)
 
 MAX_TOOL_CALLS = 6
+#: How many more are made when they were asked for together. "The air quality on the lab floors?" was
+#: read for three floors of five: the other two stood in the same message, past the sixth call.
+MORE_AT_ONCE = 4
 #: How often the model may ask again for what it already has before it is asked for its answer.
 MOST_REPEATED = 2
 TIME_LIMIT_S = 240.0
@@ -71,6 +75,21 @@ _AGAIN_TEMPERATURE = 0.4
 _NOTHING_RAN = (
     "That is not an answer yet: your call did not run, so nothing has been looked up. Read its "
     "error, correct the arguments and make the call again."
+)
+#: "I'll check the records for that." and nothing more, from 19 of one model's 108 turns: a remark on
+#: what comes next, taken for the answer because it came with no call (BUG-2756).
+_SAYS_WHAT_IT_WILL_DO_RE = re.compile(
+    r"^\W*(?:(?:ok(?:ay)?|sure|right|certainly|of\s+course|now|next|first)\W+)*"
+    r"(?:i\s*(?:['\u2019]ll|\s+will|['\u2019]m\s+going\s+to|\s+am\s+going\s+to|\s+need\s+to|\s+should)|"
+    r"let\s+me|let['\u2019]s)\s+(?:(?:now|first|also|then|just|quickly|try\s+to|go\s+and)\s+)*"
+    r"(?:check|look|search|find|query|read|see|pull|get|fetch|try|retrieve|gather|verify|examine)\b"
+    r"(?!.*\d)[^?]*$",
+    re.IGNORECASE | re.DOTALL,
+)
+_MOST_WORDS_OF_A_REMARK = 40
+_THEN_DO_IT = (
+    "That says what you are about to do and answers nothing. Make the lookup now, or answer the "
+    "question from the results above."
 )
 _ANSWER_NOW = (
     "No more lookups are possible. Answer the question now from the results above, in plain "
@@ -113,14 +132,31 @@ _ITS_HEADING_RE = re.compile(
     r"(?:\s+to\s+[\"\u201c\u2018'][^\n]*[\"\u201d\u2019'])?[ \t*_]*:[ \t*_]*\n+",
     re.IGNORECASE,
 )
+#: "Here's the corrected answer:", "I need to correct my earlier answer.": said to the person, who
+#: was given no other.
+_ITS_OPENING_RE = re.compile(
+    r"\A\W*(?:"
+    r"(?:here(?:\s+is|['\u2019]s)|this\s+is)\s+(?:the|my|a)\s+"
+    r"(?:(?:corrected|revised|updated|full|whole|complete|final|new)[\s,]+(?:and\s+)?)+"
+    r"(?:answer|reply|version)|"
+    r"(?:i\s+(?:need|have|want)\s+to|i\s+must|i\s+should|let\s+me)\s+(?:correct|revise|fix)\s+"
+    r"(?:my|the|that)\s+(?:(?:earlier|previous|first|last|draft)\s+)?(?:answer|reply|draft)"
+    r")[ \t*_]*[:.!\u2013\u2014-]+[ \t*_]*\n*",
+    re.IGNORECASE,
+)
 
 
-def the_answer_alone(text: str) -> str:
-    """A corrected answer without the draft that it quotes, and without its heading.
+def the_answer_alone(text: str, first_turn: bool = True) -> str:
+    """A corrected answer without the draft that it quotes, its heading and what it says of itself.
 
     "Is there wheelchair access anywhere?" began "The draft answer was:", with the draft below it.
+    Later in a conversation "my earlier answer" may be one that the person has read, and it stays.
     """
     alone = _ITS_HEADING_RE.sub("", _ITS_DRAFT_RE.sub("", text or "", count=1), count=1).strip()
+    opening = _ITS_OPENING_RE.match(alone)
+    if opening and (first_turn or opening.group(0).lstrip("*_# ").lower().startswith("here")):
+        rest = alone[opening.end() :].lstrip()
+        alone = rest[:1].upper() + rest[1:]
     return alone or text
 
 
@@ -265,6 +301,12 @@ def _is_only_a_call(reply: Optional[Dict[str, Any]]) -> bool:
     if not reply or reply.get("tool_calls"):
         return False
     return bool(re.match(r'\s*(?:```\w*\s*)?[{\[]\s*["{}]', str(reply.get("content") or "")))
+
+
+def _only_says_what_it_will_do(text: str) -> bool:
+    """Whether a reply that came without a call only announces one."""
+    short = 0 < len((text or "").split()) <= _MOST_WORDS_OF_A_REMARK
+    return short and bool(_SAYS_WHAT_IT_WILL_DO_RE.match(text))
 
 
 _CHECKS_FAILED: Counter = Counter()
@@ -542,12 +584,16 @@ async def answer(
 
     #: Whether a call of this turn has already thought past its limit.
     cut_short = False
+    #: Whether the model has been told that a remark on its next step is no answer.
+    remarked = False
 
     async def _ask(force: bool, **how: Any) -> Optional[Dict[str, Any]]:
         nonlocal model_calls, error, slowest, cut_short
         model_calls += 1
         begun_at = time.monotonic()
-        if cut_short:
+        # To put one sentence right takes no long thought. Asked as the first draft was, a model
+        # thought up to its limit over it, was stopped, and was asked again: 25 s of a 44 s turn.
+        if cut_short or (objection and one_engine.enabled()):
             how["think_less"] = True
         try:
             reply = await generate(messages, offered, force_answer=force, **how)
@@ -671,6 +717,12 @@ async def answer(
         calls = reply.get("tool_calls") or []
         if not calls or force:
             text = str(reply.get("content") or "").strip() or (text if objection else "")
+            if not (remarked or force) and _only_says_what_it_will_do(text):
+                remarked = True
+                must_look = not steps
+                messages.append({"role": "assistant", "content": text})
+                messages.append({"role": "user", "content": _THEN_DO_IT})
+                continue
             if steps and not told and not force and steps[-1]["status"] == BAD_ARGUMENTS:
                 if not any(s["status"] in ABOUT_THE_BUILDING for s in steps):
                     told = True
@@ -762,6 +814,8 @@ async def answer(
         messages.append(
             {"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls}
         )
+        in_time = time.monotonic() - started < 0.5 * time_limit_s
+        most = max_tool_calls + (MORE_AT_ONCE if in_time and len(steps) < max_tool_calls else 0)
         for call in calls:
             fn = call.get("function") or {}
             name = str(fn.get("name") or "")
@@ -773,7 +827,7 @@ async def answer(
                     "status": BAD_ARGUMENTS,
                     "error": "the arguments were not a JSON object",
                 }
-            elif len(steps) >= max_tool_calls:
+            elif len(steps) >= most:
                 result = {
                     "status": FAILED,
                     "error": "call limit reached; answer from the results above",
@@ -801,7 +855,7 @@ async def answer(
             messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": shown})
 
     if objection or first_draft:
-        text = the_answer_alone(text)
+        text = the_answer_alone(text, first_turn=not history)
     if first_draft and (
         outcome != ANSWERED or not text or (check and _checked(check, text, steps))
     ):

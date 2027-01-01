@@ -19,9 +19,11 @@ _**Synthetic demonstration record** — fictional history, not a real compliance
 ## How cost is computed
 
 A cost answer is metered consumption multiplied by the unit rate **of the tariff in force
-for that period**, plus the standing charge for the days covered. Where no tariff covers a
-period, no cost is stated — an assumed rate produces a confident wrong number, and the
-previous year's rate is not this year's.
+for that period**, plus the standing charge for the days covered.
+
+The newest tariff of a supply stays in use until the next one is entered here. A cost worked
+out after its end date says that it is at the last rate on record, and when that rate ended.
+Enter the new rates as soon as they are known: the costs change with them.
 
 Rates are shown per kWh for electricity and gas, and per cubic metre for water. All
 rates exclude VAT.

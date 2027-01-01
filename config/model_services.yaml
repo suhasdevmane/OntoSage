@@ -1,0 +1,86 @@
+# The services a language model can be taken from, as the AI & Models page of the console lists them.
+#
+# OntoSage talks to every one of them in the same way: the chat completions protocol that OpenAI
+# made and the others took over. A new service is a new entry here, and no code.
+#
+#   address     where it answers; "" when the owner has to give it
+#   key         yes: it asks for a key; maybe: only when its owner set one; no: never
+#   key_from    where its key is made
+#   leaves      true when questions and what is looked up to answer them go to another company
+#   tried       true when it has answered for OntoSage as it is now, lookups and all (docs/MODELS.md
+#               says with what result, and what was tried before)
+#   protocol    ollama: Ollama's own way of talking, which lets OntoSage set the context window
+services:
+  - id: own_server
+    name: A model server of your own
+    says: Ollama, vLLM, LM Studio, llama.cpp, or anything else on a machine of yours that speaks the OpenAI protocol.
+    address: ""
+    example: http://model-server:8000/v1
+    key: maybe
+    leaves: false
+    tried: true
+  - id: ollama
+    name: Ollama on this computer or in your network
+    says: Free, and nothing leaves the building. Needs a graphics card with room for the model.
+    address: http://host.docker.internal:11434
+    key: "no"
+    leaves: false
+    tried: true
+    protocol: ollama
+  - id: ollama_cloud
+    name: Ollama Cloud
+    says: Open models on Ollama's own servers.
+    address: https://ollama.com/v1
+    key: "yes"
+    key_from: https://ollama.com/settings/keys
+    leaves: true
+    tried: false
+  - id: openai
+    name: OpenAI
+    says: The GPT models.
+    address: https://api.openai.com/v1
+    key: "yes"
+    key_from: https://platform.openai.com/api-keys
+    leaves: true
+    tried: false
+  - id: azure_openai
+    name: Azure OpenAI
+    says: The GPT models in your own Azure account. The model is the name of your deployment.
+    address: ""
+    example: https://YOUR-RESOURCE.openai.azure.com/openai/v1
+    key: "yes"
+    key_from: https://portal.azure.com
+    leaves: true
+    tried: false
+  - id: gemini
+    name: Google Gemini
+    says: The Gemini models.
+    address: https://generativelanguage.googleapis.com/v1beta/openai
+    key: "yes"
+    key_from: https://aistudio.google.com/apikey
+    leaves: true
+    tried: false
+  - id: mistral
+    name: Mistral
+    says: The Mistral models, on servers in Europe.
+    address: https://api.mistral.ai/v1
+    key: "yes"
+    key_from: https://console.mistral.ai/api-keys
+    leaves: true
+    tried: false
+  - id: groq
+    name: Groq
+    says: Open models on very fast servers.
+    address: https://api.groq.com/openai/v1
+    key: "yes"
+    key_from: https://console.groq.com/keys
+    leaves: true
+    tried: false
+  - id: openrouter
+    name: OpenRouter
+    says: One key for the models of many companies, Claude among them.
+    address: https://openrouter.ai/api/v1
+    key: "yes"
+    key_from: https://openrouter.ai/keys
+    leaves: true
+    tried: false

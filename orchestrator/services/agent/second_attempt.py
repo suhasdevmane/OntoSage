@@ -927,14 +927,40 @@ def _as_much_before(iso: str, given: str, days: Set[str]) -> bool:
     return False
 
 
-def _between_dates(raw: str, days: Set[str]) -> bool:
-    """Whether "9 days" is the time between two of the dates the answer rests on."""
+def _between_dates(raw: str, days: Set[str], today: str = "") -> bool:
+    """Whether "9 days" is the time between two of the dates the answer rests on.
+
+    Up to today it may be a day less: what was reported on Monday afternoon has been open for one
+    whole day on Wednesday morning.
+    """
     said = _COUNT_OF_DAYS_RE.match(raw.strip())
     if not said:
         return False
     many = int(said.group(1)) * (7 if said.group(2).lower() == "week" else 1)
     known = sorted(d for d in map(_as_day, days) if d)
-    return any((b - a).days == many for i, a in enumerate(known) for b in known[i + 1 :])
+    now = _as_day(today) if today else None
+    return any(
+        (b - a).days == many or (b == now and (b - a).days - 1 == many > 0)
+        for i, a in enumerate(known)
+        for b in known[i + 1 :]
+    )
+
+
+_DAY_AND_MONTH_RE = re.compile(
+    r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b"
+    r"(?![\s,]+(?:19|20)\d\d)",
+    re.IGNORECASE,
+)
+_MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+
+
+def _without_their_year(answer: str, given: Set[str]) -> Set[str]:
+    """The dates of the lookups that an answer gives with no year: "30 Jul 14:46"."""
+    said = {
+        (_MONTHS.index(m.group(2).lower()) + 1, int(m.group(1)))
+        for m in _DAY_AND_MONTH_RE.finditer(answer or "")
+    }
+    return {iso for iso in given if (d := _as_day(iso)) and (d.month, d.day) in said}
 
 
 def _counts_its_own_list(raw: str, answer: str) -> bool:
@@ -1060,6 +1086,134 @@ def _worked_out(claim: Any, held: Sequence[Any], part: Set[float] = frozenset())
                 [a - b, a] if less or not more else None,
             )
             if any(x and abs(100 * x[0] / x[1] - value) <= slack for x in of):
+                return True
+    return False
+
+
+#: An answer that is about emissions, whose figures may be an energy by a factor.
+_EMISSIONS_RE = re.compile(r"\b(?:co2e?|co\u2082e?|carbon|emissions?|emitted)\b", re.IGNORECASE)
+
+
+def _by_the_carbon_factor(claim: Any, held: Sequence[Any], answer: str) -> bool:
+    """Whether a mass of emissions is a supported energy, or two of them together, by a factor.
+
+    An answer gave two arrays' 7,516 and 7,515 kWh, the building's 0.233 kg for a kWh, and the
+    3,502 kg that follow. All of it was right, and it was thrown away for the 3,502, so the
+    person got a register that does not answer the question.
+    """
+    unit = str(claim.unit or "").lower()
+    if claim.value is None or abs(claim.value) < 10 or not _EMISSIONS_RE.search(answer or ""):
+        return False
+    if unit and not re.match(r"kg|t\b|tonnes?|g\b", unit):
+        return False
+    factors = {abs(c.value) for c in held if 0 < abs(c.value) < 1 and int(c.decimals or 0) >= 2}
+    energies = sorted({abs(c.value) for c in held if abs(c.value) >= 10})[:60]
+    if not factors or not energies:
+        return False
+    slack = 0.5 * 10 ** -int(claim.decimals or 0) + 1e-6
+    sums = energies + [a + b for i, a in enumerate(energies) for b in energies[i:]]
+    # The energies were rounded to be told, so the product may be out by what that leaves.
+    return any(abs(e * f - abs(claim.value)) <= slack + f for f in factors for e in sums)
+
+
+#: A rate of the building's own register, or of a cost that a lookup worked out.
+_RATE_FIELD_RE = re.compile(r"^(?:unitRate|unit_rate|rate)$", re.IGNORECASE)
+
+
+def _at_a_recorded_rate(claim: Any, held: Sequence[Any], rows: Any, answer: str) -> bool:
+    """Whether an amount of money is an amount in the answer times a rate that a lookup gave.
+
+    "A 2 kW heater for five hours uses 10 kWh, which at 0.2847 GBP is 2.85 GBP" was sent back for
+    the 2.85, and the person was told "10 \u00d7 0.2847" and no sum (1 January 2027). Both factors stand
+    in the answer and are checked by themselves, so the reader can do the sum again.
+    """
+    raw = re.escape(str(claim.raw).strip("\u00a3$\u20ac "))
+    if claim.value is None or not raw:
+        return False
+    pence = re.search(rf"(?<![\d.]){raw}\s*\*{{0,2}}\s*(?:p|pence|cents?)\b", answer, re.IGNORECASE)
+    money = pence or re.search(
+        rf"[\u00a3$\u20ac]\s*\*{{0,2}}{raw}(?![\d.]*\d)|(?<![\d.]){raw}\s*\*{{0,2}}\s*"
+        r"(?:GBP|EUR|USD|pounds?|euros?|dollars?)\b",
+        answer,
+        re.IGNORECASE,
+    )
+    if not money:
+        return False
+    rates = set()
+    for field, value in _fields(rows):
+        number = re.match(r"\s*(\d+(?:\.\d+)?)", str(value))
+        if _RATE_FIELD_RE.match(field) and number:
+            rates.add(float(number.group(1)))
+    value = abs(claim.value) / (100 if pence else 1)
+    slack = 0.5 * 10 ** -int(claim.decimals or 0) / (100 if pence else 1) + 1e-9
+    if pence and any(abs(r - value) <= slack for r in rates):
+        return True  # 28.47p is 0.2847 of a pound
+    return any(
+        # The amount was rounded to be told, so the product may be out by what that leaves.
+        abs(abs(c.value) * r - value) <= slack + r * 0.5 * 10 ** -int(c.decimals or 0)
+        for r in rates
+        for c in held
+        if c is not claim and abs(c.value) not in rates
+    )
+
+
+#: A unit, and the one a thousand of which make it.
+_A_THOUSAND_OF = {
+    "t": "kg", "tonne": "kg", "tonnes": "kg", "mwh": "kwh", "kwh": "wh", "mw": "kw", "kw": "w",
+    "m3": "l", "m\u00b3": "l", "km": "m",
+}  # fmt: skip
+_A_LARGER_UNIT_RE = re.compile(
+    r"^\s*\*{0,2}\s*(tonnes?|t|mwh|kwh|mw|kw|m3|m\u00b3|km)(?![\w\u00b2\u00b3])", re.IGNORECASE
+)
+
+
+def _in_a_larger_unit(claim: Any, others: Sequence[Any], answer: str) -> bool:
+    """Whether a figure is another of the answer's said in thousands: "3,502 kg (about 3.5 t)".
+
+    The other figure is checked by itself, so this one adds nothing that could be invented.
+    """
+    if claim.value is None or not claim.decimals:
+        return False
+    unit = str(claim.unit or "").lower()
+    if unit not in _A_THOUSAND_OF:
+        after = answer.split(str(claim.raw), 1)[1:] if claim.raw else []
+        found = _A_LARGER_UNIT_RE.match(after[0]) if after else None
+        ends = re.search(r"(tonnes?|t|mwh|kwh|mw|kw|m3|km)$", str(claim.raw), re.IGNORECASE)
+        unit = (found or ends).group(1).lower() if (found or ends) else ""
+    if unit not in _A_THOUSAND_OF:
+        return False
+    slack = 0.5 * 10 ** -int(claim.decimals) + 1e-9
+    return any(
+        c is not claim
+        and c.value is not None
+        and abs(c.value) >= 100
+        and abs(abs(c.value) / 1000 - abs(claim.value)) <= slack
+        for c in others
+    )
+
+
+_POWER_ASKED_RE = re.compile(
+    r"(?<![\w.])(\d+(?:\.\d+)?)\s*-?\s*(k)?(?:ilo)?w(?:atts?)?\b(?!\s*h(?:ours?)?\b)", re.IGNORECASE
+)
+_TIME_ASKED_RE = re.compile(
+    r"(?<![\w.])(\d+(?:\.\d+)?|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+"
+    r"(hours?|hrs?|minutes?|mins?)\b",
+    re.IGNORECASE,
+)
+
+
+def _power_for_a_time(claim: Any, question: str) -> bool:
+    """Whether an energy is the power times the time that the question itself names."""
+    if claim.value is None or str(claim.unit or "").lower() not in ("kwh", "wh"):
+        return False
+    slack = 0.5 * 10 ** -int(claim.decimals or 0) + 1e-9
+    told = abs(claim.value) / (1000 if str(claim.unit).lower() == "wh" else 1)
+    for power, kilo in _POWER_ASKED_RE.findall(question or ""):
+        kw = float(power) / (1 if kilo else 1000)
+        for length, unit in _TIME_ASKED_RE.findall(question):
+            hours = float(_SO_MANY.get(length.lower()) or length)
+            hours /= 60 if unit.lower().startswith("min") else 1
+            if abs(kw * hours - told) <= slack:
                 return True
     return False
 
@@ -1217,6 +1371,12 @@ def bind(
         # they are the question's period in another form.
         # So do the ranges the person has saved ("within your 22 to 24 °C"): ``stated``.
         figures, clocks = _said_before(f"{question}\n{stated}")
+        # "For five hours", said back as "5 hours".
+        figures |= {
+            float(_SO_MANY[n.lower()])
+            for n, _unit in _TIME_ASKED_RE.findall(question or "")
+            if n.lower() in _SO_MANY
+        }
         # Not escaped: a dash written as \u2013 joins the hour after it ("08:00\u201316:30").
         put = " ".join(
             json.dumps(s.get("arguments") or {}, default=str, ensure_ascii=False) for s in steps
@@ -1237,6 +1397,8 @@ def bind(
         asked_days |= _named_weekdays(question, today or _today())
         said_days = _dates_in(answer) | {today or _today()}
         given = json.dumps(rows, default=str, ensure_ascii=False)
+        # "30 Jul 14:46 | 154 days" for a job reported last July: no year, so no date was seen in it.
+        said_days |= _without_their_year(answer, _dates_in(given))
         # "2026-09-17T13:19:01", copied from a row, was read as the times 19:01 and sent back
         # twice for a 19 that no lookup gave: 106 s for a list of alarms.
         answer = moments_in_words(answer or "")
@@ -1260,7 +1422,7 @@ def bind(
                 )
             return (
                 _repeats(raw, figures, clocks)
-                or _between_dates(raw, said_days)
+                or _between_dates(raw, said_days, today or _today())
                 or _the_coming(raw, answer, given, today or _today())
                 or _counts_its_own_list(raw, answer)
                 or _part_of_a_name(raw, str(claim.sentence), named)
@@ -1268,6 +1430,7 @@ def bind(
                 or raw.strip() in _floors_in(str(claim.sentence)) & floors
                 or _the_year_of_a_month(raw, answer, asked_days | _dates_in(given))
                 or _the_rest_of_a_period(claim, given)
+                or _power_for_a_time(claim, question)
             )
 
         report = cb.analyse(
@@ -1290,7 +1453,13 @@ def bind(
         loose = [
             str(c.raw)
             for c in numeric
-            if (c in unheld and not (_worked_out(c, held) or _cut_short(c, shown)))
+            if (
+                c in unheld
+                and not (_worked_out(c, held) or _cut_short(c, shown))
+                and not _by_the_carbon_factor(c, held, answer)
+                and not _at_a_recorded_rate(c, held, rows, answer)
+                and not _in_a_larger_unit(c, numeric, answer)
+            )
             or (part and c.binding != "bound" and _worked_out(c, held, part))
         ]
         if not _names_a_difference(rows):

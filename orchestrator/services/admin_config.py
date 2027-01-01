@@ -158,17 +158,22 @@ def read_env(path: Optional[Path] = None) -> List[Dict[str, Any]]:
     return out
 
 
+def env_values() -> Dict[str, str]:
+    """Every setting of .env as Docker Compose reads it, secrets too. For the server's own use."""
+    return {
+        m[1]: saved_settings.value_of(m[2])
+        for m in map(_KV_RE.match, _read_env_text().splitlines())
+        if m
+    }
+
+
 def waiting_for_a_restart(names: Dict[str, str], running: Any) -> Dict[str, str]:
     """What is saved in .env and differs from what runs, for a form that shows its own settings.
 
     ``names`` maps the form's field to the setting. A form filled from the running values showed
     the old choice again after a save, and saving it once more took the choice back.
     """
-    held = {
-        m[1]: saved_settings.value_of(m[2])
-        for m in map(_KV_RE.match, _read_env_text().splitlines())
-        if m
-    }
+    held = env_values()
     return {
         field: held[key]
         for field, key in names.items()

@@ -206,9 +206,8 @@ def test_no_parking_price_is_written_into_a_record_document(folder):
     """The same tripwire over the record documents, which is where the registers live.
 
     ``documents/*.md`` are ingested into named graphs and answered from by record id, so a
-    figure typed here is quoted with an owner's name attached to it. The tariff register's own
-    text states the rule this enforces: "Where no tariff covers a period, no cost is stated —
-    an assumed rate produces a confident wrong number."
+    figure typed here is quoted with an owner's name attached to it. A price belongs in the tariff
+    register, with its dates and its supplier, or nowhere.
     """
     docs = folder / "documents"
     if not docs.is_dir():

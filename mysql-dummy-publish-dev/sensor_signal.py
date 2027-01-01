@@ -227,6 +227,76 @@ def shut(when: datetime) -> bool:
     return closed
 
 
+def closed_for_days(when: datetime) -> bool:
+    """Is ``when`` (naive UTC) inside a recorded closure? An ordinary night is not one."""
+    if not _CLOSURES:
+        return False
+    local = _local(when, _CALENDAR_TZ)
+    return any(a <= local < b for a, b in _CLOSURES)
+
+
+#: Where a reading rests while the building is closed for days, as a share of its own range
+#: (CAVEAT-2579). A closure is not a long night: the lights stay off, the windows are shut, nobody
+#: draws water, the heating is set back, and only what is never switched off uses electricity. A
+#: quantity that is not named here does not depend on people (the outdoor air, the mains voltage, a
+#: solar array, humidity) and goes on as it was.
+CLOSED_LEVEL: Dict[str, float] = {
+    "co2_ppm": 0.03,  # the outdoor air
+    "voc": 0.08,
+    "pm25": 0.15,
+    "pm10": 0.15,
+    "pm1": 0.15,
+    "aqi": 0.15,
+    "noise_db": 0.05,
+    "temp_c": 0.05,
+    "kwh": 0.20,  # servers, refrigeration, emergency lighting
+    "standby": 0.02,
+    "water_l": 0.004,  # what the building's meter counts beside the taps: cisterns and plant
+    "flow_lpm": 0.0,
+    "contact": 0.0,  # shut
+    "unused": 0.0,
+}
+#: The share of the brightest daylight that reaches a room whose lights are off.
+_DAYLIGHT_SHARE = 0.15
+#: A value column holds a family ("generic", every gas under "voc"), so a point's own name says
+#: which quantity it is. The first that fits wins; "" is one that a closure does not change.
+_QUANTITY_BY_NAME: Tuple[Tuple[str, str], ...] = (
+    ("outdoor", ""),
+    ("roof", ""),
+    ("rain", ""),
+    ("soil", ""),
+    ("irradiance", ""),
+    ("waste", ""),
+    ("water_level", ""),
+    ("carbon_monoxide", ""),
+    ("nitrogen_dioxide", ""),
+    ("no2", ""),
+    ("co2", "co2_ppm"),
+    ("ev_charger", "unused"),
+    ("lift_", "standby"),
+    ("elevator", "standby"),
+    ("door_sensor", "contact"),
+    ("supply_current", "kwh"),
+    ("temperature", "temp_c"),
+    ("humidity", "rh_pct"),
+)
+
+
+def quantity_of(value_col: str, name: str = "") -> str:
+    """The quantity a point measures: by its own name where that says it, else by its column."""
+    said = "".join(c if c.isalnum() else "_" for c in str(name or "").lower())
+    return next((q for part, q in _QUANTITY_BY_NAME if part in said), value_col)
+
+
+def closed_level(quantity: str, when: datetime) -> Optional[float]:
+    """Where ``quantity`` rests at ``when`` as a share of its range; None when it goes on as ever."""
+    if quantity not in CLOSED_LEVEL and quantity != "lux":
+        return None
+    if not closed_for_days(when):
+        return None
+    return _DAYLIGHT_SHARE * solar_fraction(when) if quantity == "lux" else CLOSED_LEVEL[quantity]
+
+
 def solar_fraction(when: datetime) -> float:
     """0..1: how much of its peak a PV array produces at ``when`` (naive UTC). 0 at night."""
     local = _local(when)
@@ -320,6 +390,7 @@ def next_value(
     dec: int,
     when: Optional[datetime] = None,
     step_s: Optional[float] = None,
+    quantity: Optional[str] = None,
 ) -> Tuple[float, float]:
     """The next reading for this point, and the raw float behind it.
 
@@ -329,6 +400,9 @@ def next_value(
 
     ``step_s`` names the interval between consecutive calls when it is not this modality's
     live cadence; only the gap backfill needs it. See ``flip_rate_for``.
+
+    ``quantity`` is what the point measures when its column holds more than one thing; see
+    ``quantity_of``. It decides only what a closure does to the reading.
     """
     when = when or datetime.utcnow()
     phase = _phase(uuid)
@@ -338,6 +412,20 @@ def next_value(
         # Nobody is in a closed building: not few people, none.
         _LAST_VALUE[uuid] = 0.0
         return (0 if dec == 0 else 0.0), 0.0
+
+    level = closed_level(value_col if quantity is None else quantity, when)
+    if level is not None:
+        # Nought is nought at once: a lamp is off, a window is shut. Anything else settles from
+        # where it was, as a room that people have left does, and then hardly moves.
+        value = float(lo) + span * level
+        prev = _LAST_VALUE.get(uuid)
+        if level > 0:
+            if prev is not None:
+                value = prev + _REVERSION * (value - prev)
+            value += random.gauss(0, span * _STEP_NOISE * 0.2)  # nosec B311 - synthetic data
+        value = max(float(lo), min(float(hi), value))
+        _LAST_VALUE[uuid] = value
+        return (int(round(value)) if dec == 0 else round(value, dec)), value
 
     if value_col == "pv_kw":
         # The sun, not a mean-reverting centre: zero at night exactly, and a small per-reading

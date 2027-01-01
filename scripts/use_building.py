@@ -82,7 +82,8 @@ def still_to_set(env: Path, folder: Path, example: Path = REPO / ".env.example")
     registry = folder / "database_registry.yaml"
     named = registry.read_text(encoding="utf-8") if registry.is_file() else ""
     named = _of_those_in_use(re.sub(r"(?m)^\s*#.*$", "", named), folder / "building.yaml")
-    for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*(?:PASSWORD|TOKEN|KEY))\b", named):
+    # One with a value of its own beside it, "${NAME:-value}", does not hold the start up.
+    for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*(?:PASSWORD|TOKEN|KEY))\b(?!:-[^}\s])", named):
         wanted.setdefault(name, "asked for by database_registry.yaml")
     strict = have.get("STRICT_SECRETS", "true").lower() == "true"
     for name, value in have.items():

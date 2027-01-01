@@ -25,6 +25,8 @@ from typing import Dict
 
 import pytest
 
+from orchestrator.services import saved_models
+
 pytestmark = pytest.mark.unit
 
 REPO = Path(__file__).resolve().parent.parent
@@ -57,6 +59,8 @@ def test_the_example_exists():
 def test_every_live_setting_appears_in_the_example():
     live = _keys(LIVE)
     example = _keys(EXAMPLE)
+    # Any number of models may be saved; the example shows the first one, as a remark.
+    live = {k: v for k, v in live.items() if not saved_models._KEY.match(k)}
     missing = sorted(set(live) - set(example) - _EXPECTED_ABSENT)
     assert not missing, (
         f"{len(missing)} setting(s) are live and undocumented, so a fresh clone runs on "

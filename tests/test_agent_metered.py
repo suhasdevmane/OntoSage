@@ -456,6 +456,17 @@ def test_what_a_floor_used_is_not_its_highest_reading(ask, question, statistic):
         assert [r["value"] for r in got["floors"]] == [480.0, 384.0]
 
 
+@pytest.mark.parametrize(
+    "question, priced", [("Which floor costs the most?", True), ("Which floor uses most?", False)]
+)
+def test_the_floors_are_priced_when_the_question_is_what_they_cost(ask, question, priced):
+    """Each floor's kWh was given and "I can convert these into a cost" offered beside it."""
+    reader = Reader(stats={"00000001": quarter_hours(4.0), "00000002": quarter_hours(5.0)})
+    got = ask("rank_places", reader, question, quantity="electricity", of="floors", **DAY)
+    # No tariff is held by this small building, and that is said where the cost would be.
+    assert ("no single electricity tariff" in str(got.get("cost_of_each"))) is priced
+
+
 def test_a_silent_main_meter_gives_way_to_the_meters_of_the_floors():
     """ "No electricity data for last week" was said, and then what each floor had used in it."""
     from rdflib import Graph

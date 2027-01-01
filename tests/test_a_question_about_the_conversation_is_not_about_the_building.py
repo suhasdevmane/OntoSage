@@ -42,6 +42,7 @@ from pathlib import Path
 
 import pytest
 
+from orchestrator.services import session_recall
 from orchestrator.services.session_recall import (
     MAX_QUOTED,
     NOTES_KEY,
@@ -52,6 +53,8 @@ from orchestrator.services.session_recall import (
     session_recall_node,
 )
 from orchestrator.services.session_summary import TurnNote
+
+pytestmark = pytest.mark.unit
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -152,7 +155,10 @@ def test_the_phrasing_the_guard_costs_is_recorded_rather_than_forgotten():
 
 
 def test_the_detector_does_not_fire_on_the_catalogue():
-    """Measured, not asserted: 4,060 stakeholder-catalogue questions, one hit.
+    """Measured, not asserted: 4,060 stakeholder-catalogue questions, one hit of its own.
+
+    Since BUG-1397 it also takes questions about what the ASSISTANT said ("the evidence behind
+    your answer"). The catalogue has four, counted apart here; none is printed.
 
     The one hit is *"Remind me which floor I said I liked working on last month."*, which is
     a recall question and is pinned as a TRUE positive above. Everything else in the
@@ -169,7 +175,9 @@ def test_the_detector_does_not_fire_on_the_catalogue():
                     questions.append(row[key].strip())
                     break
     assert len(questions) > 3000, "corpus looks truncated; the measurement would be hollow"
-    fired = [q for q in questions if is_recall_question(q)]
+    of_my_answer = [q for q in questions if session_recall._ABOUT_MY_ANSWER.search(q)]
+    assert sum(is_recall_question(q) for q in of_my_answer) == 4
+    fired = [q for q in questions if is_recall_question(q) and q not in of_my_answer]
     assert fired == ["Remind me which floor I said I liked working on last month."], fired
 
 

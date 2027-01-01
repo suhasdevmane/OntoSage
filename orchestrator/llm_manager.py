@@ -16,7 +16,17 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from enum import Enum
-from typing import Any, AsyncIterator, Dict, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 
 class TaskType(Enum):
@@ -41,8 +51,10 @@ _FAST_TASK_TYPES = {
     TaskType.SPARQL,
 }
 
+from orchestrator.services import model_dialect, saved_models
 from orchestrator.services.circuit_breaker import (
     circuit_breaker_for,
+    note_another_answers,
     note_model_reachable,
     note_model_unreachable,
 )
@@ -388,6 +400,9 @@ HOSTED_PROBE_TIMEOUT_S = float(os.environ.get("HOSTED_PROBE_TIMEOUT_S", "5"))
 #: An outage younger than this is a blip, worth waiting one refusal window out (CAVEAT-1459);
 #: an older one fails fast (`_await_hosted_gateway`).
 HOSTED_BLIP_S = float(os.environ.get("HOSTED_BLIP_S", "60"))
+# A gateway that answered something within this many seconds and is now slow to say "I am
+# here" is busy, not dead (BUG-2754).
+HOSTED_BUSY_S = float(os.environ.get("HOSTED_BUSY_S", "120"))
 #: Attempts a hosted call gets. Two: one retry for a transient fault, not a second queue wait.
 HOSTED_MAX_ATTEMPTS = 2
 
@@ -418,6 +433,17 @@ class HostedBudgetExhausted(EmptyCompletionError):
             "no visible content (finish_reason=length)"
         )
         self.budget = budget
+
+
+_NO_CREDIT_RE = re.compile(
+    r"insufficient_quota|credit_balance|no credits|usage credits|(?:HTTP|Error code:) 402",
+    re.IGNORECASE,
+)
+
+
+def out_of_credit(error: Optional[BaseException]) -> bool:
+    """True when the account behind the key has nothing left; waiting does not change that."""
+    return error is not None and bool(_NO_CREDIT_RE.search(str(error)))
 
 
 def _asked_too_often(error: Optional[BaseException]) -> bool:
@@ -516,13 +542,15 @@ def begin_llm_trace() -> None:
     _llm_usage.set({"calls": 0.0, "seconds": 0.0})
 
 
-def record_llm_call(seconds: float) -> None:
+def record_llm_call(seconds: float, model: str = "") -> None:
     """Count one logical LLM call and its wall time against the in-flight request, if traced."""
     usage = _llm_usage.get()
     if usage is None:
         return  # untraced caller (script, test) — nothing to report
     usage["calls"] += 1
     usage["seconds"] += max(0.0, float(seconds))
+    if model:
+        usage[f"by {model}"] = usage.get(f"by {model}", 0.0) + 1
 
 
 def llm_usage() -> Optional[Dict[str, Any]]:
@@ -530,7 +558,14 @@ def llm_usage() -> Optional[Dict[str, Any]]:
     usage = _llm_usage.get()
     if usage is None:
         return None
-    return {"calls": int(usage["calls"]), "seconds": round(usage["seconds"], 2)}
+    said: Dict[str, Any] = {
+        "calls": int(usage["calls"]),
+        "seconds": round(usage["seconds"], 2),
+    }
+    # Two names here mean that a stand-in answered part of the turn (`LLMManager.stand_in`): a
+    # measurement of one model must be able to see it.
+    models = {k[3:]: int(n) for k, n in usage.items() if k.startswith("by ")}
+    return {**said, "models": models} if models else said
 
 
 def record_llm_failure(error: BaseException, client_label: str = "") -> None:
@@ -693,14 +728,19 @@ class LLMManager:
     For local/cloud Ollama both point to the same model.
     """
 
-    def __init__(self):
-        self.config = get_llm_config()
+    #: Another model that answers while this one cannot be reached; see `_stand_in_for`.
+    stand_in: Optional["LLMManager"] = None
+    #: Which kind of service this is; `__init__` sets it.
+    provider: str = ""
+
+    def __init__(self, config: Optional[Dict[str, Any]] = None, name: str = "llm"):
+        self.config = config or get_llm_config()
         self.provider = self.config["provider"]
         self.client = None
         self.client_fast = None
         self.last_request_time = 0.0  # rate-limit tracker for complex model
         self.last_request_time_fast = 0.0  # rate-limit tracker for fast model
-        self._breaker = circuit_breaker_for("llm", failure_threshold=5, recovery_timeout=30.0)
+        self._breaker = circuit_breaker_for(name, failure_threshold=5, recovery_timeout=30.0)
         self._initialize_client()
 
     def _initialize_client(self):
@@ -791,7 +831,7 @@ class LLMManager:
             raise
 
     def _initialize_hosted(self):
-        """Initialize the hosted COMAT gateway client (OpenAI-compatible; HOSTED_LLM_BASE_URL)."""
+        """Initialize the client of the hosted model (OpenAI protocol; HOSTED_LLM_BASE_URL)."""
         try:
             import httpx
             from langchain_openai import ChatOpenAI
@@ -959,7 +999,8 @@ class LLMManager:
                 resp = await client.get(f"{base}/models", headers=headers)
             if resp.status_code >= 500 or resp.status_code in (401, 403):
                 raise GatewayUnreachable(f"gateway answered HTTP {resp.status_code}")
-            self._gateway_ok_until = time.monotonic() + HOSTED_PROBE_TTL_S
+            self._gateway_answered_at = time.monotonic()
+            self._gateway_ok_until = self._gateway_answered_at + HOSTED_PROBE_TTL_S
             self._gateway_down_until = 0.0
             self._gateway_down_since = None
             note_model_reachable()
@@ -973,6 +1014,15 @@ class LLMManager:
             raise
         except Exception as exc:  # network down, DNS failure, connect timeout
             reason = f"{type(exc).__name__}: {exc}"
+            answered_at = getattr(self, "_gateway_answered_at", None)
+            if isinstance(exc, httpx.ReadTimeout) and answered_at is not None:
+                # Connected, and no word in time. Some gateways put this check in the queue
+                # of the answers, and 51 questions of one run were refused for it (BUG-2754).
+                # A tunnel to a dead machine also connects, hence the limit.
+                if time.monotonic() - answered_at < HOSTED_BUSY_S:
+                    logger.warning("[hosted] gateway is busy; the call joins its queue")
+                    self._gateway_ok_until = time.monotonic() + HOSTED_PROBE_TTL_S
+                    return
             self._gateway_down_until = time.monotonic() + HOSTED_PROBE_TTL_S
             self._gateway_down_since = (
                 getattr(self, "_gateway_down_since", None) or time.monotonic()
@@ -984,7 +1034,7 @@ class LLMManager:
 
     def _is_retryable(self, error: Exception) -> bool:
         """Check if an error is transient and should be retried."""
-        if isinstance(error, GatewayUnreachable):
+        if isinstance(error, GatewayUnreachable) or out_of_credit(error):
             return False
         if isinstance(error, EmptyCompletionError):
             return True
@@ -1011,6 +1061,70 @@ class LLMManager:
             return True
         return False
 
+    async def _stood_in_for(self) -> bool:
+        """True when this model cannot be reached now and another is there to answer."""
+        if self.stand_in is None:
+            return False
+        if not self._breaker.allow_request():
+            return True
+        if not self._is_hosted():
+            return False
+        try:
+            await self._probe_hosted_gateway()
+            return False
+        except GatewayUnreachable:
+            return True
+
+    async def _or_stand_in(self, ask: Callable[["LLMManager"], Awaitable[Any]]) -> Any:
+        """What this model says to ``ask``, or what the stand-in says when it cannot be reached.
+
+        Asked about before the call, because a server that is gone is known within seconds; and
+        after it, because one that lists its models can still fail to write a word. A call the
+        MODEL got wrong is not passed on: the server is well, and the caller knows what to do.
+        """
+        if await self._stood_in_for():
+            other = self.stand_in
+            logger.warning(f"[model] {self._called()} cannot be reached; {other._called()} answers")
+            return await self._from_stand_in(ask)
+        failures = _llm_failures.get()
+        before = len(failures or [])
+        try:
+            return await ask(self)
+        except (MalformedToolCallError, asyncio.CancelledError):
+            raise
+        except Exception as exc:
+            if self.stand_in is None:
+                raise
+            logger.warning(
+                f"[model] {self._called()} failed ({type(exc).__name__}); "
+                f"{self.stand_in._called()} answers"
+            )
+            said = await self._from_stand_in(ask)
+            if failures is not None:
+                del failures[before:]  # the turn has its answer, so it is not a failed one
+            return said
+
+    async def _from_stand_in(self, ask: Callable[["LLMManager"], Awaitable[Any]]) -> Any:
+        """The stand-in's answer, and a note for the readers whether there is a model to ask."""
+        try:
+            said = await ask(self.stand_in)
+        except Exception:
+            note_another_answers(0)
+            raise
+        note_another_answers(HOSTED_PROBE_TTL_S * 3)
+        return said
+
+    def _called(self) -> str:
+        return str((getattr(self, "config", None) or {}).get("model") or "the model")
+
+    def _in_own_words(self, kwargs: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """A JSON schema as this provider wants it: the caller wrote it for the chosen model."""
+        shape = (kwargs or {}).get("response_format")
+        if self.provider != "ollama" or not isinstance(shape, dict):
+            return kwargs
+        rest = {k: v for k, v in (kwargs or {}).items() if k != "response_format"}
+        return {**rest, "format": (shape.get("json_schema") or {}).get("schema") or "json"}
+
     async def generate(
         self,
         prompt: str,
@@ -1020,6 +1134,21 @@ class LLMManager:
         provider_kwargs: Optional[Dict[str, Any]] = None,
     ) -> str:
         """One logical generation, counted and timed against the request (C8). See `llm_usage`."""
+        return await self._or_stand_in(
+            lambda model: model._generate(
+                prompt, system_message, temperature, task_type, provider_kwargs
+            )
+        )
+
+    async def _generate(
+        self,
+        prompt: str,
+        system_message: Optional[str] = None,
+        temperature: Optional[float] = None,
+        task_type: Optional[TaskType] = None,
+        provider_kwargs: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """`generate` on this model and no other."""
         started = time.monotonic()
         try:
             return await self._generate_attempts(
@@ -1027,10 +1156,10 @@ class LLMManager:
                 system_message,
                 temperature,
                 task_type,
-                self._reading_effort(task_type, provider_kwargs),
+                self._reading_effort(task_type, self._in_own_words(provider_kwargs)),
             )
         finally:
-            record_llm_call(time.monotonic() - started)
+            record_llm_call(time.monotonic() - started, self._called())
 
     async def _generate_attempts(
         self,
@@ -1203,7 +1332,7 @@ class LLMManager:
         raise final_error
 
     def _is_hosted(self) -> bool:
-        """True for the hosted COMAT gateway (the only provider with a queue-aware deadline)."""
+        """True for a hosted model (the only provider with a queue-aware deadline)."""
         return getattr(self, "provider", "") == "hosted"
 
     def _attempt_timeout_s(self) -> float:
@@ -1223,8 +1352,13 @@ class LLMManager:
     def _hosted_semaphore(self) -> asyncio.Semaphore:
         """The hosted request gate, shared by the fast and complex clients (same gateway)."""
         if self._hosted_sem is None:
-            self._hosted_sem = asyncio.Semaphore(int(settings.HOSTED_LLM_MAX_CONCURRENCY))
+            self._hosted_sem = asyncio.Semaphore(self._at_once())
         return self._hosted_sem
+
+    def _at_once(self) -> int:
+        """Calls this model is sent at once: its own number, or HOSTED_LLM_MAX_CONCURRENCY."""
+        own = (getattr(self, "config", None) or {}).get("at_once")
+        return int(own or settings.HOSTED_LLM_MAX_CONCURRENCY)
 
     @asynccontextmanager
     async def _hosted_slot(self, label: str) -> AsyncIterator[None]:
@@ -1237,7 +1371,7 @@ class LLMManager:
             yield
             return
         sem = self._hosted_semaphore()
-        cap = int(settings.HOSTED_LLM_MAX_CONCURRENCY)
+        cap = self._at_once()
         if sem.locked():
             logger.info(f"[hosted] all {cap} slots busy — {label} call waiting in this process")
         _waiting_since = time.monotonic()
@@ -1246,6 +1380,7 @@ class LLMManager:
             if _waited >= 0.5:
                 logger.info(f"[hosted] {label} call waited {_waited:.1f}s for one of {cap} slots")
             yield
+            self._gateway_answered_at = time.monotonic()  # reached only when it answered
 
     async def _call_provider(
         self,
@@ -1351,8 +1486,14 @@ class LLMManager:
                 invoke_kwargs["temperature"] = temperature
             invoke_kwargs.update(extra)
             if not self._is_hosted():
-                response = await active.ainvoke(messages, **invoke_kwargs)
-                return response.content
+                try:
+                    if not self._refused_settings(active):
+                        response = await active.ainvoke(messages, **invoke_kwargs)
+                        return response.content
+                except Exception as exc:
+                    if not self._learnt_from(exc, active, invoke_kwargs):
+                        raise
+                return (await self._plain_chat(active, effective_system, prompt, invoke_kwargs))[0]
 
             # Hosted: the floor is applied here, the one place a hosted call is sent.
             invoke_kwargs["max_tokens"] = _hosted_budget(invoke_kwargs.get("max_tokens"))
@@ -1360,11 +1501,22 @@ class LLMManager:
             # the generation's `generation_info`, and ainvoke returns only the message, so the
             # one signal that separates "budget spent on reasoning" from "model said nothing"
             # would be discarded.
-            result = await active.agenerate([messages], **invoke_kwargs)
-            generation = result.generations[0][0]
-            text = generation.message.content
+            text, finish, sent = None, None, False
+            try:
+                if not self._refused_settings(active):
+                    result = await active.agenerate([messages], **invoke_kwargs)
+                    generation = result.generations[0][0]
+                    text = generation.message.content
+                    finish = (generation.generation_info or {}).get("finish_reason")
+                    sent = True
+            except Exception as exc:
+                if not self._learnt_from(exc, active, invoke_kwargs):
+                    raise
+            if not sent:
+                text, finish = await self._plain_chat(
+                    active, effective_system, prompt, invoke_kwargs
+                )
             blank = not text or (isinstance(text, str) and not text.strip())
-            finish = (generation.generation_info or {}).get("finish_reason")
             if blank:
                 if finish == "length":
                     raise HostedBudgetExhausted(int(invoke_kwargs["max_tokens"]))
@@ -1388,6 +1540,71 @@ class LLMManager:
                     raise
                 extra.pop("think")
                 return await active.ainvoke(full_prompt, **extra)
+
+    # ── A SERVICE THAT DOES NOT TAKE EVERY SETTING (services/model_dialect.py) ─────────────
+
+    def _chat_route(self, client: Any) -> Tuple[str, str]:
+        """(address, model) that a client of this class talks to."""
+        base = str((getattr(self, "config", None) or {}).get("base_url") or "").rstrip("/")
+        name = getattr(client, "model_name", None)
+        model = name if isinstance(name, str) and name else self._called()
+        return f"{base or 'https://api.openai.com/v1'}/chat/completions", model
+
+    def _refused_settings(self, client: Any) -> Dict[str, Optional[str]]:
+        return model_dialect.known(*self._chat_route(client))
+
+    def _learnt_from(self, exc: Exception, client: Any, sent: Dict[str, Any]) -> bool:
+        """True when the service refused a setting that can be left out or named otherwise."""
+        # The client adds its own temperature, and calls the limit by its newer name.
+        body = {**sent, "temperature": 0, "max_completion_tokens": 0}
+        status = int(getattr(exc, "status_code", 0) or 0)
+        return model_dialect.learn(*self._chat_route(client), status, str(exc), body)
+
+    async def _plain_chat(
+        self, client: Any, system: str, prompt: str, settings_sent: Dict[str, Any]
+    ) -> Tuple[str, Optional[str]]:
+        """(text, finish reason) from a service that refused a setting the client always sends."""
+        import httpx
+
+        url, model = self._chat_route(client)
+        body = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": self.config.get("temperature"),
+            "max_completion_tokens": settings_sent.get("max_tokens") or 4096,
+            **{k: v for k, v in settings_sent.items() if k != "max_tokens"},
+        }
+        deadline = _hosted_timeout_s() if self._is_hosted() else _transport_timeout_s()
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(deadline, connect=min(10.0, deadline))
+        ) as http:
+            response = await self._post_as_taken(
+                http, url, model, body, str(self.config.get("api_key") or "")
+            )
+        if response.status_code >= 400:
+            raise RuntimeError(
+                f"the model service refused: HTTP {response.status_code} {response.text[:300]!r}"
+            )
+        content, _, finish = self._tool_reply(response.json())
+        return content, finish
+
+    @staticmethod
+    async def _post_as_taken(
+        http: Any, url: str, model: str, body: Dict[str, Any], api_key: str
+    ) -> Any:
+        """Send a request, and again without a setting that the service says it does not take."""
+        headers = {"Authorization": f"Bearer {api_key}"}
+        for _ in range(model_dialect.MOST + 1):
+            sent = model_dialect.spoken(url, model, body)
+            response = await http.post(url, json=sent, headers=headers)
+            if response.status_code < 400 or not model_dialect.learn(
+                url, model, response.status_code, response.text, sent
+            ):
+                break
+        return response
 
     def _structured_provider_kwargs(
         self, schema: Dict[str, Any], schema_name: str
@@ -1619,6 +1836,23 @@ class LLMManager:
         must_call: bool = False,
         think_less: bool = False,
     ) -> Dict[str, Any]:
+        """`_with_tools` on this model, or on the stand-in when this one cannot be reached."""
+        return await self._or_stand_in(
+            lambda model: model._with_tools(
+                messages, tools, force_answer, temperature, max_tokens, must_call, think_less
+            )
+        )
+
+    async def _with_tools(
+        self,
+        messages: List[Dict[str, Any]],
+        tools: List[Dict[str, Any]],
+        force_answer: bool = False,
+        temperature: float = 0.0,
+        max_tokens: Optional[int] = None,
+        must_call: bool = False,
+        think_less: bool = False,
+    ) -> Dict[str, Any]:
         """One model turn that MAY call tools. Returns content, tool calls and finish reason.
 
         ``messages`` and ``tools`` are in the OpenAI chat-completions shape, and so are the
@@ -1682,11 +1916,7 @@ class LLMManager:
                             timeout=httpx.Timeout(deadline, connect=min(10.0, deadline))
                         ) as client:
                             response = await asyncio.wait_for(
-                                client.post(
-                                    url,
-                                    json=body,
-                                    headers={"Authorization": f"Bearer {api_key}"},
-                                ),
+                                self._post_as_taken(client, url, body["model"], body, api_key),
                                 timeout=deadline + _HOSTED_OUTER_MARGIN_S,
                             )
                     if response.status_code >= 400 and _REPEATED_ITSELF in response.text:
@@ -1753,16 +1983,18 @@ class LLMManager:
                     logger.warning(
                         f"[tools] call failed (attempt {attempt}/2): {type(exc).__name__}: {exc}"
                     )
-                    if attempt == 2 or isinstance(exc, GatewayUnreachable):
+                    if attempt == 2 or isinstance(exc, GatewayUnreachable) or out_of_credit(exc):
                         break
-                    await asyncio.sleep(LLM_BACKOFF_BASE_S)
+                    # A service with a limit per minute says so; a second later it says it again.
+                    too_often = "HTTP 429" in str(exc)
+                    await asyncio.sleep(OPENAI_RETRY_DELAY_S if too_often else LLM_BACKOFF_BASE_S)
             final = last_error or EmptyCompletionError(
                 f"tool-calling model returned no content and no call at max_tokens={budget}"
             )
             record_llm_failure(final, "tools")
             raise final
         finally:
-            record_llm_call(time.monotonic() - started)
+            record_llm_call(time.monotonic() - started, self._called())
 
     async def astream_generate(
         self,
@@ -1856,5 +2088,20 @@ class LLMManager:
         }
 
 
+def _stand_in_for(chosen: LLMManager) -> Optional[LLMManager]:
+    """The saved model that answers while ``chosen`` cannot be reached, when the owner named one."""
+    try:
+        one = saved_models.stand_in(os.environ)
+        if one is None:
+            return None
+        other = LLMManager(saved_models.as_config(one, settings.OPENAI_TEMPERATURE), "llm-stand-in")
+        logger.info(f"[model] {one.model} answers whenever {chosen._called()} cannot be reached")
+        return other
+    except Exception as exc:  # a second model that cannot be set up must not stop the first
+        logger.error(f"[model] the stand-in was not set up: {type(exc).__name__}: {exc}")
+        return None
+
+
 # Global instance
 llm_manager = LLMManager()
+llm_manager.stand_in = _stand_in_for(llm_manager)

@@ -871,6 +871,21 @@ _EMISSIONS_NOTE = (
     "target register holds what is aimed at and not what was emitted."
 )
 
+#: "How much CO2 did the solar arrays avoid?" was told that no factor is on record, and read for
+#: the factor the register of targets.
+_AVOIDED_NOTE = (
+    "For the emissions that the building's own generation avoided, read with read_period what was "
+    "generated in the period, once for each array or generator: each result gives its kg CO2e, "
+    "worked out with the building's own carbon factor, and that is what it avoided. Call for all "
+    "the periods and arrays at once, and say which periods hold no reading."
+)
+_AVOIDED_RE = re.compile(
+    r"\b(?:avoid\w*|sav(?:e[ds]?|ings?)|offset|displace[ds]?)\b(?=.*\b(?:solar|pv|photovoltaics?|panels?|"
+    r"arrays?|turbines?|generat\w+)\b)|\b(?:solar|pv|photovoltaics?|panels?|arrays?|turbines?|"
+    r"generat\w+)\b(?=.*\b(?:avoid\w*|sav(?:e[ds]?|ings?)|offset|displace[ds]?)\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+
 
 def _asks_what_was_emitted(question: str) -> bool:
     from orchestrator.services.utility_cost import asks_for_carbon
@@ -883,7 +898,8 @@ def _asks_what_was_emitted(question: str) -> bool:
 #: "The next emptying is on 22 September", said on 26 December from a register nobody updated.
 #: "The next oldest is from 3 August" is an order of rows, and no date to come.
 _NEXT_SAID_RE = re.compile(
-    r"\b(?:next(?!\s+(?:to|(?:old|long|high|low|larg|small|bigg|few|great|warm|cool|cold|hott|near|clos|"
+    # "An alarm of 11 July, resolved the next day": that day was the day after, and is none to come.
+    r"\b(?:next(?!\s+(?:to|day|morning|afternoon|evening|night|(?:old|long|high|low|larg|small|bigg|few|great|warm|cool|cold|hott|near|clos|"
     r"busi|quiet|full|empti|short|cheap|lat|earli)est|most|least|best|worst|readings?|values?|records?|"
     r"entr(?:y|ies)|rows?)\b)|upcoming|will\s+be|"
     r"is\s+due|are\s+due)\b",
@@ -995,7 +1011,8 @@ def cautions(question: str) -> str:
     said += [f"The floor the question names is floor {floor}."] if floor is not None else []
     said += [what_it_is_for(question)] if what_it_is_for(question) else []
     said += [_USUAL_NOTE] if asks_what_is_usual(question) else []
-    said += [_EMISSIONS_NOTE] if _asks_what_was_emitted(question or "") else []
+    if _asks_what_was_emitted(question or ""):
+        said.append(_AVOIDED_NOTE if _AVOIDED_RE.search(question) else _EMISSIONS_NOTE)
     return "\n\n".join(said)
 
 

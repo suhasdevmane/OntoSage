@@ -401,6 +401,8 @@ async def _of_a_place(
     stop = next((r for r in reads if r.status == tb.NOT_PERMITTED), None)
     if stop:
         return stop.result()
+    reads = await tools.by_the_meters([place] * len(windows), windows, quantity, "average", reads)
+    by_meter = any((r.detail or {}).get("read_as") == tb.BY_THE_METERS for r in reads)
     # Half a day's readings make half a day's total.
     has = [
         r.value is not None and not (r.is_total and r.used and r.used.covered < 0.9) for r in reads
@@ -449,7 +451,11 @@ async def _of_a_place(
     ]
     result["_series"] = sorted({s for _, r in good for s in (r.detail or {}).get("_series", [])})
     hours = await asyncio.gather(
-        *(tools.read_over_time(place, quantity, a, b, "hour") for a, b in spans)
+        # What a meter counts in an hour, in kWh, is its average power in that hour, in kW.
+        *(
+            tools.read_over_time(place, "energy" if by_meter else quantity, a, b, "hour")
+            for a, b in spans
+        )
     )
     by_hour: Dict[str, List[float]] = defaultdict(list)
     for one in hours:

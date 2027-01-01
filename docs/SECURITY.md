@@ -104,7 +104,7 @@ async def health():
 
 ### Tenant Isolation
 
-Each user account is associated with a `tenant_id`. Queries are automatically scoped to the user's tenant, preventing cross-tenant data access even when users share the same OntoSage instance.
+There is none inside an installation. One installation serves one building, and separation between organisations means separate installations with their own databases. The `tenant_id` on a user is a fixed value that no query reads. What a person may see inside the building is decided by their role and by the building's access policies (see below).
 
 ---
 
@@ -345,24 +345,36 @@ If you add new functionality, ensure `logger.debug()` calls do not include any o
 
 ## Data Privacy
 
-### Local Mode (Ollama)
+### A model of your own
 
-When `MODEL_PROVIDER=local`, all LLM inference happens inside your Docker environment. No data leaves the server. This mode is suitable for:
+With Ollama on the same computer, or a model server in your own network, no question and no reading leaves
+your network. This suits:
 - Air-gapped networks
 - High-security facilities (government, defence, R&D, hospitals)
 - GDPR-restricted deployments where sensor data cannot leave the EU
 - Organisations with policies prohibiting cloud AI services
 
-### Cloud Mode (OpenAI)
+### A hosted model
 
-When `MODEL_PROVIDER=openai`, the following data is sent to OpenAI's API:
-- The user's natural language question
-- Context extracted from the ontology (entity names, zone names)
-- Analytics task descriptions
+With a hosted service (OpenAI, Ollama Cloud, Gemini and others), this goes to that company for each
+question:
+- the question, and the conversation so far
+- names from the building's model: rooms, sensors, equipment
+- **what was looked up to answer it: readings, register entries and passages of documents**
+- for computed answers, the description of the task
 
-**Sensor readings are never sent to OpenAI.** The SQL queries return raw numbers that are processed locally; only the task specification (e.g., "compute mean and std of these values") goes to the API.
+The access policies below are applied first, so what a reader may not learn is not looked up and not sent.
+Everything else about the building stays where it is. The console says that data leaves the building before
+such a model is saved. Check the service's own terms on keeping and using data.
 
-Refer to [OpenAI's data privacy policy](https://openai.com/policies/privacy-policy) for information on data retention and processing.
+The stand-in answers in place of the chosen model. If it is a hosted service, questions go there whenever
+it stands in.
+
+### Keys
+
+A key for a model lies in `.env` on the server and nowhere else. The console never shows it again, and it
+is kept out of logs and error messages. The container that runs generated code is not given `.env`, so
+code written by a model cannot read a key.
 
 ### Access policies — what the building will and won't answer (V5)
 

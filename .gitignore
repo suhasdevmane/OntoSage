@@ -36,6 +36,7 @@ docs/phase0/*
 !docs/phase0/*.md
 # 24 Dec 2026: CLAUDE.md links to these two, so they must not be swallowed by docs/* above.
 !docs/KEYED_BENCH.md
+!docs/MODELS.md
 !docs/history/
 docs/history/*
 !docs/history/*.md
@@ -458,3 +459,7 @@ Datasets/**/username_to_pid.csv
 # Local distribution bundle built from Datasets/ (see scripts note in README)
 OntoSage_Datasets_*.manifest.txt
 ##############################
+
+# The owner's own model server, with the program that asks for its key. Not for other users:
+# docs/MODELS.md says how to run one without it.
+model-server/

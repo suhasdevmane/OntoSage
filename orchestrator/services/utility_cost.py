@@ -5,10 +5,13 @@
 lines -- the building held the metered litres and the water tariff and nothing joined them. The
 method is the building's own, from its tariff document: "A cost answer is metered consumption
 multiplied by the unit rate of the tariff in force for that period, plus the standing charge for
-the days covered. Where no tariff covers a period, no cost is stated." So:
+the days covered." So:
 
-* the tariff is chosen by utility AND by the dates it is in force; a period no single tariff covers
-  gets no figure, never a neighbouring year's rate;
+* the tariff is chosen by utility AND by the dates it is in force; a period that runs over from one
+  recorded tariff into the next gets no figure;
+* the NEWEST tariff goes on until its successor is recorded (decided by the owner of building 1 on
+  1 January 2027, when the year's rates ended and every cost question was refused). Each cost that
+  rests on a tariff past its end says so, with the day it ended;
 * consumption is converted to the unit the rate is charged per (``ontosage:rateUnit``); a unit that
   cannot be converted gets no figure;
 * the standing charge is per day covered, and the answer says rates exclude VAT.
@@ -108,19 +111,26 @@ def _date(text: str) -> Optional[datetime]:
 def pick_tariff(
     bindings: List[Dict[str, Any]], utility: str, start: datetime, end: datetime
 ) -> Optional[Dict[str, Any]]:
-    """The ONE tariff of this utility in force for the whole period, else None."""
-    fits = []
+    """The ONE tariff of this utility in force for the whole period, else None.
+
+    The newest one goes on past its end until another is recorded; ``ended`` then holds the day it
+    ended, and whoever gives the cost has to say it. A tariff recorded without an end goes on too.
+    """
+    dated = []
     for b in bindings or []:
-        if _value(b, "kind").strip().lower() != utility:
-            continue
         lo, hi = _date(_value(b, "from")), _date(_value(b, "to"))
-        if lo is None or hi is None:
-            continue
-        if lo.date() <= start.date() and end.date() <= hi.date():
-            fits.append(b)
+        if lo is not None and _value(b, "kind").strip().lower() == utility:
+            dated.append((lo.date(), hi.date() if hi else None, b))
+    fits = [(hi, b) for lo, hi, b in dated if hi and lo <= start.date() and end.date() <= hi]
+    ended = ""
+    if not fits and dated:
+        newest = max(lo for lo, _, _ in dated)
+        if newest <= start.date():
+            fits = [(hi, b) for lo, hi, b in dated if lo == newest]
+            ended = fits[0][0].isoformat() if fits[0][0] else ""
     if len(fits) != 1:
         return None
-    b = fits[0]
+    b = fits[0][1]
     try:
         return {
             "id": _value(b, "id") or _value(b, "t").rsplit("/", 1)[-1],
@@ -129,9 +139,16 @@ def pick_tariff(
             "standing": float(_value(b, "standing") or 0.0),
             "currency": _value(b, "currency") or "",
             "provider": _value(b, "provider"),
+            "ended": ended,
         }
     except ValueError:
         return None
+
+
+def ended_on(tariff: Dict[str, Any]) -> str:
+    """'31 December 2026' for a tariff that is used past its end, or ""."""
+    day = _date(tariff.get("ended") or "")
+    return f"{day.day} {day:%B %Y}" if day else ""
 
 
 def cost_of(total: float, unit: str, days: int, tariff: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -162,8 +179,10 @@ def cost_sentence(total: float, unit: str, days: int, tariff: Dict[str, Any]) ->
     rate = (lambda x: f"{sym}{x:g}") if sym else (lambda x: f"{x:g} {cur}".strip())
     rate_unit = "m³" if tariff["rate_unit"].lower() == "m3" else tariff["rate_unit"]
     source = tariff["id"] + (f", {tariff['provider']}" if tariff.get("provider") else "")
+    ended = ended_on(tariff)
+    which = "last tariff on record" if ended else "tariff in force"
     text = (
-        f"**At the tariff in force ({source}: {rate(tariff['rate'])} per {rate_unit}), that is "
+        f"**At the {which} ({source}: {rate(tariff['rate'])} per {rate_unit}), that is "
         f"about {money(got['total'])}**"
     )
     if got["standing"]:
@@ -171,6 +190,8 @@ def cost_sentence(total: float, unit: str, days: int, tariff: Dict[str, Any]) ->
             f" — {money(got['energy_cost'])} for {got['quantity']:,.1f} {rate_unit} plus "
             f"{rate(tariff['standing'])} a day standing charge for {days} day(s)"
         )
+    if ended:
+        text += f". That tariff ended on {ended} and no newer one is recorded"
     return text + ". Rates exclude VAT."
 
 
@@ -228,6 +249,10 @@ _CARBON_RE = re.compile(
     # "How much carbon did we emit?" Not "CO2 did the room produce", which people breathe out.
     r"(?:carbon|co2)\s+(?:\w+\s+){1,4}?emit(?:s|ted|ting)?|"
     r"emit(?:s|ted|ting)?\s+(?:\w+\s+){0,3}?(?:carbon|co2)|"
+    # "How much CO2 did the panels avoid?" Not "what CO2 level should we avoid?".
+    r"(?:carbon|co2)\s+(?:did|does|do|is|was|were|has|have)\s+(?:\w+\s+){0,5}?(?:avoid(?:ed)?|saved?|"
+    r"offset|displaced?)|(?:avoided|saved|offset|displaced)\s+(?:carbon|co2)|"
+    r"(?:carbon|co2)\s+(?:avoided|saved|savings?|offset|displaced)|"
     r"how\s+much\s+carbon(?!\s+(?:dioxide|monoxide)))\b",
     re.IGNORECASE,
 )

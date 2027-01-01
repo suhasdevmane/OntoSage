@@ -80,7 +80,7 @@ from . import (
     question_notes,
 )
 from . import registers as reg
-from . import running_total, should_be, suitable, upstairs, what_if
+from . import running_total, should_be, suitable, tariffs, upstairs, what_if
 from .complete import asks_only_what_is_free
 from .readings import Bucket, StoreReader
 
@@ -167,6 +167,8 @@ _FEW_ENOUGH_TO_READ = 4
 _HOW_MANY_READ = "number of readings"
 _KILOWATTS = {"W": 0.001, "kW": 1.0}
 _BY_THE_LAST_HOUR = "the average of the last hour: what the meter counted in it"
+#: What a figure of power is read as when the sensors of it cover only a part of the place.
+BY_THE_METERS = "what the electricity meters counted, as an average power"
 
 
 def _disagree(figure: Any, unit: Any, by_the_meter: Optional[float]) -> bool:
@@ -1948,6 +1950,8 @@ class _ByRoom:
     trough: Optional[Tuple[float, cat.Place, cat.Point]] = None
     #: Rooms whose sensor reads in a unit that cannot be set beside the others'.
     other_unit: List[str] = field(default_factory=list)
+    #: For the newest readings: when each of them was taken.
+    taken: List[datetime] = field(default_factory=list)
 
     def in_another_unit(self) -> str:
         """Which rooms are left out for their unit, in words."""
@@ -2178,7 +2182,9 @@ class Toolbox:
 
         if fresh_process:
             await adapter_registry.initialize()
-        from orchestrator.services.capability_graph_resolver import get_capability_graph_resolver
+        from orchestrator.services.capability_graph_resolver import (
+            get_capability_graph_resolver,
+        )
         from orchestrator.services.concept_resolver import concept_resolver
         from orchestrator.services.deliberation.live import sparql_exec
         from orchestrator.services.event_query_service import EVENTS_STORE_KEY
@@ -2941,7 +2947,9 @@ class Toolbox:
         if self._policy is None or not points:
             return None
         # The policy's floors apply to readings of people and not to a temperature.
-        presence = about_people(self.question, *(f"{' '.join(p.classes)} {p.label}" for p in points))
+        presence = about_people(
+            self.question, *(f"{' '.join(p.classes)} {p.label}" for p in points)
+        )
         try:
             reason = await self._policy(
                 n_sensors=len(points),
@@ -3138,7 +3146,9 @@ class Toolbox:
             specs = await self._specs(quantity)
             have = [p for kind in ("room", "floor") for p in book.measuring(specs, kind)]
             if any(p.floor == main.floor for p in have):
-                result["note"] += f". On floor {main.floor} it is measured: ask for 'floor {main.floor}'"
+                result[
+                    "note"
+                ] += f". On floor {main.floor} it is measured: ask for 'floor {main.floor}'"
         if main is not None and main.kind == "building":
             have = book.measuring(await self._specs(quantity), "equipment")
             if have:
@@ -3488,6 +3498,11 @@ class Toolbox:
                     a_day, used.unit, asked, self._now(), self.tz, self._sparql
                 )
             )
+            out.update(
+                await metered.for_a_coming_period(
+                    a_day, used.unit, asked, self._now(), self.tz, self._sparql, whole
+                )
+            )
         return out
 
     def _meters_of_the_floors(self, book: cat.Catalogue, specs: Sequence[Any]) -> List[Any]:
@@ -3783,6 +3798,7 @@ class Toolbox:
             )
             figures = {u: apart[u](n.value) for u, n in found.items() if n.possible}
             wrong = {u for u, n in found.items() if not n.possible}
+            out.taken = [found[u].at for u in figures]
         else:
             stats, failed = await self._stats_in(points, window, above, apart, specs)
             pick = {
@@ -3913,6 +3929,11 @@ class Toolbox:
             "lowest_room": {"room": rows[-1][0].said, "value": _figure(rows[-1][1])},
             "rooms_without_a_reading": len(missing),
         }
+        if got.taken:
+            # "When was that last measured?", of a floor, was told that no lookup gives the time.
+            detail["newest_reading_at"] = self._to_local(max(got.taken))
+            if max(got.taken) - min(got.taken) > timedelta(hours=1):
+                detail["oldest_of_these_readings_at"] = self._to_local(min(got.taken))
         if match.main is not None and match.main.kind == "rooms" and len(rows) <= 30:
             detail["each_room"] = {r.said: _figure(v) for r, v, _ in rows}
         if judgement.is_a_state(name, unit) and window is None and set(values) <= {0.0, 1.0}:
@@ -4205,6 +4226,85 @@ class Toolbox:
                 f"what the whole place uses is by_the_meter, about {by_the_meter} kW; the power "
                 "sensors read here cover only a part of it"
             )
+
+    async def by_the_meters(
+        self,
+        places: Sequence[Any],
+        windows: Sequence[Optional[Tuple[datetime, datetime]]],
+        quantity: str,
+        stat: str,
+        reads: Sequence[_Read],
+        always: bool = False,
+    ) -> List[_Read]:
+        """The power of the building or of floors from their meters, for all of the reads or none.
+
+        "What is our usual power use?" was 11 kW by the sensors of a building whose meters count
+        96 (31 December 2026): they cover a part of it. When one of the reads that are set beside
+        each other is far from its meter, all are taken from the meters. ``always`` is for a
+        period set beside one that was: what has no meter reading then has no figure.
+        """
+        reads = list(reads)
+        have = [i for i, r in enumerate(reads) if r.value is not None]
+        if stat not in ("average", "latest") or not (have or always):
+            return reads
+        if any(str(reads[i].unit) not in _KILOWATTS for i in have):
+            return reads
+        book = await self._map()
+
+        async def _counted(i: int) -> Optional[_Read]:
+            match = places[i]
+            if not isinstance(match, cat.Match):
+                _book, match, stop = await self._place(match)
+                if stop:
+                    return None
+            if match.main is None or match.main.kind not in ("building", "floor"):
+                return None
+            window = windows[i] or (self._now() - timedelta(hours=1), self._now())
+            read = await self._measure_at(book, match, "energy", window, "average")
+            pace = read.used.per_hour if read.used else None
+            if not read.is_total or pace is None or str(read.unit).lower() != "kwh":
+                return None
+            shown = "newest" if stat == "latest" else "average"
+            detail = {
+                shown: _figure(pace),
+                "read_as": BY_THE_METERS,
+                "_series": (read.detail or {}).get("_series", []),
+            }
+            return replace(
+                read, quantity=quantity, unit="kW", value=pace, is_total=False, detail=detail
+            )
+
+        counted = dict(
+            zip(range(len(reads)), await asyncio.gather(*map(_counted, range(len(reads)))))
+        )
+        if always:
+            nothing = {"value": None, "status": NO_ROWS, "used": None}
+            return [counted[i] or replace(r, **nothing) for i, r in enumerate(reads)]
+        if not all(counted[i] for i in have) or not any(
+            _disagree(reads[i].value, reads[i].unit, counted[i].value) for i in have
+        ):
+            return reads
+        return [counted[i] if i in have else r for i, r in enumerate(reads)]
+
+    async def _course_by_the_meters(
+        self, read: Dict[str, Any], place: str, start: str, end: str, every: str
+    ) -> Dict[str, Any]:
+        """The power of the building or of a floor hour by hour, from its meters when they differ."""
+        _book, match, stop = await self._place(place)
+        if stop or not match.main or match.main.kind not in ("building", "floor"):
+            return read
+        counted = await self._over_time(place, "energy", start, end, every, as_power=True)
+        if counted.get("status") != OK or counted.get("unit") != "kW":
+            return read
+        told, by_them = (
+            [float(r["average"]) for r in one.get("slices") or [] if r.get("average") is not None]
+            for one in (read, counted)
+        )
+        if not told or not by_them:
+            return read
+        if not _disagree(statistics.fmean(told), read["unit"], statistics.fmean(by_them)):
+            return read
+        return {**counted, "quantity": read["quantity"], "read_as": BY_THE_METERS}
 
     async def _by_the_meter_then(
         self, read: Dict[str, Any], place: str, window: Tuple[datetime, datetime]
@@ -4558,6 +4658,9 @@ class Toolbox:
         reads = await self._on_one_footing(
             [side["place"] for side in sides[:6]], windows, quantity, stat, reads
         )
+        reads = await self.by_the_meters(
+            [side["place"] for side in sides[:6]], windows, quantity, stat, reads
+        )
         for i, (window, read) in enumerate(zip(windows, list(reads))):
             read = reads[i] = _in_the_unit_of(reads[:i], read)
             if window and read.used:
@@ -4678,6 +4781,8 @@ class Toolbox:
                 read = await self._measure(place, quantity, window, "average")
         if read.status != OK or read.value is None:
             return read.result()
+        [read] = await self.by_the_meters([place], [window], quantity, "average", [read])
+        by_meter = (read.detail or {}).get("read_as") == BY_THE_METERS
         zone = ZoneInfo(self.tz)
         # "1,820 kWh on Christmas Day." "Is that normal for a Friday?" was answered in kW.
         in_amounts = (
@@ -4708,14 +4813,41 @@ class Toolbox:
         rows: List[Dict[str, Any]] = []
         in_part = other_rooms = 0
         rooms_now = _rooms_read(read)
+        # A week in which the building was shut says nothing about a usual one: Christmas Eve was
+        # one of the three Thursdays that New Year's night was set beside (1 January 2027).
+        first = min(a for a, _b in judgement.earlier(begins, ends, judgement.TURNS_BACK - 1))
+        shut = [
+            c
+            for c in await closures.between(
+                self, f"{first:%Y-%m-%d %H:%M}", f"{ends:%Y-%m-%d %H:%M}"
+            )
+            if c["_whole"]
+        ]
+
+        def _closed(a: datetime, b: datetime) -> bool:
+            return any(
+                c["from"] < f"{b:%Y-%m-%d %H:%M}" and c["to"] > f"{a:%Y-%m-%d %H:%M}" for c in shut
+            )
+
+        in_closure: List[str] = []
         for turn in range(judgement.TURNS_BACK):
-            spans = list(judgement.earlier(begins, ends, turn))
+            spans = []
+            for a, b in judgement.earlier(begins, ends, turn):
+                if _closed(a, b):
+                    in_closure.append(f"{a:%Y-%m-%d}")
+                else:
+                    spans.append((a, b))
             weeks = await asyncio.gather(
                 *(
                     self._measure(place, quantity, (_store(a), _store(b)), "average")
                     for a, b in spans
                 )
             )
+            if by_meter:
+                then = [(_store(a), _store(b)) for a, b in spans]
+                weeks = await self.by_the_meters(
+                    [place] * len(then), then, quantity, "average", weeks, always=True
+                )
             for (a, b), before in zip(spans, weeks):
                 if summed and read.used and before.used:
                     if abs(before.used.covered - read.used.covered) > 0.05:
@@ -4750,7 +4882,11 @@ class Toolbox:
         if turn and rows:
             basis += (
                 f", between {rows[-1]['from'][:10]} and {rows[0]['to'][:10]}: the weeks left out "
-                "hold too few readings"
+                + (
+                    "were in a closure or hold too few readings"
+                    if in_closure
+                    else "hold too few readings"
+                )
             )
         said = judgement.in_words(value, str(unit), stands, basis)
         result = {
@@ -4769,6 +4905,7 @@ class Toolbox:
             "from": self._to_local(window[0]),
             "to": self._to_local(window[1] + timedelta(seconds=1)),
             shown: _figure(value),
+            **({"read_as": BY_THE_METERS} if by_meter else {}),
             **({"the_figures_are": _PEOPLE_AT_ONCE.format(n=of_all)} if of_all else {}),
             "usual_is_read_from": basis,
             **stands,
@@ -4779,6 +4916,16 @@ class Toolbox:
                 else {}
             ),
             **({"earlier_periods_left_out": f"{in_part}, read only in part"} if in_part else {}),
+            **({"left_out_because_the_building_was_closed": in_closure} if in_closure else {}),
+            **(
+                {
+                    "this_period_is_in_a_closure": "the building is closed in the period asked "
+                    "about, and the usual figure is of weeks in which it was open: say so, it "
+                    "explains a difference"
+                }
+                if _closed(begins, ends)
+                else {}
+            ),
             **(
                 {
                     "not_compared_with": f"{other_rooms} earlier periods, in which fewer than half "
@@ -5122,6 +5269,10 @@ class Toolbox:
             [cat.Match(cat.FOUND, f.said, [f]) for f in floors],
             [window] * len(floors), quantity, stat, reads,
         )  # fmt: skip
+        reads = await self.by_the_meters(
+            [cat.Match(cat.FOUND, f.said, [f]) for f in floors],
+            [window] * len(floors), quantity, stat, reads,
+        )  # fmt: skip
         have = [r for r in reads if r.value is not None]
         if not have:
             why = NO_ROWS if any(r.status == NO_ROWS for r in reads) else NOTHING_MATCHED
@@ -5177,6 +5328,13 @@ class Toolbox:
         if len(have) < len(floors):
             result["floors_without_a_figure"] = [r.place for r in reads if r not in have]
         self._for_their_size(result, floors)
+        if window and result["statistic"] == "total":
+            asked = f"{self.question} {self.in_full}"
+            result.update(
+                await metered.priced_each(
+                    result["floors"], unit, asked, window, self.tz, self._sparql
+                )
+            )
         if unit == full.PEOPLE and stat in ("latest", "average"):
             await self._add_how_full_floors(result, book, floors, quantity, window, stat)
         if window:
@@ -5226,6 +5384,21 @@ class Toolbox:
         self, place: str, quantity: str, start: str, end: str, every: str = "day"
     ) -> Dict[str, Any]:
         """One average an hour or a day, with the highest, the lowest and the change."""
+        read = await self._over_time(place, quantity, start, end, every)
+        if read.get("status") == OK and str(read.get("unit")) in _KILOWATTS and read.get("slices"):
+            return await self._course_by_the_meters(read, place, start, end, every)
+        return read
+
+    async def _over_time(
+        self,
+        place: str,
+        quantity: str,
+        start: str,
+        end: str,
+        every: str = "day",
+        as_power: bool = False,
+    ) -> Dict[str, Any]:
+        """``read_over_time`` of the sensors named; ``as_power`` gives a meter's amounts an hour."""
         window = self._window(start, end)
         if isinstance(window, dict):
             return window
@@ -5279,7 +5452,7 @@ class Toolbox:
         only = book.measuring(specs) if not points and kind == "building" else []
         if len(only) == 1 and only[0].kind == "equipment":
             # As for one figure: the voltage of the building is that of its one meter.
-            got = await self.read_over_time(only[0].said, quantity, start, end, every)
+            got = await self._over_time(only[0].said, quantity, start, end, every, as_power)
             if got.get("status") == OK:
                 got["note"] = f"measured at the {only[0].said} only"
             return got
@@ -5289,7 +5462,7 @@ class Toolbox:
         refused = await self._refused_by_policy(points, age, seconds)
         if refused and seconds < refused.get("one_value_each_s", 0) <= 86400:
             self._given_coarser = access_said.span_said(refused["one_value_each_s"])
-            return await self.read_over_time(place, quantity, start, end, "day")
+            return await self._over_time(place, quantity, start, end, "day", as_power)
         if refused:
             return refused
         begins = self._slice_starts(window, seconds)
@@ -5341,10 +5514,17 @@ class Toolbox:
             counted = len(worth) == len(found)
             unit = amount_unit if counted else unit
 
-        def _slice(b: Any, uuid: str) -> float:
-            return b.mean * b.n * worth.get(uuid, 1.0) if counted else b.mean
+        as_power = as_power and bool(counted) and unit.lower() == "kwh"
 
-        shown = "total" if counted else "average"
+        def _slice(b: Any, uuid: str) -> float:
+            amount = b.mean * b.n * worth.get(uuid, 1.0) if counted else b.mean
+            if as_power:
+                long = min(begins[b.index + 1], until) - max(begins[b.index], window[0])
+                amount /= max(long / timedelta(hours=1), 1 / 60)
+            return amount
+
+        shown = "total" if counted and not as_power else "average"
+        unit = "kW" if as_power else unit
         if chosen:
             using = next(p for p in points if p.uuid in found)
             series = {b.index: (_slice(b, using.uuid), b.n) for b in found[using.uuid]}
@@ -5562,6 +5742,11 @@ class Toolbox:
             if counter is None:
                 return False
             if not counter:
+                until = min(window[1] + timedelta(seconds=1), self._now())
+                found[p.uuid] = metered.evened(
+                    found[p.uuid],
+                    lambda i: begins[i] >= window[0] and begins[i + 1] <= until,
+                )
                 continue
             (slices, _), (stats, _) = await asyncio.gather(
                 self._sliced([p], window, seconds, begins, extremes=True),
@@ -6553,6 +6738,9 @@ class Toolbox:
             "match": "exact" if hits[0][1] >= 1.0 else "closest names, check it is the one asked",
             "records": [book.shown(r) for r in best[:3]],
         }
+        if best[0].register == tariffs.REGISTER:
+            held, today = book.rows.get(tariffs.REGISTER) or [], self._to_local(self._now())[:10]
+            result.update(tariffs.still_in_use(tariffs.REGISTER, held, today))
         others = [f"{r.label or r.id} ({r.register})" for r, _ in hits if r not in best[:3]]
         if others:
             result["other_names_like_it"] = others
@@ -6870,6 +7058,7 @@ class Toolbox:
         result.update(book.below_their_minimum(every))
         if any(reg.MONEY_RE.search(k) for r in rows[:5] for k in r.fields):
             result["amounts_are_in"] = await self._currency()
+        result.update(tariffs.still_in_use(chosen, every, self._to_local(self._now())[:10]))
         sums = book.totals(rows)
         if sums:
             result["totals"] = {**sums, "of_rows": len(rows)}

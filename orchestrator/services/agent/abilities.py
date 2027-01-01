@@ -105,9 +105,21 @@ _CAN_IT_MAKE_RE = re.compile(
 )
 
 
+#: "Can the building generate a dashboard for managers?" was told that nothing is on record. Of the
+#: building or the system, and of no quantity or place, it asks what can be made and orders nothing.
+_CAN_THE_BUILDING_MAKE_RE = re.compile(
+    r"^\W*(?:can|could|does|do|will|would|is)\s+(?:the|this|your)\s+(?:smart\s+)?(?:building|system|"
+    r"platform|assistant|software|tool)(?:\s+(?:able\s+to|also|automatically|ever)){0,2}\s+(?:make|"
+    r"draw|create|give|show|produce|generate|provide|have|offer|build)\s+(?:[\w-]+\s+){0,3}"
+    r"dashboards?\b(?:\s+for\s+(?:[\w-]+\s*){1,4})?\W*$",
+    re.IGNORECASE,
+)
+
+
 def whether_it_makes_them(question: str) -> bool:
     """Whether somebody asks if charts or files can be made here, and not for one of them."""
-    return bool(_CAN_IT_MAKE_RE.match(question or ""))
+    text = question or ""
+    return bool(_CAN_IT_MAKE_RE.match(text) or _CAN_THE_BUILDING_MAKE_RE.match(text))
 
 
 #: An order to change what a record says: "assign the first one to the plumber". It was looked
@@ -303,6 +315,8 @@ def cannot(names: Sequence[str], has_settings: bool = False) -> List[str]:
         "moved from here, and the building team does that in their own system",
         "judge what somebody intends, or say who did something",
         "follow somebody or know where they are: they say which room they are in",
+        "make a dashboard that stays open and keeps itself up to date: it draws a chart or makes a "
+        "file each time one is asked for",
     ]
     if _measures(names, "noise", "sound"):
         said.append(

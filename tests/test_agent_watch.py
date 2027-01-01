@@ -13,7 +13,14 @@ import pytest
 
 from orchestrator.services.agent import watch
 from orchestrator.services.agent.readings import Newest
-from tests.test_agent_toolbox import NOW, Policy, Reader, box, fresh_copies, graph  # noqa: F401
+from tests.test_agent_toolbox import (  # noqa: F401
+    NOW,
+    Policy,
+    Reader,
+    box,
+    fresh_copies,
+    graph,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -340,6 +347,24 @@ def test_how_loud_is_too_loud_is_asked_with_what_is_recommended_for_each_use(
               set_one(place="Room 7.31", limit="recommended"))  # fmt: skip
     assert not store.docs and out["waits"]
     assert "up to 40 dB for quiet study, up to 50 dB for an office (G)" in out["text"]
+
+
+@pytest.mark.parametrize("words", ["upstairs", "the upper floors", "the floors above ground"])
+def test_upstairs_is_every_floor_above_the_ground_floor(
+    words, box, redis, monkeypatch  # noqa: F811
+):
+    """It was told that there is no room or area called upstairs (BUG-2766)."""
+
+    async def above(tools):
+        return [3, 7]  # one of them has no sensor for it
+
+    monkeypatch.setattr(watch.upstairs, "floors", above)
+    toolbox, store = box(Reader(newest=WARM)), Store()
+    order = set_one(place=words, value=26)
+    told = say(toolbox, store, f"tell me when it gets above 26 degrees {words}", order)["text"]
+    assert "no room or area" not in told
+    assert len(store.docs) == 1 and "(floors 3 and 7)" in told
+    assert {p["uuid"] for p in store.docs[0]["watch"]["points"]} >= {T31, T32, T33}
 
 
 def test_a_place_that_is_not_here_gets_no_alert(box, redis):  # noqa: F811

@@ -512,7 +512,9 @@ async def said(tools: Any, now: Optional[datetime] = None, question: str = "") -
         "its dates and what it still allows; it settles whether the place can be used then. Then "
         "answer the question itself: the usual hours, the place, the person or the figure asked "
         "for, as it holds when the building is open. An answer that gives only the closure "
-        "answers nothing but 'is it open?'. A closure keeps people out. It does not say that lifts, "
+        "answers nothing but 'is it open?'. What is read NOW during a closure is how the closed "
+        "building is: 'no one is in the meeting rooms, because the building is closed', never 'when "
+        "the building is open, all rooms are empty'. A closure keeps people out. It does not say that lifts, "
         "plant, alarms, Security or people on call have stopped: say that only if a record does."
         + (f"\n{later}" if later else "")
         + (f"\n{hours}" if hours else "")

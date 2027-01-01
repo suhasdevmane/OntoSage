@@ -10,9 +10,10 @@ from typing import Any, Dict, List
 import pytest
 
 from orchestrator.services.agent import catalogue as cat
-from orchestrator.services.agent import first_attempt, question_notes, upstairs
+from orchestrator.services.agent import first_attempt, question_notes
 from orchestrator.services.agent import second_attempt as sa
 from orchestrator.services.agent import toolbox as tb
+from orchestrator.services.agent import upstairs
 
 pytestmark = pytest.mark.unit
 
@@ -437,3 +438,22 @@ def test_the_reason_of_something_upstairs_is_read_for_the_building() -> None:
     given = {"place": "upstairs", "quantity": "electricity"}
     got = asyncio.run(upstairs.read(Box(), "what_else_changed", given))
     assert got["place"] == "the building" and "of which these floors" in got["read_as"]
+
+
+@pytest.mark.parametrize(
+    "here, place, said, each",
+    [
+        ((0, 1, 2, 3), "upstairs", "floors 1 to 3", ["floor 1", "floor 2", "floor 3"]),
+        ((0, 1, 2), "the upper floors", "floors 1 and 2", ["floor 1", "floor 2"]),
+        ((0, 1), "upstairs", "floor 1", ["floor 1"]),
+        ((1, 2, 4, 5), "upstairs", "floors 2, 4 and 5", ["floor 2", "floor 4", "floor 5"]),
+        ((0, 1, 2), "downstairs", "the ground floor, floor 0", ["floor 0"]),
+    ],
+)
+def test_an_alert_is_told_which_floors_upstairs_is(here, place, said, each) -> None:
+    assert asyncio.run(upstairs.as_floors(Tools(floors=here), place)) == (said, each)
+
+
+@pytest.mark.parametrize("place", ["", "Room 2.01", "the building", "floor 2"])
+def test_a_place_with_a_name_of_its_own_is_not_several_floors(place) -> None:
+    assert asyncio.run(upstairs.as_floors(Tools(), place)) is None

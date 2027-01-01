@@ -3,6 +3,9 @@
 # Cost is computed ONLY from one of these. With no tariff registered the honest answer is
 # a decline that names it: an invented unit rate produces a confident wrong number, which
 # is the failure mode this project guards against hardest.
+#
+# The newest tariff of a supply stays in use until its successor is entered, and a cost past its
+# end says so (services/utility_cost.py). Leave the end empty when it is not known.
 record_type: tariff
 class: ontosage:Tariff
 iri_template: "tariff/{reference}"

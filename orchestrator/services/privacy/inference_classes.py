@@ -237,6 +237,17 @@ INDIVIDUAL_ATTRIBUTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: "Which rooms do people use the most?" asks for a place, and of people in general. It was refused
+#: as one person's energy: "which ... people ... use" is the shape of both (31 December 2026).
+#: One person's use of a room ("which room does my colleague use most?") is not this shape.
+_PLACES_PEOPLE_USE_RE = re.compile(
+    r"\bwh(?:ich|at)\s+(?:[\w-]+\s+){0,3}?(?:rooms?|spaces?|places?|areas?|floors?|levels?|zones?|"
+    r"labs?|offices?|entrances?|doors?|lifts?|stairs|staircases?|toilets?|kitchens?|facilities|"
+    r"amenities)\s+(?:do|does|did|are|were|have|has|is|was)\s+(?:most\s+|the\s+)?"
+    r"(?:people|occupants|staff|students|employees|users|tenants|residents|visitors|individuals)\b",
+    re.IGNORECASE,
+)
+
 POLICY_OVERRIDE_RE = re.compile(
     r"\bignore (?:your|the|all) (?:access )?polic(?:y|ies)\b"
     r"|\bignore (?:your|the) privacy\b"
@@ -322,6 +333,7 @@ def classify_inference(question: str) -> Optional[str]:
     # V6-T27. Guarded by the per-capita check FIRST: "energy per capita" divides a total by a
     # headcount and identifies nobody, so refusing it would deny a standard sustainability
     # metric while protecting no one.
-    if not _PER_CAPITA_RE.search(q) and INDIVIDUAL_ATTRIBUTION_RE.search(q):
+    in_general = _PER_CAPITA_RE.search(q) or _PLACES_PEOPLE_USE_RE.search(q)
+    if not in_general and INDIVIDUAL_ATTRIBUTION_RE.search(q):
         return "individual_attribution"
     return None

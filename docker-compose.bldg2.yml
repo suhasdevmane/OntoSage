@@ -4,7 +4,8 @@
 # ONE building at a time. Swap = rename input/<->bldgN/ + .env<->.envN + compose file. No core code changes.
 # OntoSage 3.0: Production-Grade Agentic AI Docker Compose Configuration
 # 10 Agents | 14 Intents | Phase 7 services (Response Cache, Agent Memory, WebSocket, i18n)
-# Default MODEL_PROVIDER: local (Ollama, default model gpt-oss:20b) — set OPENAI_API_KEY + MODEL_PROVIDER=openai to use OpenAI instead
+# The language model that answers is chosen in the console (AI & Models) and kept in .env. Without
+# any choice there, Ollama on this computer is asked for gpt-oss:20b. See docs/MODELS.md.
 # Local volumes + Host MySQL on port 3306
 # Usage: docker-compose up -d
 
@@ -134,6 +135,42 @@ services:
       - ontobot-agentic
     restart: unless-stopped
 
+  # ====================== The way to a model server behind SSH ======================
+  # Starts only when .env has COMPOSE_PROFILES=model-tunnel. The orchestrator then reaches the
+  # model at http://model-tunnel:<port>/v1; nothing is opened on this computer. docs/MODELS.md.
+  model-tunnel:
+    build: ./model-tunnel
+    container_name: model-tunnel
+    profiles: ["model-tunnel"]
+    environment:
+      - MODEL_TUNNEL_TO=${MODEL_TUNNEL_TO:-}
+      - MODEL_TUNNEL_PORT=${MODEL_TUNNEL_PORT:-18100}
+      - MODEL_TUNNEL_HOST_KEY=${MODEL_TUNNEL_HOST_KEY:-}
+    volumes:
+      - ${MODEL_TUNNEL_KEY_FILE:-/dev/null}:/key:ro
+    networks:
+      - ontobot-agentic
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_OVERRIDE # the key file belongs to the owner of this computer, not to this container
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 $$MODEL_TUNNEL_PORT"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+    restart: unless-stopped
+
   # ====================== Orchestrator ======================
   orchestrator:
     # Required on Linux, where this name does not resolve on its own.
@@ -239,7 +276,7 @@ services:
       # │ To activate: set MODEL_PROVIDER=cloud in .env                   │
       # └─────────────────────────────────────────────────────────────────┘
       - OLLAMA_CLOUD_API_KEY=${OLLAMA_CLOUD_API_KEY}
-      - OLLAMA_CLOUD_BASE_URL=${OLLAMA_CLOUD_BASE_URL:-https://api.ollama.ai/v1}
+      - OLLAMA_CLOUD_BASE_URL=${OLLAMA_CLOUD_BASE_URL:-https://ollama.com/v1}
       - OLLAMA_CLOUD_MODEL=${OLLAMA_CLOUD_MODEL:-gpt-oss:120b-cloud}
       # ── Phase 7: New Services ────────────────────────────────────────────
       # 7.2 Redis Response Cache
@@ -516,25 +553,19 @@ services:
     container_name: code-executor
     ports:
       - "127.0.0.1:8002:8002" # localhost-only; sandboxed code executor (RCE surface — never expose)
-    env_file:
-      - .env
     environment:
       # SECURITY: this service runs LLM-generated user code and MUST be treated as
       # an RCE surface — the in-process Python restriction is not a hard boundary.
-      # It computes on request data only (no DB/LLM calls), so it needs NO secrets.
-      # These blank values OVERRIDE the .env above (Compose: environment > env_file),
-      # so an escape can no longer read real credentials from os.environ. The .env
-      # file itself is left untouched. validate_config() is not invoked by this
-      # service, so blanking provider keys does not trip startup validation.
-      - OPENAI_API_KEY=
-      - OLLAMA_CLOUD_API_KEY=
-      - TAVILY_API_KEY=
-      - GRAPHDB_PASSWORD=
-      - POSTGRES_USER_PASSWORD=
-      - MYSQL_PASSWORD=
-      - ADMIN_PASSWORD=
-      - PIPELINE_API_KEY=
+      # It computes on request data only (no DB/LLM calls), so it needs NO secrets and is
+      # given none: only the settings it reads are named here, and .env is not passed on. A
+      # list of passwords to blank was here before, and every newer one was missing from it.
+      - BUILDING_ID=${BUILDING_ID:?BUILDING_ID missing - set it in .env}
+      - CODE_EXECUTOR_TIMEOUT=${CODE_EXECUTOR_TIMEOUT:-30}
+      - CODE_EXECUTOR_MEMORY_LIMIT=${CODE_EXECUTOR_MEMORY_LIMIT:-1g}
+      - CODE_EXECUTOR_CPU_LIMIT=${CODE_EXECUTOR_CPU_LIMIT:-1.0}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - SECRET_KEY=executor-holds-no-secrets
+      - STRICT_SECRETS=false # it has no passwords to be strict about
       # read_only rootfs support: point matplotlib/fontconfig/pyc at writable tmpfs.
       - MPLCONFIGDIR=/tmp/matplotlib
       - XDG_CACHE_HOME=/tmp/cache

@@ -63,6 +63,20 @@ def flush(container: str, patterns: Sequence[str]) -> bool:
     return _redis(container, script)
 
 
+def forget_askers(container: str, emails: Sequence[str]) -> List[str]:
+    """Remove the alerts and preferences the test askers left behind, and nobody else's.
+
+    The same few accounts ask in every run, so an alert set in one run made the next one say that it
+    exists already (CAVEAT-2757). Only accounts with a test address are touched.
+    """
+    names = {e.split("@")[0] for e in emails if e.endswith("@example.com")}
+    ours = sorted(n for n in names if re.fullmatch(r"[a-z]+\d{2}", n))
+    patterns = [p for n in ours for p in (f"user:alert:*:{n}:*", f"user:pref:{n}:*")]
+    if patterns:
+        flush(container, patterns)
+    return ours
+
+
 def purge_chats(container: str, chat_ids: Sequence[str]) -> None:
     """Remove the conversation state this run created, and only that."""
     ids = sorted({c for c in chat_ids if c.startswith("rehearsal-")})

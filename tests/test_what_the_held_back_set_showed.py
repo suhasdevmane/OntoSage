@@ -51,6 +51,9 @@ def test_a_report_is_still_a_report(said):
         "Who should I talk to if I want to see the latest energy report?",
         "Who can I ask for a floor plan?",
         "Who do I contact to get a forecast of the demand?",
+        # Somebody with something to tell, who orders no document.
+        "I need to report something about the network. Who do I get in touch with?",
+        "I want to report a broken blind, how does that work?",
     ],
 )
 def test_a_question_for_a_person_makes_nothing(question):
@@ -58,7 +61,13 @@ def test_a_question_for_a_person_makes_nothing(question):
 
 
 @pytest.mark.parametrize(
-    "question", ["Give me the latest energy report", "Show me a floor plan", "Export the readings"]
+    "question",
+    [
+        "Give me the latest energy report",
+        "Show me a floor plan",
+        "Export the readings",
+        "Prepare figures to report to the board",
+    ],
 )
 def test_what_is_to_be_made_is_still_made(question):
     assert first_attempt._makes_something(question)

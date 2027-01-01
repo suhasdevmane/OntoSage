@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 from shared.utils import get_logger
 
 from . import catalogue as cat
-from . import judgement, metered
+from . import judgement, metered, upstairs
 
 logger = get_logger(__name__)
 
@@ -372,6 +372,13 @@ async def _sensors(tools: Any, place: str, quantity: str, message: str) -> Any:
     book = await tools._map()
     if not book.measuring(specs):
         return {"status": NOT_HERE}
+    together = await upstairs.as_floors(tools, place)
+    if together:
+        each = [await _sensors(tools, one, quantity, message) for one in together[1]]
+        with_one = [got for got in each if not isinstance(got, dict)]
+        if not with_one:
+            return each[0]
+        return together[0], [group for got in with_one for group in got[1]], with_one[0][2]
     book, match, stop = await tools._place(place or "the building")
     several = list(match.candidates) if stop and match.status == cat.SEVERAL else []
     if several and (_ANY_RE.search(f"{place} {message}") or re.search(r"s\s*$", place)):

@@ -196,16 +196,22 @@ def test_at_the_call_limit_the_model_must_answer_from_what_it_holds():
     assert [s["force"] for s in model.seen] == [False, False, False, True]
 
 
-def test_calls_beyond_the_limit_in_one_reply_are_not_run():
-    many = [call("find_places", {"name_or_kind": f"r{i}"}, f"c{i}") for i in range(4)]
+def test_calls_asked_for_together_are_finished_up_to_a_few_beyond_the_limit():
+    """Three floors of five were read, because the other two stood past the sixth call."""
+    many = [call("find_places", {"name_or_kind": f"r{i}"}, f"c{i}") for i in range(9)]
+    model = Model({"tool_calls": many}, {"content": "Enough."})
     tools = Tools()
-    out = run(
-        loop.answer(
-            "q", tools, Model({"tool_calls": many}, {"content": "ok"}), "now", max_tool_calls=2
-        )
-    )
-    assert len(tools.calls) == 2
-    assert [s["status"] for s in out["steps"]][2:] == [tb.FAILED, tb.FAILED]
+    out = run(loop.answer("q", tools, model, "now", max_tool_calls=3))
+    assert len(tools.calls) == 3 + loop.MORE_AT_ONCE
+    beyond = [s for s in out["steps"] if "call limit" in str(s["result"].get("error"))]
+    assert len(beyond) == 2 and model.seen[-1]["force"]  # and then it must answer
+
+
+def test_a_call_asked_for_after_the_limit_is_not_run():
+    script = [{"tool_calls": [call("find_places", {"name_or_kind": f"r{i}"})]} for i in range(4)]
+    tools = Tools()
+    run(loop.answer("q", tools, Model(*script, {"content": "Enough."}), "now", max_tool_calls=3))
+    assert len(tools.calls) == 3
 
 
 def test_arguments_that_are_not_json_are_an_unreadable_call():

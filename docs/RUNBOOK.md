@@ -9,11 +9,7 @@ This runbook covers day-to-day operation of OntoSage: starting and stopping serv
 ### Start the Full Stack
 
 ```bash
-# Standard mode (OpenAI or local models already configured)
 docker compose up -d
-
-# With local GPU (Ollama)
-docker compose --profile local-gpu up -d
 
 # Start a specific service only
 docker compose up -d orchestrator
@@ -285,38 +281,20 @@ docker exec -i ontosage-mysql mysql \
 
 ---
 
-## Switching LLM Providers
+## Changing the Language Model
 
-### Switch to OpenAI
+In the console, on **AI & Models**: **Use this one** on another model, then restart the service when the
+page offers it. Going back is the same step on the earlier model. [MODELS.md](MODELS.md) says how to add
+one, with or without a key.
 
-```bash
-# Update .env
-MODEL_PROVIDER=openai
-OPENAI_API_KEY=sk-your-key
-OPENAI_MODEL=gpt-4o-mini
-
-# Restart orchestrator
-docker compose restart orchestrator
-```
-
-Or using the PowerShell script (Windows):
-
-```powershell
-.\switch-provider.ps1 openai
-```
-
-### Switch to Local Ollama
+What answers now:
 
 ```bash
-MODEL_PROVIDER=local
-docker compose --profile local-gpu restart orchestrator
+docker compose logs orchestrator | grep -E "Initialized .* LLM|\[model\]" | tail -3
 ```
 
-Verify the switch:
-
-```bash
-docker compose logs orchestrator | grep "MODEL_PROVIDER"
-```
+By hand, in `.env`: `MODEL_PROVIDER` and the `HOSTED_LLM_*` or `OLLAMA_*` lines, then
+`docker compose up -d orchestrator`. A `restart` does not read a hand-made change of `.env`.
 
 ---
 
@@ -460,10 +438,12 @@ If the container is OOMing, increase `CODE_EXECUTOR_MEMORY_LIMIT`.
 
 ### LLM Responses Are Slow
 
-For Ollama (local mode):
-- Check GPU: `nvidia-smi`
-- Verify model is loaded: `docker exec ollama ollama list`
-- Switch to a smaller model: `OLLAMA_MODEL=llama3.2:7b`
+- A larger model takes longer: `qwen3.8:27b` about four times as long as `gpt-oss:20b` on open questions.
+  Change to the quicker one on **AI & Models** if that matters more.
+- Is the model wholly on the graphics card? `nvidia-smi` on its machine; for Ollama, `ollama ps` must say
+  `100% GPU`.
+- Are more people asking than the model's server works on together? The rest wait, and the chat says so.
+- Is the computer itself hot? A laptop that throttles made every answer several times slower.
 
 For OpenAI:
 - Check for 429 rate limiting in logs

@@ -34,7 +34,8 @@ approval.**
   (review of 25 December) and sections 5 and 6 first.** Order: S1 make the tool loop sound, S2
   widen the benchmark, S3 bldg2 and bldg3, S4 catalogue, S5 loop first and conversation, S6 what
   the loop cannot do, S7 fit to run, S8 final sealed run. V12 and every earlier plan are closed
-  records.
+  records. What comes after it is in
+  [`tasks/PLAN_2026-12-31_PRODUCTION.md`](./tasks/PLAN_2026-12-31_PRODUCTION.md) (section 0 says where it stands).
 - **How a change is judged:** the keyed benchmark ([`docs/KEYED_BENCH.md`](./docs/KEYED_BENCH.md)).
   The development half while working; the sealed half once, at the end. **Never open anything
   under a `sealed/` folder or `outputs/keyed_bench/_sealed/` while changing the system.** A hand
@@ -192,7 +193,7 @@ these is wrong for this project even if it "works." Depth lives in `ONTOSAGE.md`
    exist but are not yet exercised by a fixture. A new backend is **a new adapter**, never edits to the
    agents.
 
-10. **Local or API models, independently.** `MODEL_PROVIDER` = `openai` / `local` (Ollama) / `cloud`;
+10. **Local or API models, independently.** `MODEL_PROVIDER` = `hosted` (any service with the OpenAI protocol) / `local` (Ollama) / `cloud` / `openai`;
     `EMBEDDING_PROVIDER` is independent. Never hardcode a provider or model — go through `llm_manager`
     + `shared/config.py`. Solutions must work under both local and API providers.
 
@@ -399,7 +400,7 @@ gave and whether a refusal is established; record-only, returned on `/v1` as `on
 | MongoDB | 27017 | Full chat transcripts (OpenWebUI) |
 
 ### Providers & auth
-- `shared/config.py` is the single source of truth. `MODEL_PROVIDER` = `openai` / `local` (Ollama) / `cloud`;
+- `shared/config.py` is the single source of truth. `MODEL_PROVIDER` = `hosted` (any service with the OpenAI protocol) / `local` (Ollama) / `cloud` / `openai`;
   `EMBEDDING_PROVIDER` = `openai` (1536-d) / `local` (MiniLM 384-d) — independent.
 - `STRICT_SECRETS=true` refuses startup on default passwords; secrets masked in `Settings` repr.
 - `auth_manager.py`: Argon2id + Redis sessions (7-day). RBAC (`middleware/rbac.py`): 6 roles × 20 perms;
@@ -451,10 +452,16 @@ First `Read` target for a task — go straight to the symbol (line numbers drift
 | The console's building pages (files, model from lists, records, readings, opening hours, access, people) | `orchestrator/admin_building.py` · `router`; `services/building_files.py` · `save`, `check`, `unpack`; `config/building_files.yaml` (what every file is for); page `config-panel/html/building.js` |
 | A model from three lists; a register as a spreadsheet; an export of readings | `services/model_tables.py`; `services/register_tables.py`, `config/record_columns.yaml`; `services/readings_load.py`, `readings_admin.py` |
 | Meters that count up | `services/agent/running_total.py` |
+| The rate of a supply, what a period cost, a tariff used past its end | `services/utility_cost.py` · `pick_tariff`; `services/agent/tariffs.py` · `lookups`, `still_in_use` |
 | Questions that got no answer, for the manager | `services/unanswered.py` · `outcome_of`, `questions` |
 | One account for the console and the chat | `services/openwebui_sync.py`; the chat's own requests: `services/chat_chores.py` |
 | Slow looks of the console, shared for a minute | `services/shared_looks.py` · `looks`; forgotten in `main._after_graph_change` |
 | Settings saved in the console, read at the start | `shared/saved_settings.py` |
+| The language models an owner has saved, which one is in use, which one stands in | `services/saved_models.py`; `admin_models.py` · `router`; page `config-panel/html/models.js`; `config/model_services.yaml` (the services offered); guide `docs/MODELS.md` |
+| "Try it": address, key, model, an answer, a lookup call | `services/model_check.py` |
+| Settings a served model refuses, learnt from its own error | `services/model_dialect.py`; `llm_manager.py` |
+| Reaching a model on another machine; serving one on a GPU server | `model-tunnel/` (compose service `model-tunnel`, profile of the same name); `model-server/` is the owner's own, git-ignored since 1 January 2027: never commit it |
+| Which turns stay with code when the tool loop is the one engine (`ONE_ENGINE_ENABLED`: off by default, on in a building's settings; measured in `tasks/ONE_ENGINE_2027-01-01.md`) | `services/agent/one_engine.py`; asked by `first_attempt.py` · `wanted` |
 | The site's reference pages of files and registers | `scripts/files_reference.py --to ../OntoSage-docs.github.io/_docs` |
 | What a served model is shown of a tool | `services/agent/spelled_out.py` · `spelled_out`; `llm_manager.py` · `_tool_request` |
 | Second attempt by tool calls (`SECOND_ATTEMPT_ENABLED`) | `services/agent/second_attempt.py` · `wanted`, `run`, `decide`; `toolbox.py`; `loop.py`; `llm_manager.py` · `generate_with_tools` |

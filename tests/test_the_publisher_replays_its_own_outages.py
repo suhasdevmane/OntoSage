@@ -175,7 +175,7 @@ def test_a_replayed_wide_row_takes_its_values_from_its_own_hour(monkeypatch):
     monkeypatch.setattr(
         pub._signal,
         "next_value",
-        lambda u, k, lo, hi, dec, when=None, step_s=None: (seen.append(when) or (21.0, 21.0)),
+        lambda u, k, lo, hi, dec, when=None, **_: (seen.append(when) or (21.0, 21.0)),
     )
     at = datetime(2026, 10, 9, 3, 0, 0)
     row = pub.make_row_values([{"cname": "u1", "dtype": "float", "ctype": "float"}], at=at)

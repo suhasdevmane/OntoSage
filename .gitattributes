@@ -17,3 +17,6 @@ OntoSage_IMWUT_supplementary/** -text
 # Code and data of the PhD thesis's own figures and tables: the study's graph is checked against its recorded
 # SHA-256, so its bytes, line endings included, must be identical on every clone.
 OntoSage_PhD_thesis_analysis/** -text
+
+# Read by sh in a Linux container, where a carriage return is part of the command.
+*.sh text eol=lf

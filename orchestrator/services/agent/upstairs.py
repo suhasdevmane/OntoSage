@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 ABOVE_RE = re.compile(
     r"^\W*(?:the\s+|all\s+|all\s+the\s+)?(?:upstairs|upper\s+(?:floors?|levels?|store?ys?)|"
@@ -78,6 +78,24 @@ async def floors(tools: Any) -> List[int]:
 
 def _ground_of(numbers: Sequence[int]) -> int:
     return 0 if 0 in numbers else 1 if 1 in numbers else min(numbers)
+
+
+async def as_floors(tools: Any, place: str) -> Optional[Tuple[str, List[str]]]:
+    """(how the floors are called together, each by its number) for "upstairs", or None."""
+    numbers = [p.floor for p in (await tools._map()).floors() if p.floor is not None]
+    if BELOW_RE.match(place or "") and numbers:
+        ground = f"floor {_ground_of(numbers)}"
+        return f"the ground floor, {ground}", [ground]
+    above = await floors(tools) if ABOVE_RE.match(place or "") else []
+    if len(above) < 2:
+        return (f"floor {above[0]}", [f"floor {above[0]}"]) if above else None
+    in_a_row = above[-1] - above[0] == len(above) - 1
+    named = (
+        f"{above[0]} to {above[-1]}"
+        if in_a_row and len(above) > 2
+        else (", ".join(map(str, above[:-1])) + f" and {above[-1]}")
+    )
+    return f"floors {named}", [f"floor {n}" for n in above]
 
 
 async def _downstairs(
