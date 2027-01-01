@@ -499,6 +499,28 @@ async def _with_vectors(texts: Sequence[str], embed: Embed) -> None:
         await loop.run_in_executor(None, _save_vectors, list(texts))
 
 
+#: A value of up to three words and no figure: what somebody puts before the kind of a record.
+_A_FEW_WORDS_RE = re.compile(r"[A-Za-z][A-Za-z-]*(?: [A-Za-z][A-Za-z-]*){0,2}")
+
+
+def _called_by_its_kind(entry: Entry) -> List[str]:
+    """What a record may be called by one of its fields and its register: "electricity tariff".
+
+    The row says Electricity and the register is called Tariff, and the two words stood nowhere side
+    by side. So "what is our electricity tariff?" was opened with "Nothing is recorded here under the
+    name 'electricity tariff'", and then told the tariff.
+    """
+    if "register" not in entry.shown:
+        return []
+    return [
+        f"{value} {_spaced(entry.source)}"
+        for key, value in entry.shown.items()
+        if key not in ("register", "rows", "fields")
+        and _A_FEW_WORDS_RE.fullmatch(str(value))
+        and not _NOT_WORDS_RE.match(str(value))
+    ]
+
+
 def _made(entries: List[Entry]) -> Shelf:
     """The shelf of entries whose vectors are known."""
     texts = [t for e in entries for t in e.texts]
@@ -517,7 +539,14 @@ def _made(entries: List[Entry]) -> Shelf:
     written = Counter(w for t in texts for w in set(re.findall(r"[a-z]{5,}", t.lower())))
     spelled = frozenset(w for w, n in written.items() if n > 1)
     said = (
-        x for e in entries for x in (e.name, *e.texts, *(f"{k} . {v}" for k, v in e.shown.items()))
+        x
+        for e in entries
+        for x in (
+            e.name,
+            *e.texts,
+            *(f"{k} . {v}" for k, v in e.shown.items()),
+            *_called_by_its_kind(e),
+        )
     )
     return Shelf(entries, matrix, owner, words, weight, spelled, side_by_side(said))
 

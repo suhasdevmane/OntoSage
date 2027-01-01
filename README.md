@@ -79,7 +79,7 @@ held-out answers.
 | **Fabricated figures** in the October sets | **None** across six independent sets of about 60 questions. The compound-question evaluation below then found one fabricated claim in a seventh body of answers; it is logged as an open defect |
 | **Compound, multi-criteria questions** — a pre-registered before/after on 91 held-out questions, version 1 against version 2 | **No statistically significant improvement.** 13.6% → 15.9% acceptable on the 44 answerable real questions (p = 1.00). Full report: [eval/compound/BEFORE_AFTER.md](./eval/compound/BEFORE_AFTER.md) |
 | **Regression gate** — 51 fixed real questions, re-asked against the running system after every change | 51 of 51 behave as recorded (one case is a known quirk of the test harness, not of the system) |
-| **Automated tests**, clean checkout, no building active | 21,620 unit tests pass and none fail (1 January 2027) on the `development` branch; GitHub's CI runs on `main` only |
+| **Automated tests**, clean checkout, no building active | 21,621 unit tests pass and none fail (1 January 2027) on the `development` branch; GitHub's CI runs on `main` only |
 | **Speed** | With `qwen3.8:27b` on a server and one person asking: median 13 to 16 seconds per answer on unseen questions, nine of ten within about 35 seconds, the longest a minute and a half. `gpt-oss:20b` is quicker (5 seconds against 19 to 29 on twelve open questions) and gives fewer good answers. A model on a laptop is several times slower |
 
 **How to read these.** The two 60-question figures describe the system as a whole on questions it

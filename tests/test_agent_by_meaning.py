@@ -86,6 +86,31 @@ def test_a_misspelled_word_is_searched_as_the_building_writes_it():
         assert bm.as_spelled_here(held, "how to cut eneergy use", none) == "how to cut eneergy use"
 
 
+def test_a_record_is_held_by_the_name_that_its_field_and_its_register_make():
+    """ "What is our electricity tariff?" was opened with "Nothing is recorded here under the name
+    'electricity tariff'", and then told the tariff (BUG-2798)."""
+    from orchestrator.services.agent import supposed
+
+    rows = [
+        ("Tariff", {"id": "T-1", "utilityKind": "Electricity", "unitRate": "0.28"}),
+        ("EvacuationProvision", {"id": "E-8", "kind": "assisted", "tested": "no"}),
+        ("Meter", {"id": "M-1", "note": "An older one, and by no means a smart one"}),
+    ]
+    entries = [bm.Entry(r, f["id"], [f["id"]], {"register": r, **f}) for r, f in rows]
+    entries.append(bm.Entry("topic", "Gas", ["Gas"], {"fuel": "Gas"}))  # no record, no kind
+    bm._VECTORS.update({t: np.ones(2, np.float32) for e in entries for t in e.texts})
+    held = bm._made(entries).beside
+
+    def unheld(name):
+        told = f"The {name} is the one on record."
+        return supposed.described_though_nowhere(f"What is the {name}?", told, [], held)
+
+    assert unheld("electricity tariff") == "" and unheld("assisted evacuation provision") == ""
+    assert unheld("gas tariff") == "gas tariff"  # no such tariff is recorded
+    assert unheld("smart meter") == "smart meter"  # said in a sentence, and not what it is
+    assert ("no", "evacuation") not in held
+
+
 def test_a_register_is_also_searched_by_what_the_ontology_says_it_answers():
     row = types.SimpleNamespace(
         id="S1", label="LED lamps", fields={"cost": "low"}, shown=lambda: {}
